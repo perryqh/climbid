@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crag-sight desk</title>
+<link rel="stylesheet" href="/desk.css">
+</head>
+<body>
+<header>
+  <strong>crag-sight desk</strong>
+  <span id="photo-name"></span>
+  <span id="dirty" hidden>unsaved</span>
+  <span id="mode"></span>
+  <span class="spacer"></span>
+  <button id="fit" title="Fit photo (F)">Fit</button>
+  <button id="undo" title="Undo (Ctrl-Z)">Undo</button>
+  <button id="redo" title="Redo (Ctrl-Shift-Z)">Redo</button>
+  <button id="save" class="primary" title="Save (Ctrl-S)">Save</button>
+  <button id="help-toggle">Keys</button>
+</header>
+<main>
+  <nav id="photos"></nav>
+  <section id="stage" tabindex="0">
+    <div id="view">
+      <img id="img" alt="" draggable="false">
+      <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <div id="hint"></div>
+  </section>
+  <aside>
+    <h2>Lines on this photo</h2>
+    <ol id="lines"></ol>
+    <div id="line-props" hidden>
+      <label>Start <select id="start">
+        <option value="ground">ground</option><option value="ledge">ledge</option><option value="shared">shared</option>
+      </select></label>
+      <label>End <select id="end">
+        <option value="top">top</option><option value="anchor">anchor</option>
+        <option value="lower_off">lower off</option><option value="continues">continues</option>
+      </select></label>
+      <label>Note <input id="note" type="text"></label>
+      <button id="delete-line" class="danger">Delete line</button>
+    </div>
+    <label class="row"><input id="role-test" type="checkbox"> Test photo (held out, its lines score the matcher)</label>
+    <div class="row">
+      <button id="mask-mode" title="Trace the rock (M)">Trace rock mask</button>
+      <button id="mask-clear">Clear mask</button>
+    </div>
+
+    <h2>Climbs <small id="area-name"></small></h2>
+    <input id="search" type="search" placeholder="Search all climbs">
+    <ul id="search-results" class="climbs"></ul>
+    <h3>Tagged on this photo</h3>
+    <ul id="tagged" class="climbs"></ul>
+    <h3>Others in this area</h3>
+    <ul id="area" class="climbs"></ul>
+    <details>
+      <summary>Climb not in OpenBeta</summary>
+      <input id="local-name" type="text" placeholder="Climb name">
+      <button id="local-add">Add as local climb</button>
+    </details>
+
+    <h2>Check</h2>
+    <ul id="issues"></ul>
+  </aside>
+</main>
+<div id="help" hidden>
+  <h2>Keys</h2>
+  <table>
+    <tr><td>Pick a climb</td><td>starts or selects its line</td></tr>
+    <tr><td>Click</td><td>add a point at the end of the selected line</td></tr>
+    <tr><td>Click a segment</td><td>insert a point there</td></tr>
+    <tr><td>Shift-click a segment</td><td>mark it hidden (dashed) or visible</td></tr>
+    <tr><td>Drag a point</td><td>move it (snaps to other lines' points)</td></tr>
+    <tr><td>Delete / Backspace</td><td>remove the selected point</td></tr>
+    <tr><td>Enter / Esc</td><td>finish the line</td></tr>
+    <tr><td>B A L P C</td><td>bolt, anchor, belay, piton, crux marker at the cursor</td></tr>
+    <tr><td>M</td><td>rock mask mode on or off</td></tr>
+    <tr><td>Wheel, pinch</td><td>zoom</td></tr>
+    <tr><td>Space-drag, right-drag, two fingers</td><td>pan</td></tr>
+    <tr><td>F</td><td>fit photo</td></tr>
+    <tr><td>Ctrl-Z, Ctrl-Shift-Z, Ctrl-S</td><td>undo, redo, save</td></tr>
+  </table>
+</div>
+<script src="/desk.js"></script>
+</body>
+</html>

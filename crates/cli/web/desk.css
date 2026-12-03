@@ -1,0 +1,59 @@
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --quiet: #6b6a66; --line: #d9d6cf;
+  --accent: #1f6feb; --bad: #c62828; --warn: #b26a00; --good: #2e7d32;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --quiet: #a3a19b; --line: #3a3935; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; gap: 12px; align-items: center; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: var(--panel); }
+header .spacer { flex: 1; }
+#photo-name { color: var(--quiet); font-family: ui-monospace, monospace; font-size: 12px; }
+#dirty { color: var(--warn); font-weight: 600; }
+#mode { color: var(--accent); font-weight: 600; }
+button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); }
+button.on { outline: 2px solid var(--accent); }
+main { display: grid; grid-template-columns: 220px 1fr 320px; height: calc(100% - 45px); }
+nav#photos { overflow: auto; border-right: 1px solid var(--line); background: var(--panel); }
+nav#photos .photo { display: block; width: 100%; text-align: left; border: 0; border-radius: 0;
+  border-bottom: 1px solid var(--line); padding: 8px 10px; }
+nav#photos .photo.current { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+nav#photos .meta { display: block; color: var(--quiet); font-size: 12px; }
+.status-ok { color: var(--good); } .status-warnings { color: var(--warn); }
+.status-invalid { color: var(--bad); } .status-none { color: var(--quiet); }
+#stage { position: relative; overflow: hidden; background: #0e0e0d; touch-action: none; outline: none; }
+#stage.panning { cursor: grab; }
+#view { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#img { display: block; user-select: none; -webkit-user-select: none; }
+#overlay { position: absolute; left: 0; top: 0; overflow: visible; }
+#hint { position: absolute; left: 12px; bottom: 12px; padding: 4px 8px; border-radius: 6px;
+  background: rgba(0,0,0,.6); color: #fff; font-size: 12px; pointer-events: none; }
+#hint:empty { display: none; }
+aside { overflow: auto; padding: 8px 12px 24px; border-left: 1px solid var(--line); background: var(--panel); }
+aside h2 { font-size: 14px; margin: 16px 0 6px; } aside h3 { font-size: 12px; color: var(--quiet); margin: 10px 0 4px; }
+aside small { color: var(--quiet); font-weight: 400; }
+aside label { display: block; margin: 6px 0; }
+aside .row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+aside input[type=text], aside input[type=search], aside select { font: inherit; width: 100%; padding: 4px 6px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+#lines { padding-left: 22px; margin: 0; }
+#lines li { padding: 3px 4px; border-radius: 4px; cursor: pointer; }
+#lines li.selected { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#lines .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+#lines .count { color: var(--quiet); font-size: 12px; }
+ul.climbs { list-style: none; padding: 0; margin: 0; }
+ul.climbs li { padding: 3px 6px; border-radius: 4px; cursor: pointer; display: flex; gap: 6px; }
+ul.climbs li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+ul.climbs li.drawn { color: var(--quiet); }
+ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
+#issues { padding-left: 18px; margin: 0; font-size: 12px; }
+#issues .error { color: var(--bad); } #issues .warning { color: var(--warn); } #issues .ok { color: var(--good); }
+#help { position: fixed; right: 340px; top: 56px; padding: 8px 16px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+#help td { padding: 2px 12px 2px 0; } #help td:first-child { font-weight: 600; white-space: nowrap; }
