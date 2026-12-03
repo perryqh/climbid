@@ -22,8 +22,9 @@ use crag_sight_project::transfer::{Params, Tier};
 use crag_sight_topo::photo::PhotoFacts;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
@@ -44,6 +45,17 @@ pub struct Server {
     pub params: Params,
     /// One permit per identification allowed to run at once; none left means 503.
     slots: Arc<Semaphore>,
+    /// Requests each key may make per hour (a token bucket per key); None: no limit.
+    rate_per_hour: Option<u32>,
+    buckets: Mutex<HashMap<[u8; 32], Bucket>>,
+}
+
+/// Burst a key may spend at once before the hourly rate applies.
+const BURST: f64 = 10.0;
+
+struct Bucket {
+    tokens: f64,
+    at: Instant,
 }
 
 impl Server {
@@ -53,6 +65,7 @@ impl Server {
         keep_dir: Option<PathBuf>,
         radius_m: f64,
         max_inflight: usize,
+        rate_per_hour: Option<u32>,
     ) -> Result<Self> {
         let key_hashes: Vec<[u8; 32]> = api_keys
             .iter()
@@ -71,23 +84,45 @@ impl Server {
             radius_m,
             params: Params::default(),
             slots: Arc::new(Semaphore::new(max_inflight.max(1))),
+            rate_per_hour: rate_per_hour.filter(|&r| r > 0),
+            buckets: Mutex::new(HashMap::new()),
         })
     }
 
-    fn authorised(&self, headers: &HeaderMap) -> bool {
-        let Some(key) = headers
+    /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
+    fn take(&self, key: [u8; 32], now: Instant) -> Result<(), u32> {
+        let Some(rate) = self.rate_per_hour else {
+            return Ok(());
+        };
+        let per_s = f64::from(rate) / 3600.0;
+        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let b = buckets.entry(key).or_insert(Bucket {
+            tokens: BURST,
+            at: now,
+        });
+        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * per_s).min(BURST);
+        b.at = now;
+        if b.tokens >= 1.0 {
+            b.tokens -= 1.0;
+            Ok(())
+        } else {
+            Err(((1.0 - b.tokens) / per_s).ceil().max(1.0) as u32)
+        }
+    }
+
+    /// The SHA-256 of the request's key, when it is one of ours.
+    fn authorised(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
+        let key = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
-        else {
-            return false;
-        };
+            .map(str::trim)?;
         let h: [u8; 32] = Sha256::digest(key.as_bytes()).into();
         // Compare every byte of every key so timing says nothing about near misses.
-        self.key_hashes.iter().fold(false, |ok, k| {
+        let ok = self.key_hashes.iter().fold(false, |ok, k| {
             ok | (k.iter().zip(&h).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
-        })
+        });
+        ok.then_some(h)
     }
 }
 
@@ -138,6 +173,8 @@ struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// Sent as `Retry-After`.
+    retry_after: Option<u32>,
 }
 
 impl ApiError {
@@ -146,6 +183,7 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             code: "bad_request",
             message: m.into(),
+            retry_after: None,
         }
     }
     fn unauthorized() -> Self {
@@ -153,6 +191,7 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
             message: "missing or unknown API key".into(),
+            retry_after: None,
         }
     }
     fn too_large() -> Self {
@@ -160,6 +199,7 @@ impl ApiError {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             code: "too_large",
             message: format!("the photo must be at most {} MB", MAX_PHOTO_BYTES >> 20),
+            retry_after: None,
         }
     }
     fn busy() -> Self {
@@ -167,6 +207,17 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "busy",
             message: "busy; retry shortly".into(),
+            retry_after: Some(RETRY_AFTER_S),
+        }
+    }
+    /// Over the key's hourly allowance. The contract has no 429 yet, so this is a 503
+    /// `busy` too, with the wait until the next request is allowed.
+    fn rate_limited(wait_s: u32) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "busy",
+            message: "too many requests with this key; retry later".into(),
+            retry_after: Some(wait_s),
         }
     }
     fn internal(e: impl std::fmt::Display) -> Self {
@@ -175,6 +226,7 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: "internal",
             message: "internal error".into(),
+            retry_after: None,
         }
     }
     fn multipart(e: MultipartError) -> Self {
@@ -192,9 +244,9 @@ impl IntoResponse for ApiError {
             "error": { "code": self.code, "message": self.message }
         }));
         let mut r = (self.status, body).into_response();
-        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+        if let Some(s) = self.retry_after {
             r.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_S));
+                .insert(header::RETRY_AFTER, HeaderValue::from(s));
         }
         r
     }
@@ -374,9 +426,9 @@ async fn identify_handler(
     headers: HeaderMap,
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
-    if !st.authorised(&headers) {
-        return Err(ApiError::unauthorized());
-    }
+    let key = st.authorised(&headers).ok_or_else(ApiError::unauthorized)?;
+    st.take(key, Instant::now())
+        .map_err(ApiError::rate_limited)?;
     let mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
     // Read the upload before taking a slot: a slow phone connection shouldn't hold one.
     let form = read_form(mp).await?;
@@ -539,7 +591,7 @@ mod tests {
                 reference("other", 99, None),
             ],
         };
-        Arc::new(Server::new(index, &[KEY.into()], keep_dir, 150.0, 2).unwrap())
+        Arc::new(Server::new(index, &[KEY.into()], keep_dir, 150.0, 2, None).unwrap())
     }
 
     /// A multipart body with the given text fields and, if any, the photo.
@@ -805,11 +857,70 @@ mod tests {
     }
 
     #[test]
+    fn each_key_gets_a_burst_then_its_hourly_rate() {
+        let st = Server::new(
+            Index { references: vec![] },
+            &["a".into(), "b".into()],
+            None,
+            150.0,
+            1,
+            Some(60),
+        )
+        .unwrap();
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let t0 = Instant::now();
+        for _ in 0..10 {
+            assert_eq!(st.take(a, t0), Ok(()));
+        }
+        // 60 an hour is one a minute: the 11th waits a minute.
+        assert_eq!(st.take(a, t0), Err(60));
+        // Another key has its own bucket.
+        assert_eq!(st.take(b, t0), Ok(()));
+        // A minute on, one more is allowed.
+        let t1 = t0 + std::time::Duration::from_secs(60);
+        assert_eq!(st.take(a, t1), Ok(()));
+        assert!(st.take(a, t1).is_err());
+    }
+
+    #[tokio::test]
+    async fn over_the_rate_is_busy_with_the_wait() {
+        let index = Index { references: vec![] };
+        let st = Arc::new(Server::new(index, &[KEY.into()], None, 150.0, 1, Some(1)).unwrap());
+        let app = app(st);
+        let mut last = None;
+        for _ in 0..11 {
+            last = Some(post(&app, Some(KEY), Some(&jpeg(7)), &[]).await);
+        }
+        let (status, headers, v) = last.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "busy");
+        assert!(
+            headers[header::RETRY_AFTER]
+                .to_str()
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+                > 3000
+        );
+    }
+
+    #[test]
     fn keys_file_skips_blanks_and_comments() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("keys");
         std::fs::write(&p, "# app builds\nabc123  # pixel\n\n  def456\n").unwrap();
         assert_eq!(read_keys_file(&p).unwrap(), ["abc123", "def456"]);
-        assert!(Server::new(Index { references: vec![] }, &[" ".into()], None, 150.0, 1).is_err());
+        assert!(
+            Server::new(
+                Index { references: vec![] },
+                &[" ".into()],
+                None,
+                150.0,
+                1,
+                None
+            )
+            .is_err()
+        );
     }
 }
