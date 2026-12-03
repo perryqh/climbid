@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
@@ -38,7 +38,8 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const RETRY_AFTER_S: u32 = 5;
 
 pub struct Server {
-    pub index: Index,
+    /// The reference set. The web desk and capture swap references in while serving.
+    pub index: Arc<RwLock<Index>>,
     /// SHA-256 of each accepted API key. The keys themselves aren't kept.
     key_hashes: Vec<[u8; 32]>,
     /// Where opted-in photos and their consent records go. None: never keep photos.
@@ -46,7 +47,7 @@ pub struct Server {
     pub radius_m: f64,
     pub params: Params,
     /// One permit per identification allowed to run at once; none left means 503.
-    slots: Arc<Semaphore>,
+    pub(crate) slots: Arc<Semaphore>,
     /// Requests each key may make per hour (a token bucket per key); None: no limit.
     rate_per_hour: Option<u32>,
     buckets: Mutex<HashMap<[u8; 32], Bucket>>,
@@ -54,6 +55,8 @@ pub struct Server {
     pub(crate) sign_in: Option<(GoogleVerifier, Accounts)>,
     /// The web pages, when configured: needs sign-in.
     pub(crate) web: Option<crate::web::WebConfig>,
+    /// The desk at `/desk/`, for editors, when configured: needs the web pages.
+    pub(crate) desk: Option<Arc<crate::desk::State>>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -85,7 +88,7 @@ impl Server {
             "no way in: set CLIMBID_ENGINE_API_KEYS, pass --api-keys-file, or set up Google sign-in"
         );
         Ok(Self {
-            index,
+            index: Arc::new(RwLock::new(index)),
             key_hashes,
             keep_dir,
             radius_m,
@@ -95,6 +98,7 @@ impl Server {
             buckets: Mutex::new(HashMap::new()),
             sign_in,
             web: None,
+            desk: None,
         })
     }
 
@@ -103,6 +107,19 @@ impl Server {
         anyhow::ensure!(self.sign_in.is_some(), "the web pages need Google sign-in");
         anyhow::ensure!(!web.origins.is_empty(), "the web pages need --web-origin");
         self.web = Some(web);
+        Ok(self)
+    }
+
+    /// Serves the desk at `/desk/` for editors. Each save swaps that photo's
+    /// reference into the live index (features from `cache`), so identify uses
+    /// the new lines within seconds, and keeps the sidecar's previous version.
+    pub fn with_desk(mut self, desk: crate::desk::State, cache: PathBuf) -> Result<Self> {
+        anyhow::ensure!(
+            self.web.is_some(),
+            "the desk needs the web pages (--web-origin)"
+        );
+        let hook = index_updater(self.index.clone(), self.slots.clone(), cache);
+        self.desk = Some(Arc::new(desk.with_history().with_on_save(hook)));
         Ok(self)
     }
 
@@ -145,6 +162,45 @@ impl Server {
     }
 }
 
+/// A save hook that rebuilds one reference and swaps it into `index`. It waits
+/// for an identify slot first, so a feature extraction never runs alongside an
+/// identification on the small server.
+pub(crate) fn index_updater(
+    index: Arc<RwLock<Index>>,
+    slots: Arc<Semaphore>,
+    cache: PathBuf,
+) -> crate::desk::SaveHook {
+    Arc::new(move |id, photo, sidecar| {
+        let (index, slots, cache) = (index.clone(), slots.clone(), cache.clone());
+        tokio::spawn(async move {
+            let Ok(permit) = slots.acquire_owned().await else {
+                return;
+            };
+            let id2 = id.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                climbid_engine_project::identify::Reference::load(&id2, &photo, sidecar, &cache)
+            })
+            .await;
+            match loaded {
+                Ok(Ok(reference)) => {
+                    let kept = reference.is_some();
+                    let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+                    if ix.replace(&id, reference) {
+                        eprintln!(
+                            "index: {} {id} ({} references)",
+                            if kept { "updated" } else { "removed" },
+                            ix.references.len()
+                        );
+                    }
+                }
+                Ok(Err(e)) => eprintln!("index: couldn't load {id}: {e:#}"),
+                Err(e) => eprintln!("index: loading {id} failed: {e}"),
+            }
+        });
+    })
+}
+
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
@@ -171,7 +227,12 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         .with_context(|| format!("listening on {host}:{port}"))?;
     println!(
         "climbid-engine serve: {} reference photos, {} API key(s), photos {}",
-        server.index.references.len(),
+        server
+            .index
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .references
+            .len(),
         server.key_hashes.len(),
         match &server.keep_dir {
             Some(d) => format!("kept on opt-in in {}", d.display()),
@@ -195,6 +256,7 @@ pub fn app(server: Arc<Server>) -> Router {
             post(sign_in_handler).delete(sign_out_handler),
         )
         .merge(crate::web::routes())
+        .merge(crate::web::desk_routes(&server))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(server)
 }
@@ -604,8 +666,9 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
     let query = Extracted::from_bytes(photo, Kind::Xfeat)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    let index = st.index.read().unwrap_or_else(|e| e.into_inner());
     let id = identify(
-        &st.index,
+        &index,
         &query,
         gps.or(facts.gps),
         &[],

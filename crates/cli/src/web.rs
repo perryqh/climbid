@@ -10,11 +10,12 @@
 
 use crate::auth::{SignInError, Who};
 use crate::serve::{ApiError, IdentifyResponse, Server, SignInRequest, identify_as};
-use axum::extract::State;
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
@@ -98,6 +99,71 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/me", get(me))
         .route("/web/identify", post(identify))
 }
+
+/// The desk at `/desk/`, when the server has one: editors only. Reads need an
+/// editor's session; writes also need our `Origin`. A signed-out visit to the
+/// page goes to the sign-in page.
+pub fn desk_routes(st: &Arc<Server>) -> Router<Arc<Server>> {
+    let Some(desk) = st.desk.clone() else {
+        return Router::new();
+    };
+    crate::desk::app_at::<Arc<Server>>(desk, "/desk")
+        .route("/desk", get(|| async { Redirect::permanent("/desk/") }))
+        .route_layer(middleware::from_fn_with_state(st.clone(), desk_guard))
+}
+
+async fn desk_guard(State(st): State<Arc<Server>>, req: Request, next: Next) -> Response {
+    let read = req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD;
+    let page = read && (req.uri().path() == "/desk/" || req.uri().path() == "/desk");
+    let who = if read {
+        web_user(&st, req.headers(), false)
+    } else {
+        web_editor(&st, req.headers())
+    };
+    match who {
+        Ok(w) if w.editor => {}
+        Ok(_) => return ApiError::not_allowed().into_response(),
+        Err(_) if page => return Redirect::to("/").into_response(),
+        Err(e) => return e.into_response(),
+    }
+    let image = req.uri().path().ends_with("/image");
+    let mut r = next.run(req).await;
+    let html = r
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    let h = r.headers_mut();
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    if html {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(DESK_CSP),
+        );
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
+    // Reference photos are private: only the browser may cache them. Lines change
+    // with every save, so nothing else is cached at all.
+    let cache = if image {
+        "private, max-age=3600"
+    } else if html {
+        "no-cache"
+    } else {
+        "no-store"
+    };
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    r
+}
+
+/// The desk page loads nothing from other sites.
+const DESK_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; \
+    base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
@@ -197,7 +263,6 @@ pub(crate) fn web_user(st: &Server, headers: &HeaderMap, write: bool) -> Result<
 }
 
 /// Like [`web_user`], for a request that changes the reference set: editors only.
-#[allow(dead_code)] // used by the desk and capture routes
 pub(crate) fn web_editor(st: &Server, headers: &HeaderMap) -> Result<Who, ApiError> {
     let who = web_user(st, headers, true)?;
     if who.editor {
@@ -1033,5 +1098,286 @@ mod tests {
             HeaderValue::from_static("climbid_session=xyz"),
         );
         assert_eq!(cookie_token(&two), Some("xyz"));
+    }
+
+    // ---- Desk ----
+
+    struct Desk {
+        _dir: tempfile::TempDir,
+        server: Arc<Server>,
+        app: Router,
+        annotations: PathBuf,
+    }
+
+    /// A server with the web app and the desk over one reference photo
+    /// (`wall.jpg`, no lines yet), and an empty index.
+    fn desk_server(with_desk: bool) -> Desk {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        let annotations = dir.path().join("annotations");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("wall.jpg"), jpeg(7)).unwrap();
+        let accounts = Accounts::open(
+            Path::new(":memory:"),
+            &[PERRY.into(), FRIEND.into()],
+            &[PERRY.into()],
+        )
+        .unwrap();
+        let s = Server::new(
+            Index { references: vec![] },
+            &["app-key".into()],
+            None,
+            150.0,
+            1,
+            None,
+            Some((verifier(), accounts)),
+        )
+        .unwrap()
+        .with_web(WebConfig::new(vec![ORIGIN.into()], CLIENT_ID.into()))
+        .unwrap();
+        let s = if with_desk {
+            let desk = crate::desk::State::load(&photos, &annotations, None).unwrap();
+            s.with_desk(desk, dir.path().join("cache")).unwrap()
+        } else {
+            s
+        };
+        let server = Arc::new(s);
+        Desk {
+            app: crate::serve::app(server.clone()),
+            server,
+            annotations,
+            _dir: dir,
+        }
+    }
+
+    fn desk_put(cookie: Option<&str>, origin: Option<&str>, body: String) -> Request<Body> {
+        let mut b = Request::put("/desk/api/photos/wall/annotation")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(body)).unwrap()
+    }
+
+    /// The desk's template for wall.jpg with one line drawn.
+    async fn sidecar_with_line(d: &Desk, cookie: &str, name: &str) -> String {
+        let (s, _, body) = send(
+            &d.app,
+            get("/desk/api/photos/wall/annotation", Some(cookie)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let mut sc = json(&body)["sidecar"].clone();
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": "local:left-crack", "climb_name": name,
+            "points": [[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]
+        }]);
+        sc.to_string()
+    }
+
+    fn index_lines(server: &Server) -> Vec<String> {
+        let ix = server.index.read().unwrap();
+        ix.references
+            .iter()
+            .flat_map(|r| r.sidecar.lines.iter().map(|l| l.climb_name.clone()))
+            .collect()
+    }
+
+    async fn wait_for_index(server: &Server, want: &[&str]) {
+        for _ in 0..600 {
+            if index_lines(server) == want {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("index has {:?}, wanted {want:?}", index_lines(server));
+    }
+
+    #[tokio::test]
+    async fn no_desk_routes_without_the_desk() {
+        let d = desk_server(false);
+        let c = signed_in(&d.app, PERRY).await;
+        for path in ["/desk", "/desk/", "/desk/api/photos"] {
+            let (s, _, _) = send(&d.app, get(path, Some(&c))).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_desk_needs_the_web_app() {
+        let accounts = Accounts::open(Path::new(":memory:"), &[PERRY.into()], &[]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.jpg"), jpeg(1)).unwrap();
+        let desk = crate::desk::State::load(dir.path(), &dir.path().join("ann"), None).unwrap();
+        let s = Server::new(
+            Index { references: vec![] },
+            &[],
+            None,
+            150.0,
+            1,
+            None,
+            Some((verifier(), accounts)),
+        )
+        .unwrap();
+        assert!(s.with_desk(desk, dir.path().join("cache")).is_err());
+    }
+
+    #[tokio::test]
+    async fn desk_is_for_editors_only() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let reads = [
+            "/desk/desk.js",
+            "/desk/desk.css",
+            "/desk/api/photos",
+            "/desk/api/photos/wall/image",
+            "/desk/api/photos/wall/annotation",
+            "/desk/api/photos/wall/climbs",
+            "/desk/api/climbs?q=left",
+        ];
+        for path in reads {
+            let (s, _, _) = send(&d.app, get(path, None)).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "signed out: {path}");
+            let (s, _, _) = send(&d.app, get(path, Some("climbid_session=made-up"))).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "made-up session: {path}");
+            let (s, _, _) = send(&d.app, get(path, Some(&friend))).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "not an editor: {path}");
+            let (s, _, _) = send(&d.app, get(path, Some(&perry))).await;
+            assert_eq!(s, StatusCode::OK, "editor: {path}");
+        }
+        // The app's API key is not a way in either.
+        let req = Request::get("/desk/api/photos")
+            .header(header::AUTHORIZATION, "Bearer app-key")
+            .body(Body::empty())
+            .unwrap();
+        let (s, _, _) = send(&d.app, req).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn desk_page_sends_strangers_to_sign_in_and_has_headers() {
+        let d = desk_server(true);
+        let (s, h, _) = send(&d.app, get("/desk/", None)).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        assert_eq!(h[header::LOCATION], "/");
+        let perry = signed_in(&d.app, PERRY).await;
+        let (s, h, _) = send(&d.app, get("/desk", Some(&perry))).await;
+        assert_eq!(s, StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(h[header::LOCATION], "/desk/");
+        let (s, h, body) = send(&d.app, get("/desk/", Some(&perry))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("desk.js"));
+        let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"));
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+        // Photos may sit in the browser's cache only; lines never cached.
+        let (_, h, _) = send(&d.app, get("/desk/api/photos/wall/image", Some(&perry))).await;
+        assert_eq!(h[header::CACHE_CONTROL], "private, max-age=3600");
+        let (_, h, _) = send(
+            &d.app,
+            get("/desk/api/photos/wall/annotation", Some(&perry)),
+        )
+        .await;
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[tokio::test]
+    async fn desk_save_needs_an_editor_and_our_origin() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let body = sidecar_with_line(&d, &perry, "Left Crack").await;
+        let refused = [
+            (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                Some("climbid_session=made-up"),
+                Some(ORIGIN),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (Some(friend.as_str()), Some(ORIGIN), StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), None, StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), Some(EVIL), StatusCode::FORBIDDEN),
+            (
+                Some(perry.as_str()),
+                Some("https://api.climbid.app"),
+                StatusCode::FORBIDDEN,
+            ),
+        ];
+        for (cookie, origin, want) in refused {
+            let (s, _, _) = send(&d.app, desk_put(cookie, origin, body.clone())).await;
+            assert_eq!(s, want, "{cookie:?} from {origin:?}");
+        }
+        assert!(
+            !d.annotations.join("wall.json").exists(),
+            "nothing written by a refused save"
+        );
+        let (s, _, out) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert!(d.annotations.join("wall.json").exists());
+    }
+
+    #[tokio::test]
+    async fn desk_save_updates_identify_and_keeps_history() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        assert!(index_lines(&d.server).is_empty());
+
+        // Draw a line: the photo becomes a reference and identify finds it.
+        let body = sidecar_with_line(&d, &perry, "Left Crack").await;
+        let (s, _, out) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        wait_for_index(&d.server, &["Left Crack"]).await;
+        let fix = near();
+        let (s, _, body) = send(
+            &d.app,
+            identify_req(Some(&perry), Some(ORIGIN), Some(&jpeg(7)), &fields(&fix)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v = json(&body);
+        assert_eq!(v["status"], "match", "{v}");
+        assert_eq!(v["climbs"][0]["name"], "Left Crack");
+
+        // Rename it: identify uses the new name, and the old version is kept.
+        let body = sidecar_with_line(&d, &perry, "Left Crack Direct").await;
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
+        assert_eq!(s, StatusCode::OK);
+        wait_for_index(&d.server, &["Left Crack Direct"]).await;
+        let history: Vec<_> = std::fs::read_dir(d.annotations.join(crate::desk::HISTORY_DIR))
+            .unwrap()
+            .collect();
+        assert_eq!(history.len(), 1);
+
+        // Remove every line: the photo stops being a reference.
+        let (_, _, got) = send(
+            &d.app,
+            get("/desk/api/photos/wall/annotation", Some(&perry)),
+        )
+        .await;
+        let mut sc = json(&got)["sidecar"].clone();
+        sc["lines"] = serde_json::json!([]);
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
+        assert_eq!(s, StatusCode::OK);
+        wait_for_index(&d.server, &[]).await;
+    }
+
+    #[tokio::test]
+    async fn an_invalid_desk_save_changes_nothing() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let mut sc = json(&sidecar_with_line(&d, &perry, "Left Crack").await);
+        sc["lines"][0]["points"] = serde_json::json!([[0.3, 0.9]]); // one point is not a line
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), "{oops".into())).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!d.annotations.join("wall.json").exists());
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(index_lines(&d.server).is_empty());
     }
 }
