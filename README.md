@@ -43,6 +43,12 @@ Pick a photo on the left and a climb on the right, then click up the route from 
 
 Without `--pack` the tool still works, but the climb list is limited to the photo's Edit Mode tags and climb IDs aren't checked against OpenBeta.
 
+The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: crag-map's `docs/field-export.md`). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
+
+## Contracts
+
+`contracts/` holds byte-identical copies of the public contracts this repo reads: the identify API, the field export inventory schema and example, and crag-pack's `pack.db` schema. Tests run against these copies. `scripts/check_contracts.sh` compares them with main on GitHub, and `--update` refreshes them.
+
 ## Checking sidecars
 
 ```sh
