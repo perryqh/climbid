@@ -16,7 +16,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SSH="ssh -o StrictHostKeyChecking=accept-new root@$HOST"
 
 echo "Waiting for first boot to finish..."
-$SSH cloud-init status --wait >/dev/null
+# Exit code 2 means "done, with warnings" (degraded); only 1 is a failure.
+$SSH cloud-init status --wait >/dev/null || [ $? -eq 2 ]
 
 echo "Fetching the server binary..."
 TMP=$(mktemp -d)

@@ -7,7 +7,7 @@ users:
   - name: crag-sight
     system: true
     shell: /usr/sbin/nologin
-    home: /srv/crag-sight
+    homedir: /srv/crag-sight
 runcmd:
   - install -d -o crag-sight -g crag-sight -m 750 /srv/crag-sight /srv/crag-sight/photos /srv/crag-sight/annotations /srv/crag-sight/cache /srv/crag-sight/kept
   - install -d -o root -g crag-sight -m 750 /etc/crag-sight
