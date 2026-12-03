@@ -6,7 +6,7 @@
 //! backed by matches, and grade the result.
 
 use crate::features::Match;
-use crate::homography::{Homography, P2, RansacFit, ransac};
+use crate::homography::{Homography, P2, RansacFit, Warp, ransac};
 use crate::matcher::{Extracted, match_pair};
 use crag_sight_topo::format::Line;
 use serde::Serialize;
@@ -24,6 +24,16 @@ pub struct Params {
     pub min_local: usize,
     /// Below this many photo-wide inliers the photos aren't treated as the same rock.
     pub min_global: usize,
+    /// A match also needs its inliers to cover at least this share of an 8 x 8 grid
+    /// over both photos (see `PairGeometry::spread`).
+    pub min_spread: f64,
+    /// Below a match, references with at least this many inliers (and a homography
+    /// that doesn't fold) are offered as "not sure, maybe one of these".
+    pub min_unsure: usize,
+    /// Both a match and a "not sure" also need at least this share of the tentative
+    /// matches to be inliers. Chance agreement grows with the number of tentative
+    /// matches: 1,100 of them between two unrelated textures still give ~18 inliers.
+    pub min_ratio: f64,
     pub high_inliers: usize,
     /// A projected point is supported if an inlier lies within this fraction of the diagonal.
     pub support: f64,
@@ -41,6 +51,9 @@ impl Default for Params {
             corridor: 0.15,
             min_local: 12,
             min_global: 40,
+            min_spread: 0.15,
+            min_unsure: 15,
+            min_ratio: 0.05,
             high_inliers: 25,
             support: 0.05,
             step: 0.01,
@@ -81,7 +94,44 @@ impl PairGeometry {
     pub fn same_rock(&self, p: &Params) -> bool {
         self.global_inliers() >= p.min_global
     }
+
+    /// How the photo-wide fit moves the reference frame; None without a fit.
+    pub fn warp(&self) -> Option<Warp> {
+        self.global.as_ref().map(|g| g.h.warp(self.a_size))
+    }
+
+    /// Share of inliers among the tentative matches.
+    pub fn inlier_ratio(&self) -> f64 {
+        if self.pairs.is_empty() {
+            0.0
+        } else {
+            self.global_inliers() as f64 / self.pairs.len() as f64
+        }
+    }
+
+    /// How widely the photo-wide inliers cover both photos: the share of cells in a
+    /// `SPREAD_GRID` x `SPREAD_GRID` grid holding at least one inlier, the smaller of the
+    /// two photos. Real matches between photos of one wall cover the wall; chance
+    /// agreements bunch up on one patch of texture.
+    pub fn spread(&self) -> f64 {
+        let Some(g) = &self.global else { return 0.0 };
+        let cover = |side: fn(&(P2, P2)) -> P2, size: (f64, f64)| {
+            let n = SPREAD_GRID;
+            let mut cells = vec![false; n * n];
+            for &i in &g.inliers {
+                let q = side(&self.pairs[i]);
+                let cx = ((q[0] / size.0 * n as f64) as usize).min(n - 1);
+                let cy = ((q[1] / size.1 * n as f64) as usize).min(n - 1);
+                cells[cy * n + cx] = true;
+            }
+            cells.iter().filter(|c| **c).count() as f64 / (n * n) as f64
+        };
+        cover(|p| p.0, self.a_size).min(cover(|p| p.1, self.b_size))
+    }
 }
+
+/// Grid size for [`PairGeometry::spread`].
+pub const SPREAD_GRID: usize = 8;
 
 pub fn to_px(p: P2, size: (f64, f64)) -> P2 {
     [p[0] * size.0, p[1] * size.1]

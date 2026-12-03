@@ -1,0 +1,55 @@
+{
+  "schema": "crag-sight/topo@1",
+  "photo": {
+    "id": "858b1c8e-15db-57f8-b6ab-e27bb6f121e7_1796228596234",
+    "sha256": "2f808ab9be88e3626d3de30d97c53a33c645ea4bc1c4123c5a65f5ae9433b286",
+    "width": 3064,
+    "height": 4080,
+    "captured_at": "2026-12-02T16:23:50.574000+00:00",
+    "gps": [43.41348, -89.71262],
+    "area_uuid": "858b1c8e-15db-57f8-b6ab-e27bb6f121e7",
+    "role": "reference"
+  },
+  "lines": [
+    {
+      "climb_uuid": "6e5b3fbf-2197-5744-a668-fbbd4013b376",
+      "climb_name": "Congratulations",
+      "points": [
+        [0.13991, 0.73451],
+        [0.26613, 0.39526],
+        [0.34446, 0.08282],
+        [0.43219, 0.02006]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "bbff56a4-1d61-5488-9f48-7cadf067dd75",
+      "climb_name": "All The Way",
+      "points": [
+        [0.42056, 0.84203],
+        [0.50967, 0.24627],
+        [0.60216, 0.22558],
+        [0.59589, 0.02439],
+        [0.57999, 0.00625]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "d38e45b4-4322-5a90-b914-bddd276cef02",
+      "climb_name": "Golden Ledges",
+      "points": [
+        [0.80292, 0.91987],
+        [0.77964, 0.57628],
+        [0.92836, 0.41768],
+        [0.82689, 0.20549],
+        [0.79539, 0.06329],
+        [0.7309, 0.00014]
+      ],
+      "start": "ground",
+      "end": "top"
+    }
+  ],
+  "updated_at": "2026-12-03T17:19:07Z"
+}

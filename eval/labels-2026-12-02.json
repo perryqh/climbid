@@ -1,0 +1,33 @@
+{
+  "about": "Field photos from 2026-12-02 (East Bluff) that have no route lines, and which reference photos' rock each one shows. Empty means no reference rock. Read by `crag-sight eval-identify --labels`. Labelled by eye from thumbnails on 2026-12-03; 2d6cbf35 and 97deede8 are left out until Perry confirms whether they show the left face in 2f580ae9.",
+  "photos": {
+    "72623d8d-44fa-5bed-b80f-a81d304e011b_1796228852942": {
+      "shows": [
+        "14bc4302-1de9-56a9-b96d-b137449d2373_1796228894921",
+        "14bc4302-1de9-56a9-b96d-b137449d2373_1796228945943",
+        "2f580ae9-c181-511c-bfb2-790b442071c6_1796228769728"
+      ],
+      "note": "Sometimes Left Side wall, closer in; its Dyslexia corner is also at the left edge of 2f580ae9"
+    },
+    "554594cd-7a9a-51d1-b466-4c1a2c8dae9e_1796229253008": {
+      "shows": [
+        "b6aa3c81-26f1-556c-90b2-dee9c964c88c_1796229184396"
+      ],
+      "note": "D'Arcy's Buttress pillar from further left"
+    },
+    "f041e007-d479-59fc-a7c1-5d83d65d7653_1796228797160": {
+      "shows": [
+        "2f580ae9-c181-511c-bfb2-790b442071c6_1796228769728"
+      ],
+      "note": "Same chimney and right-hand tower, from further back"
+    },
+    "858b1c8e-15db-57f8-b6ab-e27bb6f121e7_1796238536612": {
+      "shows": [],
+      "note": "Pedestal Buttress in the afternoon; doesn't overlap the morning reference"
+    },
+    "6e65275d-1591-5b6e-8834-98c79bb561c4_1796242246796": {
+      "shows": [],
+      "note": "Rock with no reference"
+    }
+  }
+}

@@ -282,7 +282,14 @@ pub struct IdentifyResponse {
     pub image: ImageSize,
     pub area_uuid: Option<String>,
     pub climbs: Vec<ClimbOut>,
+    pub suggestions: Vec<SuggestionOut>,
     pub photo_kept: bool,
+}
+
+/// A wall the photo might show, when identify isn't sure (contract 1.1).
+#[derive(Debug, Serialize)]
+pub struct SuggestionOut {
+    pub area_uuid: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -305,13 +312,21 @@ pub struct LineOut {
     pub dashed: Vec<bool>,
 }
 
-/// `match`, `no_match` or `no_coverage`, the best match's area, and the climbs as the
-/// contract shapes them.
+/// The parts of a response that come from the identification.
+pub struct Shaped {
+    pub status: &'static str,
+    pub area_uuid: Option<String>,
+    pub climbs: Vec<ClimbOut>,
+    pub suggestions: Vec<SuggestionOut>,
+}
+
+/// `match`, `no_match` or `no_coverage`, the best match's area, the climbs, and for a
+/// "not sure" verdict up to three walls it might be, as the contract shapes them.
 ///
 /// `no_coverage` means no reference photo lies within `radius_m` of the fix. The
 /// matcher still tries far references when nothing near matches (phone fixes under a
 /// cliff can be kilometres off), so a bad fix can still come back as `match`.
-pub fn shape(id: &Identification, radius_m: f64) -> (&'static str, Option<String>, Vec<ClimbOut>) {
+pub fn shape(id: &Identification, radius_m: f64) -> Shaped {
     let near = |c: &&Candidate| c.distance_m.is_none_or(|d| d <= radius_m);
     let status = if id.matched() {
         "match"
@@ -349,7 +364,23 @@ pub fn shape(id: &Identification, radius_m: f64) -> (&'static str, Option<String
             }
         })
         .collect();
-    (status, area, climbs)
+    // Untagged references name no wall the app could show, so they're left out.
+    let mut suggestions: Vec<SuggestionOut> = Vec::new();
+    for c in id.unsure_top() {
+        if let Some(a) = &c.area_uuid
+            && !suggestions.iter().any(|s| &s.area_uuid == a)
+        {
+            suggestions.push(SuggestionOut {
+                area_uuid: a.clone(),
+            });
+        }
+    }
+    Shaped {
+        status,
+        area_uuid: area,
+        climbs,
+        suggestions,
+    }
 }
 
 fn request_id() -> String {
@@ -427,7 +458,12 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         st.radius_m,
         &st.params,
     );
-    let (status, area_uuid, climbs) = shape(&id, st.radius_m);
+    let Shaped {
+        status,
+        area_uuid,
+        climbs,
+        suggestions,
+    } = shape(&id, st.radius_m);
     let mut resp = IdentifyResponse {
         request_id,
         status,
@@ -437,6 +473,7 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         },
         area_uuid,
         climbs,
+        suggestions,
         photo_kept: false,
     };
     if form.keep_photo
@@ -620,7 +657,7 @@ mod tests {
         let doc: serde_json::Value = serde_norway::from_str(text).unwrap();
         let examples = &doc["paths"]["/v1/identify"]["post"]["responses"]["200"]["content"]["application/json"]
             ["examples"];
-        for name in ["match", "no_match"] {
+        for name in ["match", "no_match", "not_sure"] {
             assert_fits("IdentifyResponse", &examples[name]["value"]);
         }
     }
@@ -674,6 +711,7 @@ mod tests {
         assert_eq!(v["status"], "no_match");
         assert_eq!(v["area_uuid"], serde_json::Value::Null);
         assert_eq!(v["climbs"], serde_json::json!([]));
+        assert_eq!(v["suggestions"], serde_json::json!([]));
 
         let far = [("lat", "43.5"), ("lng", "-89.7")];
         let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(1234)), &far).await;
@@ -684,6 +722,62 @@ mod tests {
         // when nothing near matches.
         let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &far).await;
         assert_eq!(v["status"], "match");
+    }
+
+    #[test]
+    fn not_sure_names_walls_without_lines() {
+        use crag_sight_project::identify::{Candidate, Identification, Verdict};
+        let cand = |r: &str, area: Option<&str>, inliers| Candidate {
+            reference: r.into(),
+            distance_m: Some(20.0),
+            matches: 200,
+            inliers,
+            inlier_ratio: 0.1,
+            spread: 0.08,
+            warp: None,
+            same_rock: false,
+            area_uuid: area.map(str::to_string),
+        };
+        let id = Identification {
+            gps: Some(AT),
+            candidates: vec![
+                cand("a1", Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10"), 30),
+                cand("untagged", None, 25),
+                cand("b", Some("7e6d5c4b-3a2f-5e1d-8c9b-0a1f2e3d4c5b"), 20),
+            ],
+            out_of_range: 0,
+            fell_back: false,
+            verdict: Verdict::Unsure {
+                top: vec!["a1".into(), "untagged".into(), "b".into()],
+            },
+            lines: vec![],
+        };
+        let s = shape(&id, 150.0);
+        let v = serde_json::to_value(IdentifyResponse {
+            request_id: "r".into(),
+            status: s.status,
+            image: ImageSize {
+                width: 3,
+                height: 4,
+            },
+            area_uuid: s.area_uuid,
+            climbs: s.climbs,
+            suggestions: s.suggestions,
+            photo_kept: false,
+        })
+        .unwrap();
+        assert_fits("IdentifyResponse", &v);
+        assert_eq!(v["status"], "no_match");
+        assert_eq!(v["area_uuid"], serde_json::Value::Null);
+        assert_eq!(v["climbs"], serde_json::json!([]));
+        // The untagged reference names no wall, so it's skipped.
+        assert_eq!(
+            v["suggestions"],
+            serde_json::json!([
+                {"area_uuid": "0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10"},
+                {"area_uuid": "7e6d5c4b-3a2f-5e1d-8c9b-0a1f2e3d4c5b"}
+            ])
+        );
     }
 
     #[tokio::test]

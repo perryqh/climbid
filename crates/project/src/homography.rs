@@ -64,6 +64,57 @@ impl Homography {
         out.is_sane().then_some(out)
     }
 
+    /// Whether the map from a `size` frame is a plausible view change: it doesn't
+    /// fold or tear anything inside the frame, and doesn't stretch it beyond what two
+    /// photos of the same wall can show. See [`Warp`].
+    pub fn warp(&self, size: (f64, f64)) -> Warp {
+        let (w, h) = size;
+        // Sign so the projective depth is positive at the frame centre.
+        let m = {
+            let c = self.0 * Vector3::new(w / 2.0, h / 2.0, 1.0);
+            if c.z < 0.0 { -self.0 } else { self.0 }
+        };
+        let det = m.determinant();
+        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        let depth = |p: P2| m[(2, 0)] * p[0] + m[(2, 1)] * p[1] + m[(2, 2)];
+        // The depth is affine in x and y, so positive at the four corners means positive
+        // across the frame: the horizon of the plane stays outside the photo.
+        let folds = det <= 0.0 || corners.iter().any(|&p| depth(p) <= 0.0) || !det.is_finite();
+        if folds {
+            return Warp {
+                folds: true,
+                scale: 0.0,
+                scale_range: f64::INFINITY,
+                anisotropy: f64::INFINITY,
+            };
+        }
+        // Local area change at p is det / depth^3; its square root is the linear scale.
+        let local = |p: P2| (det / depth(p).powi(3)).sqrt();
+        let scales: Vec<f64> = corners.iter().map(|&p| local(p)).collect();
+        let (lo, hi) = scales
+            .iter()
+            .fold((f64::INFINITY, 0.0f64), |(a, b), &s| (a.min(s), b.max(s)));
+        // Stretch at the centre: ratio of the Jacobian's singular values.
+        let (cx, cy) = (w / 2.0, h / 2.0);
+        let d = depth([cx, cy]);
+        let u = m[(0, 0)] * cx + m[(0, 1)] * cy + m[(0, 2)];
+        let v = m[(1, 0)] * cx + m[(1, 1)] * cy + m[(1, 2)];
+        let j = nalgebra::Matrix2::new(
+            (m[(0, 0)] - u / d * m[(2, 0)]) / d,
+            (m[(0, 1)] - u / d * m[(2, 1)]) / d,
+            (m[(1, 0)] - v / d * m[(2, 0)]) / d,
+            (m[(1, 1)] - v / d * m[(2, 1)]) / d,
+        );
+        let sv = j.singular_values();
+        let (s0, s1) = (sv[0].max(sv[1]), sv[0].min(sv[1]));
+        Warp {
+            folds: false,
+            scale: local([cx, cy]),
+            scale_range: hi / lo,
+            anisotropy: if s1 > 0.0 { s0 / s1 } else { f64::INFINITY },
+        }
+    }
+
     /// Rejects fits that fold or flip the image (negative determinant of the linear part).
     fn is_sane(&self) -> bool {
         let m = &self.0;
@@ -87,6 +138,30 @@ fn normalizer(pts: impl Iterator<Item = P2> + Clone) -> (Matrix3<f64>, impl Fn(P
     };
     let t = Matrix3::new(s, 0.0, -s * cx, 0.0, s, -s * cy, 0.0, 0.0, 1.0);
     (t, move |p: P2| (s * (p[0] - cx), s * (p[1] - cy)))
+}
+
+/// How a homography moves a photo's frame.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Warp {
+    /// Some part of the frame is mirrored or crosses the plane's horizon, so lines
+    /// drawn there would come out folded over or thrown to infinity.
+    pub folds: bool,
+    /// Linear scale at the frame centre (2 means things look twice as big).
+    pub scale: f64,
+    /// Largest over smallest linear scale at the frame's corners: how much perspective
+    /// changes between the two views.
+    pub scale_range: f64,
+    /// Largest over smallest stretch at the centre: 1 is a similarity, big is a squash.
+    pub anisotropy: f64,
+}
+
+impl Warp {
+    /// A view change two photos of the same wall can plausibly have. The bounds are
+    /// loose on purpose; real pairs are measured by `crag-sight eval-identify`.
+    /// `scale_range` isn't bounded: photos tilted up a cliff legitimately reach 6.
+    pub fn plausible(&self) -> bool {
+        !self.folds && (1.0 / 6.0..=6.0).contains(&self.scale) && self.anisotropy <= 4.0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +273,32 @@ mod tests {
                 .error([300.0, 200.0], h.apply([300.0, 200.0]).unwrap())
                 < 0.5
         );
+    }
+
+    #[test]
+    fn warp_of_plausible_and_folding_maps() {
+        let size = (1200.0, 1600.0);
+        let w = Homography::identity().warp(size);
+        assert!(!w.folds && w.plausible());
+        assert!((w.scale - 1.0).abs() < 1e-9 && (w.anisotropy - 1.0).abs() < 1e-9);
+        // A mild perspective change, as between two photos of one wall.
+        let w = truth().warp(size);
+        assert!(!w.folds, "{w:?}");
+        // The plane's horizon (depth 0) runs through the frame: the far side folds back.
+        let horizon = Homography(Matrix3::new(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -0.001, 1.0));
+        assert!(horizon.warp(size).folds);
+        // Mirror image.
+        let mirror = Homography(Matrix3::new(
+            -1.0, 0.0, 1200.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+        ));
+        assert!(mirror.warp(size).folds);
+        // Squashed to a sliver.
+        let squash = Homography(Matrix3::new(1.0, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 1.0));
+        let w = squash.warp(size);
+        assert!(!w.folds && !w.plausible() && w.anisotropy > 10.0, "{w:?}");
+        // Tiny: the whole reference lands in a few pixels.
+        let tiny = Homography(Matrix3::new(0.02, 0.0, 0.0, 0.0, 0.02, 0.0, 0.0, 0.0, 1.0));
+        assert!(!tiny.warp(size).plausible());
     }
 
     #[test]
