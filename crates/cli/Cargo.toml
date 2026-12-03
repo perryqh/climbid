@@ -11,7 +11,10 @@ anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
 crag-sight-topo = { path = "../topo" }
+<<<<<<< HEAD
 crag-sight-project = { path = "../project" }
+=======
+>>>>>>> 795bcbacc04a68058e267efa3e281c0b3c6409fd
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
