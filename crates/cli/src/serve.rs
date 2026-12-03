@@ -14,13 +14,15 @@ use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::extract::rejection::JsonRejection;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crate::auth::{Accounts, GoogleVerifier, SignInError};
 use crag_sight_project::identify::{Candidate, Identification, Index, identify};
 use crag_sight_project::matcher::{Extracted, Kind};
 use crag_sight_project::transfer::{Params, Tier};
 use crag_sight_topo::photo::PhotoFacts;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,8 @@ pub struct Server {
     /// Requests each key may make per hour (a token bucket per key); None: no limit.
     rate_per_hour: Option<u32>,
     buckets: Mutex<HashMap<[u8; 32], Bucket>>,
+    /// Sign in with Google, when configured.
+    sign_in: Option<(GoogleVerifier, Accounts)>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -66,6 +70,7 @@ impl Server {
         radius_m: f64,
         max_inflight: usize,
         rate_per_hour: Option<u32>,
+        sign_in: Option<(GoogleVerifier, Accounts)>,
     ) -> Result<Self> {
         let key_hashes: Vec<[u8; 32]> = api_keys
             .iter()
@@ -74,8 +79,8 @@ impl Server {
             .map(|k| Sha256::digest(k.as_bytes()).into())
             .collect();
         anyhow::ensure!(
-            !key_hashes.is_empty(),
-            "no API keys: set CRAG_SIGHT_API_KEYS or pass --api-keys-file"
+            !key_hashes.is_empty() || sign_in.is_some(),
+            "no way in: set CRAG_SIGHT_API_KEYS, pass --api-keys-file, or set up Google sign-in"
         );
         Ok(Self {
             index,
@@ -86,6 +91,7 @@ impl Server {
             slots: Arc::new(Semaphore::new(max_inflight.max(1))),
             rate_per_hour: rate_per_hour.filter(|&r| r > 0),
             buckets: Mutex::new(HashMap::new()),
+            sign_in,
         })
     }
 
@@ -110,20 +116,31 @@ impl Server {
         }
     }
 
-    /// The SHA-256 of the request's key, when it is one of ours.
+    /// Who the request is from, as a rate-limit bucket: the SHA-256 of a static API
+    /// key, or of the Google account behind a session token. None: not let in.
     fn authorised(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
-        let key = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)?;
+        let key = bearer(headers)?;
         let h: [u8; 32] = Sha256::digest(key.as_bytes()).into();
         // Compare every byte of every key so timing says nothing about near misses.
         let ok = self.key_hashes.iter().fold(false, |ok, k| {
             ok | (k.iter().zip(&h).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
         });
-        ok.then_some(h)
+        if ok {
+            return Some(h);
+        }
+        let (_, accounts) = self.sign_in.as_ref()?;
+        let sub = accounts.session(key)?;
+        Some(Sha256::digest(format!("google:{sub}").as_bytes()).into())
     }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
 }
 
 /// Reads API keys from a file: one per line, `#` starts a comment.
@@ -162,6 +179,7 @@ pub fn app(server: Arc<Server>) -> Router {
             get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
         )
         .route("/v1/identify", post(identify_handler))
+        .route("/v1/session", post(sign_in_handler).delete(sign_out_handler))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(server)
 }
@@ -183,6 +201,14 @@ impl ApiError {
             status: StatusCode::BAD_REQUEST,
             code: "bad_request",
             message: m.into(),
+            retry_after: None,
+        }
+    }
+    fn not_allowed() -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "not_allowed",
+            message: "this account isn't invited yet".into(),
             retry_after: None,
         }
     }
@@ -457,6 +483,57 @@ async fn identify_handler(
     Ok(Json(out))
 }
 
+#[derive(Deserialize)]
+struct SignInRequest {
+    id_token: String,
+}
+
+#[derive(Serialize)]
+struct SignInResponse {
+    session_token: String,
+    email: String,
+}
+
+async fn sign_in_handler(
+    State(st): State<Arc<Server>>,
+    body: Result<Json<SignInRequest>, JsonRejection>,
+) -> Result<Json<SignInResponse>, ApiError> {
+    let Json(req) = body.map_err(|_| ApiError::bad_request("send {\"id_token\": \"...\"}"))?;
+    let (google, accounts) = st
+        .sign_in
+        .as_ref()
+        .ok_or_else(|| ApiError::bad_request("sign-in is not set up on this server"))?;
+    let result = match google.verify(&req.id_token).await {
+        Ok(claims) => accounts.sign_in(&claims),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok((session_token, email)) => {
+            eprintln!("session: signed in");
+            Ok(Json(SignInResponse {
+                session_token,
+                email,
+            }))
+        }
+        Err(SignInError::InvalidToken(m)) => {
+            eprintln!("session: refused token: {m}");
+            Err(ApiError::unauthorized())
+        }
+        Err(SignInError::NotAllowed) => {
+            eprintln!("session: account not invited");
+            Err(ApiError::not_allowed())
+        }
+        Err(SignInError::Internal(m)) => Err(ApiError::internal(m)),
+    }
+}
+
+async fn sign_out_handler(State(st): State<Arc<Server>>, headers: HeaderMap) -> StatusCode {
+    if let (Some((_, accounts)), Some(token)) = (st.sign_in.as_ref(), bearer(&headers)) {
+        accounts.sign_out(token);
+    }
+    StatusCode::NO_CONTENT
+}
+
 /// Does the work for one request. `form` (and with it the photo) is dropped on return.
 fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, ApiError> {
     let gps = form.gps()?;
@@ -591,7 +668,7 @@ mod tests {
                 reference("other", 99, None),
             ],
         };
-        Arc::new(Server::new(index, &[KEY.into()], keep_dir, 150.0, 2, None).unwrap())
+        Arc::new(Server::new(index, &[KEY.into()], keep_dir, 150.0, 2, None, None).unwrap())
     }
 
     /// A multipart body with the given text fields and, if any, the photo.
@@ -865,6 +942,7 @@ mod tests {
             150.0,
             1,
             Some(60),
+            None,
         )
         .unwrap();
         let (a, b) = ([1u8; 32], [2u8; 32]);
@@ -885,7 +963,7 @@ mod tests {
     #[tokio::test]
     async fn over_the_rate_is_busy_with_the_wait() {
         let index = Index { references: vec![] };
-        let st = Arc::new(Server::new(index, &[KEY.into()], None, 150.0, 1, Some(1)).unwrap());
+        let st = Arc::new(Server::new(index, &[KEY.into()], None, 150.0, 1, Some(1), None).unwrap());
         let app = app(st);
         let mut last = None;
         for _ in 0..11 {
@@ -905,6 +983,96 @@ mod tests {
         );
     }
 
+    fn signed_in_server() -> Router {
+        use crate::auth::testing::verifier;
+        let index = Index {
+            references: vec![reference("wall", 7, None)],
+        };
+        let accounts =
+            Accounts::open(Path::new(":memory:"), &["perry@example.com".into()]).unwrap();
+        // No static keys: only sessions get in.
+        app(Arc::new(
+            Server::new(index, &[], None, 150.0, 2, None, Some((verifier(), accounts))).unwrap(),
+        ))
+    }
+
+    async fn sign_in(app: &Router, id_token: &str) -> (StatusCode, serde_json::Value) {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({"id_token": id_token}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn google_sign_in_opens_a_session_that_identify_accepts() {
+        use crate::auth::testing::id_token;
+        let app = signed_in_server();
+        let (status, v) = sign_in(&app, &id_token("Perry@example.com", |_| {})).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_fits("Session", &v);
+        assert_eq!(v["email"], "perry@example.com");
+        let token = v["session_token"].as_str().unwrap().to_string();
+
+        let (status, _, v) = post(&app, Some(&token), Some(&jpeg(7)), &fields(&near())).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["status"], "match");
+
+        // Signing out ends it.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::delete("/v1/session")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        let (status, _, _) = post(&app, Some(&token), Some(&jpeg(7)), &[]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn sign_in_refuses_strangers_and_bad_tokens() {
+        use crate::auth::testing::id_token;
+        let app = signed_in_server();
+        let (status, v) = sign_in(&app, &id_token("stranger@example.com", |_| {})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "not_allowed");
+
+        let bad = id_token("perry@example.com", |c| c["aud"] = "another-app".into());
+        let (status, v) = sign_in(&app, &bad).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_fits("Error", &v);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // A made-up bearer is not a session.
+        let (status, _, _) = post(&app, Some("made-up"), Some(&jpeg(7)), &[]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
     #[test]
     fn keys_file_skips_blanks_and_comments() {
         let dir = tempfile::tempdir().unwrap();
@@ -918,6 +1086,7 @@ mod tests {
                 None,
                 150.0,
                 1,
+                None,
                 None
             )
             .is_err()

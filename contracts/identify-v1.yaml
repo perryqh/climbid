@@ -1,8 +1,13 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 1.0.0
+  version: 1.1.0
   description: |
+    Authentication: the app signs the climber in with Google, trades the Google
+    ID token for a session token at `POST /v1/session`, and sends that token as
+    `Authorization: Bearer <session_token>`. Only accounts the service lists may
+    sign in. A static API key sent the same way stays valid while apps switch over.
+
     The app uploads a photo of a wall or boulder with its GPS fix. The service
     answers with the climbs it recognises on the photo and a line for each one,
     in coordinates of the photo the app sent.
@@ -19,6 +24,54 @@ servers:
 security:
   - apiKey: []
 paths:
+  /v1/session:
+    post:
+      summary: Sign in with a Google ID token
+      operationId: signIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id_token]
+              properties:
+                id_token:
+                  type: string
+                  description: |
+                    Google ID token from Sign in with Google (Android Credential
+                    Manager `GetGoogleIdOption`), requested with `serverClientId` set
+                    to the service's web OAuth client ID.
+      responses:
+        "200":
+          description: Signed in. Keep `session_token` on the device and send it with every request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          description: No `id_token` in the body.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: The Google ID token is invalid, expired or issued for another app.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: A valid Google account that is not allowed to use the service (`not_allowed`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      summary: Sign out
+      operationId: signOut
+      description: Ends the session whose token is sent. Signing out an unknown or ended session also succeeds.
+      responses:
+        "204":
+          description: Signed out.
   /v1/identify:
     post:
       summary: Identify the climbs on a photo
@@ -109,7 +162,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401":
-          description: Missing or unknown API key.
+          description: Missing or unknown session token or API key. Sign in again.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -146,8 +199,18 @@ components:
     apiKey:
       type: http
       scheme: bearer
-      description: "`Authorization: Bearer <api key>`. One key per app build."
+      description: "`Authorization: Bearer <session_token>` from `POST /v1/session`, or a static API key during the switch-over. Session tokens do not expire on a timer; a 401 means sign in again."
   schemas:
+    Session:
+      type: object
+      required: [session_token, email]
+      properties:
+        session_token:
+          type: string
+          description: Opaque bearer token for this device. Treat as a secret; store it encrypted.
+        email:
+          type: string
+          description: The Google account's email, to show who is signed in.
     IdentifyResponse:
       type: object
       required: [request_id, status, image, area_uuid, climbs, photo_kept]
@@ -227,5 +290,5 @@ components:
           properties:
             code:
               type: string
-              enum: [bad_request, unauthorized, too_large, busy, internal]
+              enum: [bad_request, unauthorized, not_allowed, too_large, busy, internal]
             message: { type: string }
