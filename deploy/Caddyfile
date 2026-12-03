@@ -1,4 +1,4 @@
-# HTTPS for the identify API. deploy.sh replaces DOMAIN. No access log: requests
+# HTTPS for the identify API. remote-update.sh replaces DOMAIN (from /etc/climbid-engine/domain). No access log: requests
 # carry photos and GPS, and the server logs only request id, status and timing.
 DOMAIN {
 	request_body {

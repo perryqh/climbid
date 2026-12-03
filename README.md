@@ -141,18 +141,24 @@ Reference features are loaded from `--cache` (built on first start), so the firs
 
 ## Deploying
 
-The server runs on one $6 DigitalOcean Droplet (1 vCPU, 1 GB, Ubuntu 24.04): about 5 s and 150 MB per photo, one at a time. Caddy terminates HTTPS with a Let's Encrypt certificate and proxies to the server on localhost. The `server` GitHub workflow tests every push and publishes the Linux binary from main as the `server-latest` release; nothing is built on the Droplet. The reference photos' master copy stays on the Mac, and each deploy copies them over.
+The server runs on one $6 DigitalOcean Droplet (1 vCPU, 1 GB, Ubuntu 24.04): about 5 s and 150 MB per photo, one at a time. Caddy terminates HTTPS with a Let's Encrypt certificate and proxies to the server on localhost. The `server` GitHub workflow tests every push and publishes the Linux binary from main as the `server-latest` release; nothing is built on the Droplet.
+
+**Merging to main deploys.** After publishing, the workflow pipes a bundle (binary, service, Caddyfile, backup timer) over SSH to the Droplet, where `deploy/remote-update.sh` installs it, restarts, and checks health. If the new version isn't healthy it puts the previous one back and the workflow fails. The deploy key can run only that one command.
+
+**The Droplet holds the master copy** of reference photos and annotations in `/srv/climbid-engine`. Deploys ship code and config only and never copy or delete data. DigitalOcean daily backups cover the whole Droplet (7 days), and a nightly timer keeps 14 days of the small text data (inventory and annotations) in `/srv/climbid-engine/backups`.
 
 From the Mac, with `doctl` and `gh` signed in:
 
 ```sh
-deploy/create-droplet.sh            # once: makes the "climbid" project and Droplet, prints its IP
+deploy/create-droplet.sh                       # once: makes the "climbid" project and Droplet, prints its IP
 # Cloudflare: A record api.climbid.app -> that IP, DNS only (grey cloud)
-deploy/deploy.sh <ip> api.climbid.app \
-  ~/Software/climbid-project/field/2026-12-02 ~/Software/climbid-project/annotations
+deploy/deploy.sh <ip> api.climbid.app          # first install, or a manual update
+deploy/seed.sh <ip> ~/Software/climbid-project/field/2026-12-02 ./annotations   # new Droplet only
+deploy/setup-deploy-key.sh <ip> api.climbid.app  # once: turns on deploy-on-merge
+deploy/pull.sh <ip> ~/Software/climbid-project/field/server ./annotations       # copy the master data back here
 ```
 
-`deploy.sh` is also how to update: it installs the latest binary, syncs photos and annotations, restarts the service and checks `https://<domain>/v1/health`. On first install it makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
+`seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
 
 ## Design docs
 
