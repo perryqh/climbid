@@ -352,13 +352,29 @@ impl From<&Climb> for ClimbOut {
     }
 }
 
+/// How many neighbouring formations to offer besides the photo's own.
+const NEIGHBOURS: usize = 8;
+
 #[derive(Serialize)]
 struct PhotoClimbs {
     area_name: Option<String>,
     /// Climbs Edit Mode tagged on this photo, left to right where OpenBeta knows the order.
     tagged: Vec<ClimbOut>,
-    /// Other climbs in the photo's area (needs --pack).
-    area: Vec<ClimbOut>,
+    /// Other climbs, by formation: the photo's area, formations that already have a
+    /// tagged or drawn climb, then the nearest neighbours (needs --pack). At Devil's
+    /// Lake one photo often spans several formations.
+    areas: Vec<AreaClimbs>,
+}
+
+#[derive(Serialize, Debug)]
+struct AreaClimbs {
+    uuid: String,
+    name: String,
+    /// Why it is listed: "photo", "used" (holds a tagged or drawn climb) or "nearby".
+    reason: &'static str,
+    /// Metres from the photo's GPS (or from the photo's area), where both are known.
+    distance_m: Option<f64>,
+    climbs: Vec<ClimbOut>,
 }
 
 async fn photo_climbs(
@@ -389,21 +405,71 @@ async fn photo_climbs(
             });
         }
     }
-    let seen: HashSet<String> = tagged.iter().map(|c| c.uuid.clone()).collect();
-    let area = match (&st.pack, &entry.area) {
-        (Some(pack), Some(a)) => pack
-            .climbs_within(&a.uuid)
-            .into_iter()
-            .filter(|c| !seen.contains(&c.uuid))
-            .map(ClimbOut::from)
-            .collect(),
-        _ => vec![],
+    let areas = match &st.pack {
+        Some(pack) => area_groups(&st, pack, entry, &tagged),
+        None => vec![],
     };
     Ok(Json(PhotoClimbs {
         area_name: entry.area.as_ref().map(|a| a.name.clone()),
         tagged,
-        area,
+        areas,
     }))
+}
+
+fn area_groups(
+    st: &State,
+    pack: &Pack,
+    entry: &PhotoEntry,
+    tagged: &[ClimbOut],
+) -> Vec<AreaClimbs> {
+    let mut order: Vec<(String, &'static str, Option<f64>)> = Vec::new();
+    let mut push = |uuid: &str, reason, d| {
+        if pack.areas.contains_key(uuid) && !order.iter().any(|(u, _, _)| u == uuid) {
+            order.push((uuid.to_string(), reason, d));
+        }
+    };
+    if let Some(a) = &entry.area {
+        push(&a.uuid, "photo", None);
+    }
+    // Formations of climbs already tagged or drawn on this photo.
+    let drawn: Vec<String> = st
+        .read_sidecar(&entry.id)
+        .ok()
+        .flatten()
+        .map(|s| s.lines.into_iter().map(|l| l.climb_uuid).collect())
+        .unwrap_or_default();
+    for uuid in tagged.iter().map(|c| &c.uuid).chain(&drawn) {
+        if let Some(c) = pack.climbs.get(uuid) {
+            push(&c.area_uuid, "used", None);
+        }
+    }
+    if let Some(a) = &entry.area {
+        let gps = st.facts(entry).ok().and_then(|f| f.gps);
+        for (n, d) in pack.neighbours(&a.uuid, gps, NEIGHBOURS) {
+            push(&n.uuid, "nearby", d);
+        }
+    }
+    // A climb shows once: in the tag list, or else under the first group that holds it.
+    let mut seen: HashSet<String> = tagged.iter().map(|c| c.uuid.clone()).collect();
+    order
+        .into_iter()
+        .filter_map(|(uuid, reason, distance_m)| {
+            let climbs: Vec<ClimbOut> = pack
+                .climbs_within(&uuid)
+                .into_iter()
+                .filter(|c| seen.insert(c.uuid.clone()))
+                .map(ClimbOut::from)
+                .collect();
+            // The photo's own area stays even when every climb in it is already tagged.
+            (reason == "photo" || !climbs.is_empty()).then(|| AreaClimbs {
+                name: pack.areas[&uuid].name.clone(),
+                uuid,
+                reason,
+                distance_m: distance_m.map(|d| d.round()),
+                climbs,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -594,7 +660,29 @@ mod tests {
             .map(|x| x["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["The Flatiron", "Big Flat Iron"]);
-        assert_eq!(c["area"], serde_json::json!([]));
+        // The photo's own formation (all of it tagged already), then its neighbours,
+        // nearest first, with their climbs. Another crag's climbs are not offered.
+        let groups: Vec<(&str, &str, usize)> = c["areas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["name"].as_str().unwrap(),
+                    g["reason"].as_str().unwrap(),
+                    g["climbs"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("4. Flatiron", "photo", 0),
+                ("05: Pedestal Buttress", "nearby", 1),
+                ("12: Far Wall", "nearby", 1)
+            ]
+        );
+        assert!(c["areas"][1]["distance_m"].as_f64().unwrap() < 40.0);
         let (_, s) = call(&f.app, "GET", "/api/climbs?q=pedestal", None).await;
         assert_eq!(s[0]["name"], "Pedestal Route");
     }

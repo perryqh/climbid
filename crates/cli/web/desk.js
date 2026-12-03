@@ -13,7 +13,7 @@ const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!
 
 let photos = [];
 let cur = null;            // { id, sidecar, saved }
-let climbs = { tagged: [], area: [], area_name: null };
+let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
 let maskMode = false;
 let dirty = false;
@@ -43,7 +43,7 @@ async function openPhoto(id) {
   if (a.status !== 200) { showIssues([{ level: 'error', at: '(load)', message: a.json?.error || 'load failed' }]); return; }
   const c = await api('GET', `/api/photos/${encodeURIComponent(id)}/climbs`);
   cur = { id, sidecar: a.json.sidecar, saved: a.json.saved };
-  climbs = c.json || { tagged: [], area: [] };
+  climbs = c.json || { tagged: [], areas: [] };
   sel = { line: -1, point: -1, mask: -1 };
   undoStack = []; redoStack = []; setDirty(false); maskMode = false;
   const img = $('img');
@@ -443,9 +443,32 @@ function climbItem(c) {
   return li;
 }
 
+function sessionStorageGet(k) { try { return sessionStorage.getItem(k); } catch { return null; } }
+function sessionStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } }
+
 function renderClimbs() {
   $('tagged').replaceChildren(...climbs.tagged.map(climbItem));
-  $('area').replaceChildren(...climbs.area.map(climbItem));
+  // One collapsible group per formation; a photo often spans several of them.
+  let open = {};
+  try { open = JSON.parse(sessionStorageGet('open-areas') || '{}') || {}; } catch { open = {}; }
+  $('areas').replaceChildren(...climbs.areas.map((g, i) => {
+    const d = document.createElement('details');
+    // Open by default: the photo's own formation, ones in use, and the nearest neighbour.
+    d.open = g.uuid in open ? open[g.uuid] : (g.reason !== 'nearby' || i < 2);
+    d.ontoggle = () => {
+      open[g.uuid] = d.open;
+      sessionStorageSet('open-areas', JSON.stringify(open));
+    };
+    const sum = document.createElement('summary');
+    const far = g.distance_m != null ? ` · ${Math.round(g.distance_m)} m` : '';
+    const why = g.reason === 'photo' ? ' · this photo' : g.reason === 'used' ? ' · in use' : '';
+    sum.textContent = `${g.name} (${g.climbs.length})${why}${far}`;
+    const ul = document.createElement('ul');
+    ul.className = 'climbs';
+    ul.replaceChildren(...g.climbs.map(climbItem));
+    d.append(sum, ul);
+    return d;
+  }));
 }
 
 function renderSide() {

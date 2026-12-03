@@ -20,6 +20,8 @@ pub struct Area {
     pub uuid: String,
     pub name: String,
     pub parent_uuid: Option<String>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
 }
 
 /// All areas and climbs of one pack, held in memory (a park is a few thousand rows).
@@ -38,12 +40,14 @@ impl Pack {
 
     pub fn from_connection(conn: &Connection) -> Result<Self> {
         let mut areas = HashMap::new();
-        let mut stmt = conn.prepare("SELECT uuid, name, parent_uuid FROM area")?;
+        let mut stmt = conn.prepare("SELECT uuid, name, parent_uuid, lat, lng FROM area")?;
         for row in stmt.query_map([], |r| {
             Ok(Area {
                 uuid: r.get(0)?,
                 name: r.get(1)?,
                 parent_uuid: r.get(2)?,
+                lat: r.get(3)?,
+                lng: r.get(4)?,
             })
         })? {
             let a = row?;
@@ -96,6 +100,57 @@ impl Pack {
         v
     }
 
+    /// Formations next to `area`: its siblings under the same parent that hold climbs,
+    /// nearest first, at most `limit`. Distance is from `near` (the photo's GPS) when
+    /// given, else from the area itself; areas without coordinates come last, by name.
+    /// At Devil's Lake one photo often spans several of these.
+    pub fn neighbours(
+        &self,
+        area: &str,
+        near: Option<[f64; 2]>,
+        limit: usize,
+    ) -> Vec<(&Area, Option<f64>)> {
+        let Some(me) = self.areas.get(area) else {
+            return Vec::new();
+        };
+        let Some(parent) = &me.parent_uuid else {
+            return Vec::new();
+        };
+        let origin = near.or(me.lat.zip(me.lng).map(|(a, b)| [a, b]));
+        let mut v: Vec<(&Area, Option<f64>)> = self
+            .areas
+            .values()
+            .filter(|a| a.uuid != me.uuid && a.parent_uuid.as_ref() == Some(parent))
+            .filter(|a| {
+                self.climbs
+                    .values()
+                    .any(|c| self.area_within(&c.area_uuid, &a.uuid))
+            })
+            .map(|a| {
+                let d = origin
+                    .zip(a.lat.zip(a.lng))
+                    .map(|(o, (lat, lng))| metres(o, [lat, lng]));
+                (a, d)
+            })
+            .collect();
+        v.sort_by(|(a, da), (b, db)| {
+            (da.is_none(), da.unwrap_or(0.0))
+                .partial_cmp(&(db.is_none(), db.unwrap_or(0.0)))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.name.cmp(&b.name))
+        });
+        v.truncate(limit);
+        v
+    }
+
+    /// The parent of `area` (the crag its formation belongs to), or `area` itself at the top.
+    pub fn parent_or_self<'a>(&'a self, area: &'a str) -> &'a str {
+        self.areas
+            .get(area)
+            .and_then(|a| a.parent_uuid.as_deref())
+            .unwrap_or(area)
+    }
+
     /// Climbs whose name contains `query`, ignoring case. At most `limit`.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&Climb> {
         let q = query.trim().to_lowercase();
@@ -111,6 +166,15 @@ impl Pack {
         v.truncate(limit);
         v
     }
+}
+
+/// Great-circle distance in metres between two [lat, lng] points.
+pub fn metres(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (la, lb) = (a[0].to_radians(), b[0].to_radians());
+    let dlat = lb - la;
+    let dlng = (b[1] - a[1]).to_radians();
+    let h = (dlat / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dlng / 2.0).sin().powi(2);
+    2.0 * 6_371_000.0 * h.sqrt().asin()
 }
 
 pub fn sort_left_to_right(v: &mut [&Climb]) {
@@ -139,6 +203,11 @@ pub mod testing {
     pub const BIG_FLAT_IRON: &str = "8d002171-91e2-571a-b168-d055a6ebeebc";
     pub const THE_FLATIRON: &str = "d2b37cb1-3d2c-5dbd-81b6-cb950ecf1fa2";
     pub const PEDESTAL_CLIMB: &str = "00000000-0000-4000-8000-0000000000c3";
+    pub const FAR_WALL: &str = "00000000-0000-4000-8000-000000000004";
+    pub const EMPTY_WALL: &str = "00000000-0000-4000-8000-000000000005";
+    pub const WEST_BLUFF: &str = "00000000-0000-4000-8000-000000000006";
+    pub const WEST_CLIMB: &str = "00000000-0000-4000-8000-0000000000c6";
+    pub const FAR_CLIMB: &str = "00000000-0000-4000-8000-0000000000c4";
 
     pub fn connection() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -159,14 +228,19 @@ pub mod testing {
              CREATE TABLE climb (uuid TEXT PRIMARY KEY, area_uuid TEXT NOT NULL, name TEXT NOT NULL,
                                  yds_grade TEXT, climb_type TEXT, description TEXT,
                                  left_right_index INTEGER, lat REAL, lng REAL, safety_rating TEXT);
-             INSERT INTO area (uuid, name, parent_uuid) VALUES
-               ('{PARK}', 'East Bluff', NULL),
-               ('{FLATIRON}', '4. Flatiron', '{PARK}'),
-               ('{PEDESTAL}', '05: Pedestal Buttress', '{PARK}');
+             INSERT INTO area (uuid, name, parent_uuid, lat, lng) VALUES
+               ('{PARK}', 'East Bluff', NULL, 43.4136, -89.7124),
+               ('{FLATIRON}', '4. Flatiron', '{PARK}', 43.41363, -89.71238),
+               ('{PEDESTAL}', '05: Pedestal Buttress', '{PARK}', 43.41372, -89.71205),
+               ('{FAR_WALL}', '12: Far Wall', '{PARK}', 43.4170, -89.7050),
+               ('{EMPTY_WALL}', '06: Empty Wall', '{PARK}', 43.41364, -89.71239),
+               ('{WEST_BLUFF}', 'West Bluff', NULL, 43.42, -89.74);
              INSERT INTO climb (uuid, area_uuid, name, yds_grade, left_right_index) VALUES
                ('{BIG_FLAT_IRON}', '{FLATIRON}', 'Big Flat Iron', '5.4', 2),
                ('{THE_FLATIRON}', '{FLATIRON}', 'The Flatiron', '5.6', 1),
-               ('{PEDESTAL_CLIMB}', '{PEDESTAL}', 'Pedestal Route', '5.8', NULL);"
+               ('{PEDESTAL_CLIMB}', '{PEDESTAL}', 'Pedestal Route', '5.8', NULL),
+               ('{FAR_CLIMB}', '{FAR_WALL}', 'Far Away', '5.10a', NULL),
+               ('{WEST_CLIMB}', '{WEST_BLUFF}', 'Other Side', '5.7', NULL);"
         )
     }
 }
@@ -185,7 +259,29 @@ mod tests {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(names, ["The Flatiron", "Big Flat Iron"]);
-        assert_eq!(p.climbs_within(PARK).len(), 3);
+        assert_eq!(p.climbs_within(PARK).len(), 4);
+        assert_eq!(p.climbs_within(WEST_BLUFF).len(), 1);
+    }
+
+    #[test]
+    fn neighbours_are_sibling_formations_nearest_first() {
+        let p = Pack::from_connection(&connection()).unwrap();
+        let n: Vec<_> = p
+            .neighbours(FLATIRON, None, 10)
+            .iter()
+            .map(|(a, d)| (a.name.as_str(), d.map(|d| d.round())))
+            .collect();
+        // Empty Wall has no climbs, so it isn't offered.
+        assert_eq!(n[0].0, "05: Pedestal Buttress");
+        assert!(n[0].1.unwrap() < 40.0, "{n:?}");
+        assert_eq!(n[1].0, "12: Far Wall");
+        assert_eq!(n.len(), 2);
+        // From a photo taken right under Far Wall, it comes first.
+        let n = p.neighbours(PEDESTAL, Some([43.4170, -89.7050]), 1);
+        assert_eq!(n[0].0.name, "12: Far Wall");
+        assert!(p.neighbours(PARK, None, 10).is_empty());
+        assert_eq!(p.parent_or_self(FLATIRON), PARK);
+        assert_eq!(p.parent_or_self(PARK), PARK);
     }
 
     #[test]

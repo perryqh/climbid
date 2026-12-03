@@ -57,3 +57,5 @@ ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
 #help { position: fixed; right: 340px; top: 56px; padding: 8px 16px; background: var(--panel);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
 #help td { padding: 2px 12px 2px 0; } #help td:first-child { font-weight: 600; white-space: nowrap; }
+#areas details { margin: 2px 0 6px; }
+#areas summary { cursor: pointer; padding: 3px 0; font-weight: 600; }

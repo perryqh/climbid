@@ -246,9 +246,11 @@ fn check_against_pack(
             format!("pack now calls this climb \"{}\"", c.name),
         );
     }
+    // A photo often spans neighbouring formations, so a climb anywhere under the
+    // same crag (the photo area's parent) is fine.
     if let Some(area) = &s.photo.area_uuid
         && pack.areas.contains_key(area)
-        && !pack.area_within(&c.area_uuid, area)
+        && !pack.area_within(&c.area_uuid, pack.parent_or_self(area))
     {
         let name = |u: &str| {
             pack.areas
@@ -259,7 +261,7 @@ fn check_against_pack(
         warn(
             at(".climb_uuid"),
             format!(
-                "\"{}\" is in {}, not in the photo's area {}",
+                "\"{}\" is in {}, not in or next to the photo's area {}",
                 c.name,
                 name(&c.area_uuid),
                 name(area)
@@ -449,6 +451,7 @@ mod tests {
         s.lines
             .push(line("11111111-2222-4333-8444-555555555555", "Gone"));
         s.lines.push(line("local:new-crack", "New Crack"));
+        s.lines.push(line(pk::WEST_CLIMB, "Other Side"));
         let issues = validate(
             &s,
             &Context {
@@ -466,9 +469,39 @@ mod tests {
             warnings,
             [
                 "lines[0].climb_name",
-                "lines[1].climb_uuid",
-                "lines[3].climb_uuid"
+                "lines[3].climb_uuid",
+                "lines[4].climb_uuid"
             ]
+        );
+    }
+
+    #[test]
+    fn neighbouring_formation_is_not_flagged_but_another_crag_is() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let mut s = sidecar();
+        s.lines.push(line(pk::PEDESTAL_CLIMB, "Pedestal Route"));
+        s.lines.push(line(pk::WEST_CLIMB, "Other Side"));
+        let issues = validate(
+            &s,
+            &Context {
+                pack: Some(&pack),
+                ..Default::default()
+            },
+        );
+        let msgs: Vec<_> = issues
+            .iter()
+            .map(|i| (i.at.as_str(), i.message.as_str()))
+            .collect();
+        assert!(
+            !msgs.iter().any(|(at, _)| *at == "lines[1].climb_uuid"),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.contains(&(
+                "lines[2].climb_uuid",
+                "\"Other Side\" is in West Bluff, not in or next to the photo's area 4. Flatiron"
+            )),
+            "{msgs:?}"
         );
     }
 
