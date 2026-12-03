@@ -12,8 +12,10 @@ fn main() -> anyhow::Result<()> {
     );
     let bytes = std::fs::read(format!("{prefix}.gray.f32"))?;
     let data: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     let t = std::time::Instant::now();
     let f = crag_sight_project::xfeat::detect_on_gray(h, w, data)?;

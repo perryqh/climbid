@@ -142,11 +142,15 @@ fn decode(b: &[u8]) -> Option<Extracted> {
         return None;
     }
     let floats: Vec<f32> = body
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect();
     let feats = floats
-        .chunks_exact(67)
+        .as_chunks::<67>()
+        .0
+        .iter()
         .map(|c| XFeature {
             pt: [c[0] as f64, c[1] as f64],
             score: c[2],
