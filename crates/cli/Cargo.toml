@@ -1,0 +1,24 @@
+[package]
+name = "crag-sight"
+description = "crag-sight command line: check annotation sidecars, run the desk annotation tool"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+crag-sight-topo = { path = "../topo" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+crag-sight-topo = { path = "../topo", features = ["testing"] }
+http-body-util.workspace = true
+image.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+tower.workspace = true

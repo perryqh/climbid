@@ -1,0 +1,549 @@
+// crag-sight desk: pointer input and overlay drawing only.
+// Reading, checking and writing sidecars is done by the Rust server (crates/cli/src/desk.rs).
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const SVG = 'http://www.w3.org/2000/svg';
+const COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#bf5af2', '#ff9f0a'];
+const SNAP = 0.015;        // fraction of the image diagonal
+const HIT_POINT_PX = 10;   // screen pixels
+const HIT_SEGMENT_PX = 7;
+const MARKER_KEYS = { b: 'bolt', a: 'anchor', l: 'belay', p: 'piton', c: 'crux' };
+const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!' };
+
+let photos = [];
+let cur = null;            // { id, sidecar, saved }
+let climbs = { tagged: [], area: [], area_name: null };
+let sel = { line: -1, point: -1, mask: -1 };
+let maskMode = false;
+let dirty = false;
+let undoStack = [], redoStack = [];
+let view = { s: 1, tx: 0, ty: 0 };
+let lastPointer = null;    // image px
+let spaceDown = false;
+let drag = null;           // { kind: 'point'|'mask'|'pan'|'pinch', ... }
+const pointers = new Map();
+
+// ---------- server ----------
+
+async function api(method, url, body) {
+  const res = await fetch(url, { method, body, headers: body ? { 'content-type': 'application/json' } : {} });
+  const json = await res.json().catch(() => null);
+  return { status: res.status, json };
+}
+
+async function loadPhotos() {
+  photos = (await api('GET', '/api/photos')).json || [];
+  renderPhotoList();
+}
+
+async function openPhoto(id) {
+  if (dirty && !confirm('Discard unsaved changes to this photo?')) return;
+  const a = await api('GET', `/api/photos/${encodeURIComponent(id)}/annotation`);
+  if (a.status !== 200) { showIssues([{ level: 'error', at: '(load)', message: a.json?.error || 'load failed' }]); return; }
+  const c = await api('GET', `/api/photos/${encodeURIComponent(id)}/climbs`);
+  cur = { id, sidecar: a.json.sidecar, saved: a.json.saved };
+  climbs = c.json || { tagged: [], area: [] };
+  sel = { line: -1, point: -1, mask: -1 };
+  undoStack = []; redoStack = []; setDirty(false); maskMode = false;
+  const img = $('img');
+  img.onload = () => {
+    // The browser shows the photo upright (EXIF applied); its natural size must match the sidecar.
+    const { width: W, height: H } = cur.sidecar.photo;
+    if (img.naturalWidth !== W || img.naturalHeight !== H) {
+      showIssues([{ level: 'error', at: 'photo', message: `browser shows ${img.naturalWidth}x${img.naturalHeight}, sidecar says ${W}x${H}` }]);
+    }
+    img.width = W; img.height = H;
+    const svg = $('overlay');
+    svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    fit(); render();
+  };
+  img.src = `/api/photos/${encodeURIComponent(id)}/image`;
+  $('photo-name').textContent = id;
+  $('role-test').checked = cur.sidecar.photo.role === 'test';
+  $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
+  showIssues(a.json.issues, a.json.saved);
+  renderPhotoList(); renderClimbs(); renderSide();
+}
+
+async function save() {
+  if (!cur) return;
+  const r = await api('PUT', `/api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar));
+  if (r.status === 200 && r.json.saved) {
+    cur.sidecar = r.json.sidecar; cur.saved = true; setDirty(false);
+    showIssues(r.json.issues, true);
+    await loadPhotos();
+  } else {
+    showIssues(r.json?.issues || [{ level: 'error', at: '(save)', message: r.json?.error || `HTTP ${r.status}` }]);
+  }
+}
+
+// ---------- editing ----------
+
+const lines = () => cur.sidecar.lines;
+const W = () => cur.sidecar.photo.width;
+const H = () => cur.sidecar.photo.height;
+
+function edit(fn) {
+  undoStack.push(JSON.stringify(cur.sidecar)); redoStack = [];
+  if (undoStack.length > 200) undoStack.shift();
+  fn(); setDirty(true); render(); renderSide();
+}
+
+function undo(back = true) {
+  const from = back ? undoStack : redoStack, to = back ? redoStack : undoStack;
+  if (!cur || !from.length) return;
+  to.push(JSON.stringify(cur.sidecar));
+  cur.sidecar = JSON.parse(from.pop());
+  if (sel.line >= lines().length) sel = { line: -1, point: -1, mask: -1 };
+  setDirty(true); render(); renderSide();
+}
+
+function setDirty(d) { dirty = d; $('dirty').hidden = !d; }
+
+function pickClimb(c) {
+  if (!cur) return;
+  const i = lines().findIndex((l) => l.climb_uuid === c.uuid);
+  maskMode = false;
+  if (i >= 0) { sel = { line: i, point: -1, mask: -1 }; render(); renderSide(); return; }
+  edit(() => {
+    lines().push({ climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' });
+    sel = { line: lines().length - 1, point: -1, mask: -1 };
+  });
+  hint(`Click up ${c.name} from its start. Enter when done.`);
+}
+
+function toNorm([x, y]) { return [round(x / W()), round(y / H())]; }
+function toPx([u, v]) { return [u * W(), v * H()]; }
+function round(v) { return Math.min(1, Math.max(0, Math.round(v * 1e5) / 1e5)); }
+
+/** Snap an image-px point to another line's point within SNAP of the diagonal. */
+function snap(px, skipLine) {
+  const r = SNAP * Math.hypot(W(), H());
+  let best = null, bestD = r;
+  lines().forEach((l, li) => {
+    if (li === skipLine) return;
+    for (const p of l.points) {
+      const q = toPx(p), d = Math.hypot(q[0] - px[0], q[1] - px[1]);
+      if (d < bestD) { best = q; bestD = d; }
+    }
+  });
+  return best || px;
+}
+
+// Hidden segments are stored as point-index ranges [a, b]; edit them as a set of segment indexes.
+function hiddenSet(l) {
+  const s = new Set();
+  for (const [a, b] of l.hidden || []) for (let i = a; i < b; i++) s.add(i);
+  return s;
+}
+function setHidden(l, s) {
+  const idx = [...s].filter((i) => i >= 0 && i < l.points.length - 1).sort((a, b) => a - b);
+  const out = [];
+  for (const i of idx) {
+    if (out.length && out[out.length - 1][1] === i) out[out.length - 1][1] = i + 1;
+    else out.push([i, i + 1]);
+  }
+  if (out.length) l.hidden = out; else delete l.hidden;
+}
+
+function insertPoint(l, seg, p) {
+  const h = hiddenSet(l), n = new Set();
+  for (const i of h) { if (i < seg) n.add(i); else if (i === seg) { n.add(i); n.add(i + 1); } else n.add(i + 1); }
+  l.points.splice(seg + 1, 0, p);
+  setHidden(l, n);
+}
+
+function deletePoint(l, k) {
+  const h = hiddenSet(l), n = new Set();
+  for (const i of h) {
+    if (i < k - 1) n.add(i);
+    else if (i === k - 1) { if (k < l.points.length - 1 && h.has(k)) n.add(i); }
+    else if (i > k) n.add(i - 1);
+  }
+  l.points.splice(k, 1);
+  setHidden(l, n);
+}
+
+// ---------- view ----------
+
+function fit() {
+  if (!cur) return;
+  const st = $('stage').getBoundingClientRect();
+  const s = Math.min(st.width / W(), st.height / H()) * 0.96;
+  view = { s, tx: (st.width - W() * s) / 2, ty: (st.height - H() * s) / 2 };
+  applyView();
+}
+
+function applyView() {
+  $('view').style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.s})`;
+  render();
+}
+
+function zoomAt(sx, sy, factor) {
+  const s = Math.min(8, Math.max(0.02, view.s * factor));
+  view.tx = sx - (sx - view.tx) * (s / view.s);
+  view.ty = sy - (sy - view.ty) * (s / view.s);
+  view.s = s; applyView();
+}
+
+function stagePoint(e) {
+  const r = $('stage').getBoundingClientRect();
+  return [e.clientX - r.left, e.clientY - r.top];
+}
+function imagePoint(e) {
+  const [sx, sy] = stagePoint(e);
+  return [(sx - view.tx) / view.s, (sy - view.ty) / view.s];
+}
+
+// ---------- hit testing (image px, tolerances in screen px) ----------
+
+/** While a line is selected only its own points are hit, so clicking another
+ *  line's point adds a point snapped onto it (a shared start or finish). */
+function hitPoint(px) {
+  const r = HIT_POINT_PX / view.s;
+  const order = sel.line >= 0 ? [sel.line] : [...lines().keys()];
+  for (const li of order) {
+    const pts = lines()[li].points;
+    for (let k = pts.length - 1; k >= 0; k--) {
+      const q = toPx(pts[k]);
+      if (Math.hypot(q[0] - px[0], q[1] - px[1]) <= r) return { line: li, point: k };
+    }
+  }
+  return null;
+}
+
+function hitMask(px) {
+  const m = cur.sidecar.rock_mask || [], r = HIT_POINT_PX / view.s;
+  for (let k = 0; k < m.length; k++) {
+    const q = toPx(m[k]);
+    if (Math.hypot(q[0] - px[0], q[1] - px[1]) <= r) return k;
+  }
+  return -1;
+}
+
+function hitSegment(px, li) {
+  if (li < 0) return -1;
+  const pts = lines()[li].points.map(toPx), r = HIT_SEGMENT_PX / view.s;
+  for (let i = 0; i < pts.length - 1; i++) if (distToSegment(px, pts[i], pts[i + 1]) <= r) return i;
+  return -1;
+}
+
+function distToSegment(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+
+// ---------- pointer input ----------
+
+function onDown(e) {
+  if (!cur) return;
+  $('stage').focus();
+  $('stage').setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, stagePoint(e));
+  if (pointers.size === 2) { startPinch(); return; }
+  if (e.button === 1 || e.button === 2 || spaceDown) { drag = { kind: 'pan', last: stagePoint(e) }; return; }
+  if (e.button !== 0) return;
+  const px = imagePoint(e);
+
+  if (maskMode) {
+    const k = hitMask(px);
+    if (k >= 0) { sel.mask = k; startDrag('mask', { k }); render(); return; }
+    edit(() => {
+      cur.sidecar.rock_mask = cur.sidecar.rock_mask || [];
+      cur.sidecar.rock_mask.push(toNorm(px));
+      sel.mask = cur.sidecar.rock_mask.length - 1;
+    });
+    return;
+  }
+
+  const hp = hitPoint(px);
+  if (hp) {
+    sel = { line: hp.line, point: hp.point, mask: -1 };
+    startDrag('point', hp); renderSide(); render(); return;
+  }
+  const seg = hitSegment(px, sel.line);
+  if (seg >= 0) {
+    const l = lines()[sel.line];
+    if (e.shiftKey) {
+      edit(() => { const h = hiddenSet(l); h.has(seg) ? h.delete(seg) : h.add(seg); setHidden(l, h); });
+    } else {
+      edit(() => { insertPoint(l, seg, toNorm(px)); sel.point = seg + 1; });
+      startDrag('point', { line: sel.line, point: seg + 1 }, true);
+    }
+    return;
+  }
+  if (sel.line < 0) { hint('Pick a climb on the right first.'); return; }
+  edit(() => {
+    const l = lines()[sel.line];
+    l.points.push(toNorm(snap(px, sel.line)));
+    sel.point = l.points.length - 1;
+  });
+}
+
+function startDrag(kind, target, alreadySnapshotted = false) {
+  drag = { kind, ...target, snap: alreadySnapshotted ? null : JSON.stringify(cur.sidecar), moved: false };
+}
+
+function onMove(e) {
+  if (!cur) return;
+  lastPointer = imagePoint(e);
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, stagePoint(e));
+  if (!drag) return;
+  if (drag.kind === 'pinch') { movePinch(); return; }
+  if (drag.kind === 'pan') {
+    const p = stagePoint(e);
+    view.tx += p[0] - drag.last[0]; view.ty += p[1] - drag.last[1]; drag.last = p; applyView(); return;
+  }
+  if (!drag.moved && drag.snap) { undoStack.push(drag.snap); redoStack = []; }
+  drag.moved = true;
+  if (drag.kind === 'point') lines()[drag.line].points[drag.point] = toNorm(snap(lastPointer, drag.line));
+  if (drag.kind === 'mask') cur.sidecar.rock_mask[drag.k] = toNorm(lastPointer);
+  setDirty(true); render();
+}
+
+function onUp(e) {
+  pointers.delete(e.pointerId);
+  if (drag && drag.kind === 'pinch' && pointers.size < 2) drag = null;
+  else if (pointers.size === 0) { if (drag && drag.moved) renderSide(); drag = null; }
+}
+
+function startPinch() {
+  const [a, b] = [...pointers.values()];
+  drag = { kind: 'pinch', dist: Math.hypot(a[0] - b[0], a[1] - b[1]), mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] };
+}
+function movePinch() {
+  const [a, b] = [...pointers.values()];
+  if (!b) return;
+  const dist = Math.hypot(a[0] - b[0], a[1] - b[1]), mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  view.tx += mid[0] - drag.mid[0]; view.ty += mid[1] - drag.mid[1];
+  zoomAt(mid[0], mid[1], dist / drag.dist);
+  drag.dist = dist; drag.mid = mid;
+}
+
+function onKey(e) {
+  if (!cur || e.target.matches('input, select, textarea')) return;
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (mod && k === 's') { e.preventDefault(); save(); return; }
+  if (mod && k === 'z') { e.preventDefault(); undo(!e.shiftKey); return; }
+  if (mod) return;
+  if (k === ' ') { spaceDown = true; $('stage').classList.add('panning'); e.preventDefault(); return; }
+  if (k === 'enter' || k === 'escape') { sel = { line: -1, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); hint(''); return; }
+  if (k === 'f') { fit(); return; }
+  if (k === 'm') { toggleMask(); return; }
+  if (k === 'delete' || k === 'backspace') {
+    e.preventDefault();
+    if (maskMode && sel.mask >= 0) {
+      edit(() => { cur.sidecar.rock_mask.splice(sel.mask, 1); if (!cur.sidecar.rock_mask.length) delete cur.sidecar.rock_mask; sel.mask = -1; });
+    } else if (sel.line >= 0 && sel.point >= 0) {
+      edit(() => { const l = lines()[sel.line]; deletePoint(l, sel.point); sel.point = Math.min(sel.point, l.points.length - 1); });
+    }
+    return;
+  }
+  if (MARKER_KEYS[k] && sel.line >= 0 && lastPointer) {
+    edit(() => {
+      const l = lines()[sel.line];
+      (l.markers = l.markers || []).push({ kind: MARKER_KEYS[k], at: toNorm(snap(lastPointer, -1)) });
+    });
+  }
+}
+
+function toggleMask() {
+  maskMode = !maskMode;
+  if (maskMode) sel = { line: -1, point: -1, mask: -1 };
+  hint(maskMode ? 'Click around the rock. Drag to adjust, Delete removes, M when done.' : '');
+  render(); renderSide();
+}
+
+// ---------- drawing ----------
+
+function el(name, attrs, parent) {
+  const n = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+
+function render() {
+  const svg = $('overlay');
+  svg.replaceChildren();
+  if (!cur) return;
+  const u = 1 / view.s;  // one screen pixel in image px
+
+  const mask = cur.sidecar.rock_mask;
+  if (mask && mask.length) {
+    const pts = mask.map(toPx).map((p) => p.join(',')).join(' ');
+    el(mask.length > 2 ? 'polygon' : 'polyline', { points: pts, fill: maskMode ? 'rgba(255,255,255,.12)' : 'none',
+      stroke: '#fff', 'stroke-width': 1.5 * u, 'stroke-dasharray': `${6 * u} ${4 * u}`, opacity: maskMode ? 1 : 0.5 }, svg);
+    if (maskMode) mask.forEach((p, k) => {
+      const [x, y] = toPx(p);
+      el('circle', { cx: x, cy: y, r: (k === sel.mask ? 6 : 4) * u, fill: '#fff', stroke: '#000', 'stroke-width': u }, svg);
+    });
+  }
+
+  lines().forEach((l, li) => {
+    const color = COLORS[li % COLORS.length], selected = li === sel.line;
+    const pts = l.points.map(toPx), hidden = hiddenSet(l);
+    const g = el('g', { opacity: sel.line >= 0 && !selected ? 0.75 : 1 }, svg);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [a, b] = [pts[i], pts[i + 1]];
+      const dash = hidden.has(i) ? { 'stroke-dasharray': `${8 * u} ${6 * u}` } : {};
+      el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: 'rgba(255,255,255,.9)', 'stroke-width': (selected ? 8 : 6) * u, 'stroke-linecap': 'round', ...dash }, g);
+      el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: color, 'stroke-width': (selected ? 4 : 3) * u, 'stroke-linecap': 'round', ...dash }, g);
+    }
+    pts.forEach(([x, y], k) => {
+      if (selected || k === 0) {
+        const big = selected && k === sel.point;
+        el('circle', { cx: x, cy: y, r: (big ? 7 : selected ? 5 : 3) * u, fill: big ? '#fff' : color, stroke: '#000', 'stroke-width': u }, g);
+      }
+    });
+    for (const m of l.markers || []) {
+      const [x, y] = toPx(m.at);
+      el('rect', { x: x - 7 * u, y: y - 7 * u, width: 14 * u, height: 14 * u, rx: 3 * u, fill: '#000', stroke: color, 'stroke-width': 1.5 * u }, g);
+      const t = el('text', { x, y: y + 4 * u, 'text-anchor': 'middle', 'font-size': 11 * u, 'font-weight': 700, fill: '#fff' }, g);
+      t.textContent = MARKER_LETTER[m.kind];
+    }
+    if (pts.length) {
+      const [x, y] = pts[0];
+      el('circle', { cx: x, cy: y + 18 * u, r: 10 * u, fill: color, stroke: '#fff', 'stroke-width': 2 * u }, g);
+      const t = el('text', { x, y: y + 22 * u, 'text-anchor': 'middle', 'font-size': 12 * u, 'font-weight': 700, fill: '#000' }, g);
+      t.textContent = String(li + 1);
+    }
+  });
+  $('mode').textContent = maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
+  $('mask-mode').classList.toggle('on', maskMode);
+}
+
+function renderPhotoList() {
+  const nav = $('photos');
+  nav.replaceChildren();
+  for (const p of photos) {
+    const b = document.createElement('button');
+    b.className = 'photo' + (cur && cur.id === p.id ? ' current' : '');
+    const name = p.area ? p.area.name : p.rel;
+    const when = p.captured_at ? p.captured_at.slice(11, 16) : '';
+    b.innerHTML = `<span></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span> · ${when}</span>`;
+    b.firstChild.textContent = name;
+    b.onclick = () => openPhoto(p.id);
+    nav.appendChild(b);
+  }
+}
+
+function climbItem(c) {
+  const li = document.createElement('li');
+  const drawn = cur && lines().some((l) => l.climb_uuid === c.uuid);
+  li.className = drawn ? 'drawn' : '';
+  const name = document.createElement('span');
+  name.textContent = (drawn ? '✓ ' : '') + c.name;
+  const grade = document.createElement('span');
+  grade.className = 'grade'; grade.textContent = c.grade || '';
+  li.append(name, grade);
+  li.onclick = () => pickClimb(c);
+  return li;
+}
+
+function renderClimbs() {
+  $('tagged').replaceChildren(...climbs.tagged.map(climbItem));
+  $('area').replaceChildren(...climbs.area.map(climbItem));
+}
+
+function renderSide() {
+  if (!cur) return;
+  const ol = $('lines');
+  ol.replaceChildren();
+  lines().forEach((l, li) => {
+    const item = document.createElement('li');
+    item.className = li === sel.line ? 'selected' : '';
+    const sw = document.createElement('span');
+    sw.className = 'swatch'; sw.style.background = COLORS[li % COLORS.length];
+    const name = document.createElement('span'); name.textContent = l.climb_name + ' ';
+    const count = document.createElement('span'); count.className = 'count';
+    count.textContent = `${l.points.length} pts${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
+    item.append(sw, name, count);
+    item.onclick = () => { sel = { line: li, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); };
+    ol.appendChild(item);
+  });
+  const props = $('line-props');
+  props.hidden = sel.line < 0;
+  if (sel.line >= 0) {
+    const l = lines()[sel.line];
+    $('start').value = l.start || 'ground'; $('end').value = l.end || 'top'; $('note').value = l.note || '';
+  }
+  renderClimbs();
+}
+
+function showIssues(issues, saved) {
+  const ul = $('issues');
+  ul.replaceChildren();
+  if (!issues || !issues.length) {
+    const li = document.createElement('li');
+    li.className = 'ok'; li.textContent = saved ? 'Saved, no issues.' : 'Not saved yet.';
+    ul.appendChild(li); return;
+  }
+  for (const i of issues) {
+    const li = document.createElement('li');
+    li.className = i.level; li.textContent = `${i.at}: ${i.message}`;
+    ul.appendChild(li);
+  }
+}
+
+function hint(text) { $('hint').textContent = text; }
+
+// ---------- wiring ----------
+
+function wire() {
+  const stage = $('stage');
+  stage.addEventListener('pointerdown', onDown);
+  stage.addEventListener('pointermove', onMove);
+  stage.addEventListener('pointerup', onUp);
+  stage.addEventListener('pointercancel', onUp);
+  stage.addEventListener('contextmenu', (e) => e.preventDefault());
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const [sx, sy] = stagePoint(e);
+    zoomAt(sx, sy, Math.exp(-e.deltaY * 0.0015));
+  }, { passive: false });
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; stage.classList.remove('panning'); } });
+  window.addEventListener('resize', () => cur && fit());
+  window.addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); });
+
+  $('save').onclick = save;
+  $('undo').onclick = () => undo(true);
+  $('redo').onclick = () => undo(false);
+  $('fit').onclick = fit;
+  $('help-toggle').onclick = () => { $('help').hidden = !$('help').hidden; };
+  $('mask-mode').onclick = toggleMask;
+  $('mask-clear').onclick = () => cur && edit(() => { delete cur.sidecar.rock_mask; sel.mask = -1; });
+  $('role-test').onchange = (e) => cur && edit(() => { cur.sidecar.photo.role = e.target.checked ? 'test' : 'reference'; });
+  $('start').onchange = (e) => edit(() => { lines()[sel.line].start = e.target.value; });
+  $('end').onchange = (e) => edit(() => { lines()[sel.line].end = e.target.value; });
+  $('note').onchange = (e) => edit(() => {
+    const l = lines()[sel.line];
+    if (e.target.value.trim()) l.note = e.target.value.trim(); else delete l.note;
+  });
+  $('delete-line').onclick = () => {
+    if (sel.line < 0) return;
+    edit(() => { lines().splice(sel.line, 1); sel = { line: -1, point: -1, mask: -1 }; });
+  };
+  $('local-add').onclick = () => {
+    const name = $('local-name').value.trim();
+    const slug = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!slug) return;
+    pickClimb({ uuid: `local:${slug}`, name });
+    $('local-name').value = '';
+  };
+  let searchTimer = null;
+  $('search').oninput = (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      const q = e.target.value.trim();
+      const res = q ? (await api('GET', `/api/climbs?q=${encodeURIComponent(q)}`)).json || [] : [];
+      $('search-results').replaceChildren(...res.map(climbItem));
+    }, 150);
+  };
+}
+
+wire();
+loadPhotos().then(() => { if (photos.length) openPhoto(photos[0].id); });
