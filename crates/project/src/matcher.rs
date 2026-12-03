@@ -37,6 +37,11 @@ impl Extracted {
         Self::from_image(load_upright(path)?, kind)
     }
 
+    /// From a photo held in memory (a JPEG upload), without touching disk.
+    pub fn from_bytes(bytes: &[u8], kind: Kind) -> Result<Self> {
+        Self::from_image(features::load_upright_bytes(bytes)?, kind)
+    }
+
     pub fn from_image(image: DynamicImage, kind: Kind) -> Result<Self> {
         let (width, height) = (image.width(), image.height());
         let descriptors = match kind {

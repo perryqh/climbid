@@ -1,0 +1,231 @@
+openapi: 3.1.0
+info:
+  title: Identify API
+  version: 1.0.0
+  description: |
+    The app uploads a photo of a wall or boulder with its GPS fix. The service
+    answers with the climbs it recognises on the photo and a line for each one,
+    in coordinates of the photo the app sent.
+
+    Coordinates: every point is `[x, y]` as fractions (0 to 1) of the photo as
+    shown upright, that is after its EXIF orientation is applied, origin top left.
+    Multiply by the displayed width and height to draw.
+
+    Privacy: the photo is processed in memory and discarded when the response is
+    sent, unless the request sets `keep_photo=true` because the climber opted in.
+servers:
+  - url: https://identify.example.invalid
+    description: Placeholder; the production host is configured in the app build.
+security:
+  - apiKey: []
+paths:
+  /v1/identify:
+    post:
+      summary: Identify the climbs on a photo
+      operationId: identify
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photo]
+              properties:
+                photo:
+                  type: string
+                  format: binary
+                  description: |
+                    The photo as a JPEG, at most 15 MB. Send the camera's file as is,
+                    or downscaled to no less than 1600 px on the long side. Keep the
+                    EXIF orientation tag (or rotate the pixels upright before sending).
+                lat:
+                  type: number
+                  minimum: -90
+                  maximum: 90
+                  description: Latitude of the phone's fix, WGS84 degrees. Send with `lng`.
+                lng:
+                  type: number
+                  minimum: -180
+                  maximum: 180
+                  description: Longitude of the phone's fix, WGS84 degrees. Send with `lat`.
+                accuracy_m:
+                  type: number
+                  minimum: 0
+                  description: Horizontal accuracy of the fix in metres, if known.
+                heading_deg:
+                  type: number
+                  minimum: 0
+                  exclusiveMaximum: 360
+                  description: Compass heading the camera faced, degrees from true north, if known.
+                keep_photo:
+                  type: boolean
+                  default: false
+                  description: |
+                    `true` only when the climber has opted in to sharing this photo to
+                    improve identification. Anything else means the photo is not kept.
+            encoding:
+              photo:
+                contentType: image/jpeg
+      responses:
+        "200":
+          description: |
+            The photo was processed. `status` says whether it was recognised. When
+            `lat`/`lng` are missing the photo's own EXIF GPS is used, and when neither
+            is present the photo is compared with every reference.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentifyResponse"
+              examples:
+                match:
+                  value:
+                    request_id: 3f9c2a7e61b04d0c
+                    status: match
+                    image: { width: 3000, height: 4000 }
+                    area_uuid: 0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10
+                    climbs:
+                      - climb_uuid: 6c2d1e4a-9b3f-5a7e-8c1d-2e4f6a8b0c12
+                        name: Example Crack
+                        tier: solid
+                        line:
+                          points: [[0.41, 0.93], [0.43, 0.61], [0.47, 0.22]]
+                          dashed: [false, false]
+                      - climb_uuid: 1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d
+                        name: Example Face
+                        tier: legend_only
+                        line: null
+                    photo_kept: false
+                no_match:
+                  value:
+                    request_id: 9a0b1c2d3e4f5a6b
+                    status: no_match
+                    image: { width: 3000, height: 4000 }
+                    area_uuid: null
+                    climbs: []
+                    photo_kept: false
+        "400":
+          description: "Malformed request: no `photo` part, a photo that is not a readable JPEG, `lat` without `lng`, or a value out of range."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or unknown API key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The request is larger than 16 MB.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The service is busy. Retry after the number of seconds in `Retry-After`.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v1/health:
+    get:
+      summary: Liveness check
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: The service is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: "`Authorization: Bearer <api key>`. One key per app build."
+  schemas:
+    IdentifyResponse:
+      type: object
+      required: [request_id, status, image, area_uuid, climbs, photo_kept]
+      properties:
+        request_id:
+          type: string
+          description: Quote this when reporting a wrong answer.
+        status:
+          type: string
+          enum: [match, no_match, no_coverage]
+          description: |
+            - `match`: the wall was recognised; `climbs` lists what is on it (may be empty if no line lands in the frame).
+            - `no_match`: there are reference photos near this fix, but none shows this rock.
+            - `no_coverage`: there are no reference photos near this fix yet.
+        image:
+          type: object
+          description: Upright size in pixels of the photo as received. Points are fractions of this.
+          required: [width, height]
+          properties:
+            width: { type: integer }
+            height: { type: integer }
+        area_uuid:
+          type: [string, "null"]
+          description: OpenBeta area (wall or boulder) of the best-matching reference photo, when it was tagged with one.
+        climbs:
+          type: array
+          description: One entry per climb, ordered left to right by where the line starts.
+          items: { $ref: "#/components/schemas/Climb" }
+        photo_kept:
+          type: boolean
+          description: "`true` only when `keep_photo=true` was sent and the photo was stored."
+    Climb:
+      type: object
+      required: [climb_uuid, name, tier, line]
+      properties:
+        climb_uuid:
+          type: string
+          description: OpenBeta climb UUID, or `local:<slug>` for a climb OpenBeta doesn't list yet.
+        name:
+          type: string
+        tier:
+          type: string
+          enum: [solid, dashed, legend_only]
+          description: |
+            How sure the service is of where the line runs.
+            - `solid`: draw the line solid (except segments marked dashed).
+            - `dashed`: draw the whole line dashed; its position is approximate.
+            - `legend_only`: the climb is on this wall but its line could not be placed; list it, don't draw it. `line` is null.
+        line:
+          oneOf:
+            - $ref: "#/components/schemas/Line"
+            - type: "null"
+    Line:
+      type: object
+      required: [points, dashed]
+      properties:
+        points:
+          type: array
+          description: Polyline from the start of the climb to its top, as `[x, y]` fractions of the upright photo. Points may fall slightly outside 0 to 1 where the line leaves the frame; clip when drawing.
+          minItems: 2
+          items:
+            type: array
+            items: { type: number }
+            minItems: 2
+            maxItems: 2
+        dashed:
+          type: array
+          description: One flag per segment (`points.length - 1`); `true` where the route is hidden from view (behind an arete, over a roof).
+          items: { type: boolean }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [bad_request, unauthorized, too_large, busy, internal]
+            message: { type: string }

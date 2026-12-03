@@ -1,0 +1,815 @@
+//! `crag-sight serve`: the identify API the app calls.
+//!
+//! `POST /v1/identify` takes a JPEG and a GPS fix and answers with the climbs on the
+//! photo and a line for each. The contract is `contracts/identify-v1.yaml`, pinned
+//! from the app repo; tests here check responses against it.
+//!
+//! Privacy: the uploaded photo lives only in this request's memory and is dropped
+//! when the response is sent. It is written to disk only when the request carries
+//! `keep_photo=true` (the climber opted in) and the server was started with
+//! `--keep-dir`. Request logs carry no GPS and no image data.
+
+use anyhow::{Context, Result};
+use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use crag_sight_project::identify::{Candidate, Identification, Index, identify};
+use crag_sight_project::matcher::{Extracted, Kind};
+use crag_sight_project::transfer::{Params, Tier};
+use crag_sight_topo::photo::PhotoFacts;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Semaphore;
+
+/// Largest photo accepted, per the contract.
+pub const MAX_PHOTO_BYTES: usize = 15 * 1024 * 1024;
+/// Largest request body: the photo plus room for the form fields.
+pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Seconds a busy client is told to wait.
+const RETRY_AFTER_S: u32 = 5;
+
+pub struct Server {
+    pub index: Index,
+    /// SHA-256 of each accepted API key. The keys themselves aren't kept.
+    key_hashes: Vec<[u8; 32]>,
+    /// Where opted-in photos and their consent records go. None: never keep photos.
+    pub keep_dir: Option<PathBuf>,
+    pub radius_m: f64,
+    pub params: Params,
+    /// One permit per identification allowed to run at once; none left means 503.
+    slots: Arc<Semaphore>,
+}
+
+impl Server {
+    pub fn new(
+        index: Index,
+        api_keys: &[String],
+        keep_dir: Option<PathBuf>,
+        radius_m: f64,
+        max_inflight: usize,
+    ) -> Result<Self> {
+        let key_hashes: Vec<[u8; 32]> = api_keys
+            .iter()
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .map(|k| Sha256::digest(k.as_bytes()).into())
+            .collect();
+        anyhow::ensure!(
+            !key_hashes.is_empty(),
+            "no API keys: set CRAG_SIGHT_API_KEYS or pass --api-keys-file"
+        );
+        Ok(Self {
+            index,
+            key_hashes,
+            keep_dir,
+            radius_m,
+            params: Params::default(),
+            slots: Arc::new(Semaphore::new(max_inflight.max(1))),
+        })
+    }
+
+    fn authorised(&self, headers: &HeaderMap) -> bool {
+        let Some(key) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+        else {
+            return false;
+        };
+        let h: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+        // Compare every byte of every key so timing says nothing about near misses.
+        self.key_hashes.iter().fold(false, |ok, k| {
+            ok | (k.iter().zip(&h).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
+        })
+    }
+}
+
+/// Reads API keys from a file: one per line, `#` starts a comment.
+pub fn read_keys_file(path: &Path) -> Result<Vec<String>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind((host, port))
+        .await
+        .with_context(|| format!("listening on {host}:{port}"))?;
+    println!(
+        "crag-sight serve: {} reference photos, {} API key(s), photos {}",
+        server.index.references.len(),
+        server.key_hashes.len(),
+        match &server.keep_dir {
+            Some(d) => format!("kept on opt-in in {}", d.display()),
+            None => "never kept (no --keep-dir)".into(),
+        }
+    );
+    println!("listening on http://{host}:{port}/v1/identify");
+    axum::serve(listener, app(Arc::new(server))).await?;
+    Ok(())
+}
+
+pub fn app(server: Arc<Server>) -> Router {
+    Router::new()
+        .route(
+            "/v1/health",
+            get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
+        )
+        .route("/v1/identify", post(identify_handler))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(server)
+}
+
+// ---- Errors ----
+
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn bad_request(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "bad_request",
+            message: m.into(),
+        }
+    }
+    fn unauthorized() -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: "missing or unknown API key".into(),
+        }
+    }
+    fn too_large() -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "too_large",
+            message: format!("the photo must be at most {} MB", MAX_PHOTO_BYTES >> 20),
+        }
+    }
+    fn busy() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "busy",
+            message: "busy; retry shortly".into(),
+        }
+    }
+    fn internal(e: impl std::fmt::Display) -> Self {
+        eprintln!("identify: internal error: {e:#}");
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: "internal error".into(),
+        }
+    }
+    fn multipart(e: MultipartError) -> Self {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::too_large()
+        } else {
+            Self::bad_request(format!("reading the form: {}", e.body_text()))
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = Json(serde_json::json!({
+            "error": { "code": self.code, "message": self.message }
+        }));
+        let mut r = (self.status, body).into_response();
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_S));
+        }
+        r
+    }
+}
+
+// ---- Request ----
+
+#[derive(Debug, Default)]
+struct Form {
+    photo: Option<Vec<u8>>,
+    lat: Option<f64>,
+    lng: Option<f64>,
+    accuracy_m: Option<f64>,
+    heading_deg: Option<f64>,
+    keep_photo: bool,
+}
+
+impl Form {
+    fn gps(&self) -> Result<Option<[f64; 2]>, ApiError> {
+        match (self.lat, self.lng) {
+            (Some(lat), Some(lng)) => Ok(Some([lat, lng])),
+            (None, None) => Ok(None),
+            _ => Err(ApiError::bad_request("send lat and lng together")),
+        }
+    }
+}
+
+fn number(name: &str, text: &str, min: f64, max: f64) -> Result<f64, ApiError> {
+    let v: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request(format!("{name} is not a number")))?;
+    if !v.is_finite() || v < min || v > max {
+        return Err(ApiError::bad_request(format!(
+            "{name} must be between {min} and {max}"
+        )));
+    }
+    Ok(v)
+}
+
+async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
+    let mut f = Form::default();
+    while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "photo" {
+            let bytes = field.bytes().await.map_err(ApiError::multipart)?;
+            if bytes.len() > MAX_PHOTO_BYTES {
+                return Err(ApiError::too_large());
+            }
+            f.photo = Some(bytes.to_vec());
+            continue;
+        }
+        if !matches!(
+            name.as_str(),
+            "lat" | "lng" | "accuracy_m" | "heading_deg" | "keep_photo"
+        ) {
+            continue; // Unknown fields are ignored, so the app can send more later.
+        }
+        let text = field.text().await.map_err(ApiError::multipart)?;
+        match name.as_str() {
+            "lat" => f.lat = Some(number("lat", &text, -90.0, 90.0)?),
+            "lng" => f.lng = Some(number("lng", &text, -180.0, 180.0)?),
+            "accuracy_m" => f.accuracy_m = Some(number("accuracy_m", &text, 0.0, f64::MAX)?),
+            "heading_deg" => {
+                let h = number("heading_deg", &text, 0.0, 360.0)?;
+                if h >= 360.0 {
+                    return Err(ApiError::bad_request("heading_deg must be below 360"));
+                }
+                f.heading_deg = Some(h);
+            }
+            // Only an explicit "true" opts in.
+            "keep_photo" => f.keep_photo = text.trim() == "true",
+            _ => unreachable!(),
+        }
+    }
+    Ok(f)
+}
+
+// ---- Response ----
+
+#[derive(Debug, Serialize)]
+pub struct IdentifyResponse {
+    pub request_id: String,
+    pub status: &'static str,
+    pub image: ImageSize,
+    pub area_uuid: Option<String>,
+    pub climbs: Vec<ClimbOut>,
+    pub photo_kept: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImageSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ClimbOut {
+    pub climb_uuid: String,
+    pub name: String,
+    pub tier: &'static str,
+    pub line: Option<LineOut>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LineOut {
+    pub points: Vec<[f64; 2]>,
+    pub dashed: Vec<bool>,
+}
+
+/// `match`, `no_match` or `no_coverage`, the best match's area, and the climbs as the
+/// contract shapes them.
+///
+/// `no_coverage` means no reference photo lies within `radius_m` of the fix. The
+/// matcher still tries far references when nothing near matches (phone fixes under a
+/// cliff can be kilometres off), so a bad fix can still come back as `match`.
+pub fn shape(id: &Identification, radius_m: f64) -> (&'static str, Option<String>, Vec<ClimbOut>) {
+    let near = |c: &&Candidate| c.distance_m.is_none_or(|d| d <= radius_m);
+    let status = if id.matched() {
+        "match"
+    } else if !id.candidates.iter().any(|c| near(&c)) {
+        "no_coverage"
+    } else {
+        "no_match"
+    };
+    let area = id.best().and_then(|c| c.area_uuid.clone());
+    let round = |v: f64| (v * 10_000.0).round() / 10_000.0;
+    let climbs = id
+        .lines
+        .iter()
+        .map(|l| {
+            let p = &l.line;
+            let (tier, line) = match p.tier {
+                Tier::Low => ("legend_only", None),
+                t => (
+                    if t == Tier::High { "solid" } else { "dashed" },
+                    Some(LineOut {
+                        points: p
+                            .points
+                            .iter()
+                            .map(|q| [round(q[0]), round(q[1])])
+                            .collect(),
+                        dashed: p.dashed.clone(),
+                    }),
+                ),
+            };
+            ClimbOut {
+                climb_uuid: p.climb_uuid.clone(),
+                name: p.climb_name.clone(),
+                tier,
+                line,
+            }
+        })
+        .collect();
+    (status, area, climbs)
+}
+
+fn request_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    );
+    format!("{:016x}", h.finish())
+}
+
+// ---- Handler ----
+
+async fn identify_handler(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    mp: Result<Multipart, MultipartRejection>,
+) -> Result<Json<IdentifyResponse>, ApiError> {
+    if !st.authorised(&headers) {
+        return Err(ApiError::unauthorized());
+    }
+    let mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    // Read the upload before taking a slot: a slow phone connection shouldn't hold one.
+    let form = read_form(mp).await?;
+    let permit = st
+        .slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::busy())?;
+    let started = Instant::now();
+    let rid = request_id();
+    let st2 = st.clone();
+    let rid2 = rid.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        run(&st2, form, rid2)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    eprintln!(
+        "identify {rid}: {} climbs={} kept={} {} ms",
+        out.status,
+        out.climbs.len(),
+        out.photo_kept,
+        started.elapsed().as_millis()
+    );
+    Ok(Json(out))
+}
+
+/// Does the work for one request. `form` (and with it the photo) is dropped on return.
+fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, ApiError> {
+    let gps = form.gps()?;
+    let photo = form
+        .photo
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("no photo part"))?;
+    if !photo.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err(ApiError::bad_request("the photo must be a JPEG"));
+    }
+    let facts = PhotoFacts::from_bytes(photo)
+        .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    let query = Extracted::from_bytes(photo, Kind::Xfeat)
+        .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    let id = identify(
+        &st.index,
+        &query,
+        gps.or(facts.gps),
+        &[],
+        st.radius_m,
+        &st.params,
+    );
+    let (status, area_uuid, climbs) = shape(&id, st.radius_m);
+    let mut resp = IdentifyResponse {
+        request_id,
+        status,
+        image: ImageSize {
+            width: facts.width,
+            height: facts.height,
+        },
+        area_uuid,
+        climbs,
+        photo_kept: false,
+    };
+    if form.keep_photo
+        && let Some(dir) = &st.keep_dir
+    {
+        match keep(dir, photo, &form, gps, &resp) {
+            Ok(()) => resp.photo_kept = true,
+            Err(e) => eprintln!("identify {}: could not keep photo: {e:#}", resp.request_id),
+        }
+    }
+    Ok(resp)
+}
+
+/// Writes an opted-in photo and its consent record: `<id>.jpg` and `<id>.json`.
+fn keep(
+    dir: &Path,
+    photo: &[u8],
+    form: &Form,
+    gps: Option<[f64; 2]>,
+    resp: &IdentifyResponse,
+) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let record = serde_json::json!({
+        "request_id": resp.request_id,
+        "consent": "keep_photo=true",
+        "received_unix": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+        "gps": gps,
+        "accuracy_m": form.accuracy_m,
+        "heading_deg": form.heading_deg,
+        "status": resp.status,
+        "area_uuid": resp.area_uuid,
+        "climbs": resp.climbs.iter().map(|c| &c.climb_uuid).collect::<Vec<_>>(),
+    });
+    std::fs::write(dir.join(format!("{}.jpg", resp.request_id)), photo)?;
+    std::fs::write(
+        dir.join(format!("{}.json", resp.request_id)),
+        serde_json::to_string_pretty(&record)?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use crag_sight_project::features::tests_support::texture;
+    use crag_sight_project::identify::Reference;
+    use crag_sight_topo::format::{Line, Sidecar};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const KEY: &str = "test-key";
+    const AT: [f64; 2] = [43.4136, -89.7124];
+
+    fn jpeg(seed: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        texture(480, 640, seed)
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        out
+    }
+
+    fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
+        let mut sidecar: Sidecar = serde_json::from_value(serde_json::json!({
+            "schema": "crag-sight/topo@1",
+            "photo": {"id": id, "width": 480, "height": 640, "gps": AT, "area_uuid": area},
+            "lines": [],
+            "updated_at": "2026-12-03T00:00:00Z"
+        }))
+        .unwrap();
+        for (name, x, hidden) in [("Left Crack", 0.3, false), ("Right Face", 0.6, true)] {
+            let mut l: Line = serde_json::from_value(serde_json::json!({
+                "climb_uuid": format!("local:{}", name.to_lowercase().replace(' ', "-")),
+                "climb_name": name,
+                "points": [[x, 0.9], [x + 0.05, 0.5], [x + 0.1, 0.1]]
+            }))
+            .unwrap();
+            if hidden {
+                l.hidden = vec![[1, 2]];
+            }
+            sidecar.lines.push(l);
+        }
+        // Decode the JPEG, as a real reference would be, so the query matches it closely.
+        let features = Extracted::from_bytes(&jpeg(seed), Kind::Xfeat).unwrap();
+        Reference {
+            id: id.into(),
+            sidecar,
+            features,
+        }
+    }
+
+    fn server(keep_dir: Option<PathBuf>) -> Arc<Server> {
+        let index = Index {
+            references: vec![
+                reference("wall", 7, Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10")),
+                reference("other", 99, None),
+            ],
+        };
+        Arc::new(Server::new(index, &[KEY.into()], keep_dir, 150.0, 2).unwrap())
+    }
+
+    /// A multipart body with the given text fields and, if any, the photo.
+    fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
+        let b = "XBOUNDARYX";
+        let mut body = Vec::new();
+        for (k, v) in fields {
+            body.extend(
+                format!("--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                    .as_bytes(),
+            );
+        }
+        if let Some(p) = photo {
+            body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"p.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
+            body.extend(p);
+            body.extend(b"\r\n");
+        }
+        body.extend(format!("--{b}--\r\n").as_bytes());
+        (format!("multipart/form-data; boundary={b}"), body)
+    }
+
+    async fn post(
+        app: &Router,
+        key: Option<&str>,
+        photo: Option<&[u8]>,
+        fields: &[(&str, &str)],
+    ) -> (StatusCode, HeaderMap, serde_json::Value) {
+        let (ct, body) = form(photo, fields);
+        let mut req = Request::post("/v1/identify").header(header::CONTENT_TYPE, ct);
+        if let Some(k) = key {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {k}"));
+        }
+        let res = app
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&bytes)));
+        (status, headers, json)
+    }
+
+    /// The pinned contract, with `$ref` pointing at one of its schemas.
+    fn validator(schema: &str) -> jsonschema::Validator {
+        let text = include_str!("../../../contracts/identify-v1.yaml");
+        let mut doc: serde_json::Value = serde_norway::from_str(text).unwrap();
+        doc["$ref"] = format!("#/components/schemas/{schema}").into();
+        jsonschema::draft202012::new(&doc).unwrap()
+    }
+
+    fn assert_fits(schema: &str, v: &serde_json::Value) {
+        let errs: Vec<String> = validator(schema)
+            .iter_errors(v)
+            .map(|e| format!("{} at {}", e, e.instance_path()))
+            .collect();
+        assert!(
+            errs.is_empty(),
+            "{schema} contract violations: {errs:?}\n{v:#}"
+        );
+    }
+
+    fn near() -> Vec<(&'static str, String)> {
+        vec![
+            ("lat", AT[0].to_string()),
+            ("lng", (AT[1] - 0.0001).to_string()),
+        ]
+    }
+
+    fn fields<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+        v.iter().map(|(k, s)| (*k, s.as_str())).collect()
+    }
+
+    #[test]
+    fn contract_examples_fit_the_contract() {
+        let text = include_str!("../../../contracts/identify-v1.yaml");
+        let doc: serde_json::Value = serde_norway::from_str(text).unwrap();
+        let examples = &doc["paths"]["/v1/identify"]["post"]["responses"]["200"]["content"]["application/json"]
+            ["examples"];
+        for name in ["match", "no_match"] {
+            assert_fits("IdentifyResponse", &examples[name]["value"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn health_needs_no_key() {
+        let app = app(server(None));
+        let res = app
+            .oneshot(Request::get("/v1/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&bytes[..], br#"{"status":"ok"}"#);
+    }
+
+    #[tokio::test]
+    async fn identifies_the_wall_and_returns_its_lines() {
+        let app = app(server(None));
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_fits("IdentifyResponse", &v);
+        assert_eq!(v["status"], "match");
+        assert_eq!(v["area_uuid"], "0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10");
+        assert_eq!(v["image"], serde_json::json!({"width": 480, "height": 640}));
+        assert_eq!(v["photo_kept"], false);
+        let climbs = v["climbs"].as_array().unwrap();
+        let names: Vec<&str> = climbs.iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Left Crack", "Right Face"], "left to right");
+        for c in climbs {
+            assert_eq!(c["tier"], "solid", "{c}");
+            let pts = c["line"]["points"].as_array().unwrap();
+            assert_eq!(c["line"]["dashed"].as_array().unwrap().len(), pts.len() - 1);
+        }
+        // The same photo as the reference: the line comes back where it was drawn.
+        let start = &climbs[0]["line"]["points"][0];
+        assert!((start[0].as_f64().unwrap() - 0.3).abs() < 0.02, "{start}");
+        assert!((start[1].as_f64().unwrap() - 0.9).abs() < 0.02, "{start}");
+        // The hidden part of the right-hand line is dashed; its start isn't.
+        let dashed = climbs[1]["line"]["dashed"].as_array().unwrap();
+        assert_eq!(dashed[0], false);
+        assert_eq!(dashed[dashed.len() - 1], true);
+    }
+
+    #[tokio::test]
+    async fn other_rock_nearby_is_no_match_and_far_away_is_no_coverage() {
+        let app = app(server(None));
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(1234)), &fields(&near())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_fits("IdentifyResponse", &v);
+        assert_eq!(v["status"], "no_match");
+        assert_eq!(v["area_uuid"], serde_json::Value::Null);
+        assert_eq!(v["climbs"], serde_json::json!([]));
+
+        let far = [("lat", "43.5"), ("lng", "-89.7")];
+        let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(1234)), &far).await;
+        assert_fits("IdentifyResponse", &v);
+        assert_eq!(v["status"], "no_coverage");
+
+        // A bad fix kilometres off still finds the wall: far references are tried
+        // when nothing near matches.
+        let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &far).await;
+        assert_eq!(v["status"], "match");
+    }
+
+    #[tokio::test]
+    async fn without_lat_lng_compares_with_every_reference() {
+        let app = app(server(None));
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["status"], "match");
+    }
+
+    #[tokio::test]
+    async fn refuses_missing_or_wrong_keys() {
+        let app = app(server(None));
+        for key in [None, Some("nope"), Some("")] {
+            let (status, _, v) = post(&app, key, Some(&jpeg(7)), &fields(&near())).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_fits("Error", &v);
+            assert_eq!(v["error"]["code"], "unauthorized");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_malformed_requests() {
+        let app = app(server(None));
+        let jpg = jpeg(7);
+        type Case<'a> = (Option<&'a [u8]>, Vec<(&'a str, &'a str)>);
+        let cases: Vec<Case> = vec![
+            (None, vec![("lat", "43.4"), ("lng", "-89.7")]),
+            (Some(b"\x89PNG not a jpeg"), vec![]),
+            (Some(b"\xFF\xD8\xFF truncated"), vec![]),
+            (Some(&jpg), vec![("lat", "43.4")]),
+            (Some(&jpg), vec![("lat", "91"), ("lng", "0")]),
+            (Some(&jpg), vec![("lat", "north"), ("lng", "0")]),
+            (Some(&jpg), vec![("heading_deg", "360")]),
+        ];
+        for (photo, f) in cases {
+            let (status, _, v) = post(&app, Some(KEY), photo, &f).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{f:?}: {v}");
+            assert_fits("Error", &v);
+            assert_eq!(v["error"]["code"], "bad_request");
+        }
+        // Not multipart at all.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/identify")
+                    .header(header::AUTHORIZATION, format!("Bearer {KEY}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn refuses_photos_over_the_limit() {
+        let app = app(server(None));
+        let mut big = jpeg(7);
+        big.resize(MAX_PHOTO_BYTES + 1024, 0);
+        let (status, _, v) = post(&app, Some(KEY), Some(&big), &[]).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "too_large");
+    }
+
+    #[tokio::test]
+    async fn busy_when_every_slot_is_taken() {
+        let st = server(None);
+        let _held = st.slots.clone().try_acquire_many_owned(2).unwrap();
+        let app = app(st);
+        let (status, headers, v) = post(&app, Some(KEY), Some(&jpeg(7)), &[]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "busy");
+        assert_eq!(headers[header::RETRY_AFTER], "5");
+    }
+
+    #[tokio::test]
+    async fn photos_are_kept_only_on_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(server(Some(dir.path().into())));
+        let jpg = jpeg(7);
+
+        for keep in [None, Some("false"), Some("yes"), Some("TRUE")] {
+            let mut f = near();
+            if let Some(k) = keep {
+                f.push(("keep_photo", k.into()));
+            }
+            let (_, _, v) = post(&app, Some(KEY), Some(&jpg), &fields(&f)).await;
+            assert_eq!(v["photo_kept"], false, "{keep:?}");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let mut f = near();
+        f.push(("keep_photo", "true".into()));
+        let (_, _, v) = post(&app, Some(KEY), Some(&jpg), &fields(&f)).await;
+        assert_eq!(v["photo_kept"], true);
+        let rid = v["request_id"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(format!("{rid}.jpg"))).unwrap(),
+            jpg
+        );
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(format!("{rid}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(record["consent"], "keep_photo=true");
+        assert_eq!(record["status"], "match");
+    }
+
+    #[tokio::test]
+    async fn opt_in_without_a_keep_dir_keeps_nothing() {
+        let app = app(server(None));
+        let mut f = near();
+        f.push(("keep_photo", "true".into()));
+        let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &fields(&f)).await;
+        assert_eq!(v["photo_kept"], false);
+    }
+
+    #[test]
+    fn keys_file_skips_blanks_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("keys");
+        std::fs::write(&p, "# app builds\nabc123  # pixel\n\n  def456\n").unwrap();
+        assert_eq!(read_keys_file(&p).unwrap(), ["abc123", "def456"]);
+        assert!(Server::new(Index { references: vec![] }, &[" ".into()], None, 150.0, 1).is_err());
+    }
+}
