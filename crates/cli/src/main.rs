@@ -2,6 +2,7 @@
 //!
 //! - `crag-sight check <annotations>`: validate route-line sidecars.
 //! - `crag-sight desk <photos>`: draw route lines in the browser.
+//! - `crag-sight eval-lines <photos>`: project each photo's lines onto the others and score them.
 
 mod check;
 mod desk;
@@ -32,6 +33,17 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Project every annotated photo's lines onto the other photos of the same rock and
+    /// score them against the lines drawn there. Writes report.md, report.json and overlays.
+    EvalLines {
+        /// Photo folder (as for `desk`).
+        photos: PathBuf,
+        #[arg(long, default_value = "annotations")]
+        annotations: PathBuf,
+        /// Output folder.
+        #[arg(long, default_value = "eval-lines")]
+        out: PathBuf,
+    },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
         /// Photo folder: a crag-map field dump with inventory.json, or any folder of JPEGs.
@@ -60,6 +72,23 @@ fn main() -> anyhow::Result<()> {
         } => {
             let ok = check::run(&annotations, photos.as_deref(), pack.as_deref(), json)?;
             std::process::exit(if ok { 0 } else { 1 });
+        }
+        Command::EvalLines {
+            photos,
+            annotations,
+            out,
+        } => {
+            let params = crag_sight_project::transfer::Params::default();
+            let report = crag_sight_project::eval::run(&photos, &annotations, &out, &params)?;
+            print!(
+                "{}",
+                crag_sight_project::eval::markdown(&report)
+                    .split("\n## Pairs")
+                    .next()
+                    .unwrap_or("")
+            );
+            println!("\nFull report: {}", out.join("report.md").display());
+            Ok(())
         }
         Command::Desk {
             photos,

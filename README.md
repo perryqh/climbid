@@ -23,6 +23,7 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 | Path | What |
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a crag-pack `pack.db` |
+| `crates/project` | Feature matching (FAST + BRIEF over a scale pyramid), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
 | `crates/cli` | The `crag-sight` command: `check` and `desk` |
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
@@ -48,6 +49,14 @@ cargo run -- check annotations --photos ~/Software/crag-map-field/2026-12-02 --p
 ```
 
 Exits 1 on any error. `--json` prints machine-readable results.
+
+## Testing lines on other photos
+
+```sh
+cargo run --release -- eval-lines ~/Software/crag-map-field/2026-12-02 --annotations annotations --out eval-lines
+```
+
+For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
 
 ## Design docs
 
