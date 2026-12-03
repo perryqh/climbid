@@ -144,7 +144,7 @@ pub fn run(
                 let name = format!("{}__to__{}.jpg", short(a_id), short(b_id));
                 draw_overlay(
                     &feats[b_id],
-                    b,
+                    Some(b),
                     &projected,
                     &out.join("overlays").join(&name),
                 )?;
@@ -271,15 +271,19 @@ pub fn markdown(r: &Report) -> String {
 
 /// The target photo with its hand-drawn lines (white) and the projected lines
 /// (green high, yellow medium, red low; dashed where unsupported or hidden).
-fn draw_overlay(
+pub(crate) fn draw_overlay(
     target: &Extracted,
-    truth: &Sidecar,
+    truth: Option<&Sidecar>,
     projected: &[Projected],
     path: &Path,
 ) -> Result<()> {
-    let mut img: RgbImage = target.image.to_rgb8();
+    let mut img: RgbImage = target
+        .image
+        .as_ref()
+        .context("overlay needs the target image")?
+        .to_rgb8();
     let size = (img.width() as f64, img.height() as f64);
-    for l in &truth.lines {
+    for l in truth.iter().flat_map(|t| &t.lines) {
         let pts: Vec<[f64; 2]> = l.points.iter().map(|&q| to_px(q, size)).collect();
         for w in pts.windows(2) {
             thick_segment(&mut img, w[0], w[1], 7.0, Rgb([0, 0, 0]), None);
