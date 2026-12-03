@@ -1,11 +1,11 @@
-//! `crag-sight`: tools for crag-sight's reference photos.
+//! `climbid-engine`: tools for climbid-engine's reference photos.
 //!
-//! - `crag-sight check <annotations>`: validate route-line sidecars.
-//! - `crag-sight desk <photos>`: draw route lines in the browser.
-//! - `crag-sight eval-lines <photos>`: project each photo's lines onto the others and score them.
-//! - `crag-sight identify <photo>`: find which reference photo a new photo shows and draw its lines.
-//! - `crag-sight eval-identify <photos>`: measure false matches and answer rate.
-//! - `crag-sight serve`: the identify API the app calls (`POST /v1/identify`).
+//! - `climbid-engine check <annotations>`: validate route-line sidecars.
+//! - `climbid-engine desk <photos>`: draw route lines in the browser.
+//! - `climbid-engine eval-lines <photos>`: project each photo's lines onto the others and score them.
+//! - `climbid-engine identify <photo>`: find which reference photo a new photo shows and draw its lines.
+//! - `climbid-engine eval-identify <photos>`: measure false matches and answer rate.
+//! - `climbid-engine serve`: the identify API the app calls (`POST /v1/identify`).
 
 mod auth;
 mod check;
@@ -16,7 +16,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "crag-sight", version, about)]
+#[command(name = "climbid-engine", version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -31,7 +31,7 @@ enum Command {
         /// Photo folder, to check each sidecar's size and hash against its photo.
         #[arg(long)]
         photos: Option<PathBuf>,
-        /// crag-pack pack.db, to check climb IDs.
+        /// climbid-data pack.db, to check climb IDs.
         #[arg(long)]
         pack: Option<PathBuf>,
         /// Print issues as JSON instead of text.
@@ -66,7 +66,7 @@ enum Command {
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
         /// Skip references farther than this from the photo's GPS, in metres.
-        #[arg(long, default_value_t = crag_sight_project::identify::RADIUS_M)]
+        #[arg(long, default_value_t = climbid_engine_project::identify::RADIUS_M)]
         radius: f64,
         /// Use the photo's own sidecar as a reference too (by default a photo is held out
         /// from its own identification, so reference photos can be used as tests).
@@ -93,14 +93,14 @@ enum Command {
         /// Where features are cached between runs.
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
-        #[arg(long, default_value_t = crag_sight_project::identify::RADIUS_M)]
+        #[arg(long, default_value_t = climbid_engine_project::identify::RADIUS_M)]
         radius: f64,
         /// Output folder.
         #[arg(long, default_value = "eval-identify")]
         out: PathBuf,
     },
     /// Serve the identify API (POST /v1/identify) that the app calls. API keys come from
-    /// CRAG_SIGHT_API_KEYS (comma-separated) or --api-keys-file.
+    /// CLIMBID_ENGINE_API_KEYS (comma-separated) or --api-keys-file.
     Serve {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
@@ -111,7 +111,7 @@ enum Command {
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
         /// Skip references farther than this from the photo's GPS, in metres.
-        #[arg(long, default_value_t = crag_sight_project::identify::RADIUS_M)]
+        #[arg(long, default_value_t = climbid_engine_project::identify::RADIUS_M)]
         radius: f64,
         /// File of API keys, one per line (# comments allowed).
         #[arg(long)]
@@ -143,12 +143,12 @@ enum Command {
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
-        /// Photo folder: a crag-map field dump with inventory.json, or any folder of JPEGs.
+        /// Photo folder: a climbid field dump with inventory.json, or any folder of JPEGs.
         photos: PathBuf,
         /// Where sidecars are read and written.
         #[arg(long, default_value = "annotations")]
         annotations: PathBuf,
-        /// crag-pack pack.db for the climb list and ID checks.
+        /// climbid-data pack.db for the climb list and ID checks.
         #[arg(long)]
         pack: Option<PathBuf>,
         /// Address to listen on. Use 0.0.0.0 to reach it from a tablet on the same network.
@@ -176,17 +176,18 @@ fn main() -> anyhow::Result<()> {
             out,
             matcher,
         } => {
-            use crag_sight_project::matcher::Kind;
+            use climbid_engine_project::matcher::Kind;
             let kind = match matcher.as_str() {
                 "xfeat" => Kind::Xfeat,
                 "brief" => Kind::Brief,
                 other => anyhow::bail!("unknown matcher {other:?}; use xfeat or brief"),
             };
-            let params = crag_sight_project::transfer::Params::default();
-            let report = crag_sight_project::eval::run(&photos, &annotations, &out, &params, kind)?;
+            let params = climbid_engine_project::transfer::Params::default();
+            let report =
+                climbid_engine_project::eval::run(&photos, &annotations, &out, &params, kind)?;
             print!(
                 "{}",
-                crag_sight_project::eval::markdown(&report)
+                climbid_engine_project::eval::markdown(&report)
                     .split("\n## Pairs")
                     .next()
                     .unwrap_or("")
@@ -203,7 +204,7 @@ fn main() -> anyhow::Result<()> {
             include_self,
             out,
         } => {
-            use crag_sight_project::identify;
+            use climbid_engine_project::identify;
             let index = identify::Index::build(&photos, &annotations, &cache)?;
             let stem = photo
                 .file_stem()
@@ -215,7 +216,7 @@ fn main() -> anyhow::Result<()> {
             } else {
                 vec![stem.as_str()]
             };
-            let params = crag_sight_project::transfer::Params::default();
+            let params = climbid_engine_project::transfer::Params::default();
             let id = identify::run(&index, &photo, &exclude, radius, &out, &params)?;
             print!("{}", identify::summary(&id));
             println!(
@@ -234,13 +235,14 @@ fn main() -> anyhow::Result<()> {
             radius,
             out,
         } => {
-            use crag_sight_project::eval_identify as ev;
+            use climbid_engine_project::eval_identify as ev;
             let labels: ev::Labels = match &labels {
                 Some(f) => serde_json::from_str(&std::fs::read_to_string(f)?)?,
                 None => ev::Labels::default(),
             };
-            let index = crag_sight_project::identify::Index::build(&photos, &annotations, &cache)?;
-            let params = crag_sight_project::transfer::Params::default();
+            let index =
+                climbid_engine_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let params = climbid_engine_project::transfer::Params::default();
             let report = ev::run(
                 &index,
                 &photos,
@@ -276,7 +278,7 @@ fn main() -> anyhow::Result<()> {
             host,
             port,
         } => {
-            let mut keys: Vec<String> = std::env::var("CRAG_SIGHT_API_KEYS")
+            let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
                 .unwrap_or_default()
                 .split(',')
                 .map(str::to_string)
@@ -284,7 +286,8 @@ fn main() -> anyhow::Result<()> {
             if let Some(f) = &api_keys_file {
                 keys.extend(serve::read_keys_file(f)?);
             }
-            let index = crag_sight_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let index =
+                climbid_engine_project::identify::Index::build(&photos, &annotations, &cache)?;
             let sign_in = if google_client_id.is_empty() {
                 None
             } else {

@@ -1,6 +1,6 @@
-//! Checks a sidecar on its own, against its photo file, and against a crag-pack pack.
+//! Checks a sidecar on its own, against its photo file, and against a climbid-data pack.
 
-use crate::format::{Line, Pt, SCHEMA, Sidecar};
+use crate::format::{LEGACY_SCHEMAS, Line, Pt, SCHEMA, Sidecar};
 use crate::pack::Pack;
 use crate::photo::PhotoFacts;
 use serde::Serialize;
@@ -28,7 +28,7 @@ pub struct Context<'a> {
     pub file_stem: Option<&'a str>,
     /// Facts from the photo file, when it is at hand.
     pub photo: Option<&'a PhotoFacts>,
-    /// The current crag-pack pack, to check climb IDs.
+    /// The current climbid-data pack, to check climb IDs.
     pub pack: Option<&'a Pack>,
 }
 
@@ -54,7 +54,7 @@ pub fn validate(s: &Sidecar, ctx: &Context) -> Vec<Issue> {
         })
     };
 
-    if s.schema != SCHEMA {
+    if s.schema != SCHEMA && !LEGACY_SCHEMAS.contains(&s.schema.as_str()) {
         err(
             "schema".into(),
             format!("expected \"{SCHEMA}\", found \"{}\"", s.schema),
@@ -354,6 +354,14 @@ mod tests {
             pack: Some(&pack),
         };
         assert_eq!(validate(&sidecar(), &ctx), vec![]);
+    }
+
+    #[test]
+    fn accepts_the_pre_rename_schema_tag() {
+        let mut s = sidecar();
+        s.schema = "crag-sight/topo@1".into();
+        let issues = validate(&s, &Context::default());
+        assert!(issues.iter().all(|i| i.at != "schema"), "{issues:?}");
     }
 
     #[test]

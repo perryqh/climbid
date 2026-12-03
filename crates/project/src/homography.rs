@@ -157,7 +157,7 @@ pub struct Warp {
 
 impl Warp {
     /// A view change two photos of the same wall can plausibly have. The bounds are
-    /// loose on purpose; real pairs are measured by `crag-sight eval-identify`.
+    /// loose on purpose; real pairs are measured by `climbid-engine eval-identify`.
     /// `scale_range` isn't bounded: photos tilted up a cliff legitimately reach 6.
     pub fn plausible(&self) -> bool {
         !self.folds && (1.0 / 6.0..=6.0).contains(&self.scale) && self.anisotropy <= 4.0

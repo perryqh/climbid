@@ -5,10 +5,10 @@ use crate::eval::draw_overlay;
 use crate::matcher::Extracted;
 use crate::transfer::{PairGeometry, Params, Projected, Tier, project_line};
 use anyhow::{Context, Result};
-use crag_sight_topo::folder::{Folder, sidecar_path};
-use crag_sight_topo::format::{Role, Sidecar};
-use crag_sight_topo::pack::metres;
-use crag_sight_topo::photo::PhotoFacts;
+use climbid_engine_topo::folder::{Folder, sidecar_path};
+use climbid_engine_topo::format::{Role, Sidecar};
+use climbid_engine_topo::pack::metres;
+use climbid_engine_topo::photo::PhotoFacts;
 use serde::Serialize;
 use std::path::Path;
 
@@ -388,12 +388,12 @@ pub fn summary(id: &Identification) -> String {
 mod tests {
     use super::*;
     use crate::homography::Warp;
-    use crag_sight_topo::format::{Line, Photo};
+    use climbid_engine_topo::format::{Line, Photo};
 
     fn reference(id: &str, gps: Option<[f64; 2]>, seed: u64) -> Reference {
         let img = crate::features::tests_support::texture(480, 640, seed);
         let mut sidecar: Sidecar = serde_json::from_value(serde_json::json!({
-            "schema": "crag-sight/topo@1",
+            "schema": "climbid-engine/topo@1",
             "photo": {"id": id, "width": 480, "height": 640},
             "lines": [],
             "updated_at": "2026-12-03T00:00:00Z"

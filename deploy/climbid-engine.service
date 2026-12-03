@@ -1,0 +1,29 @@
+[Unit]
+Description=Identify API (climbid-engine serve)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=climbid-engine
+Group=climbid-engine
+EnvironmentFile=-/etc/climbid-engine/sign-in.env
+ExecStart=/usr/local/bin/climbid-engine serve \
+  --photos /srv/climbid-engine/photos \
+  --annotations /srv/climbid-engine/annotations \
+  --cache /srv/climbid-engine/cache \
+  --api-keys-file /etc/climbid-engine/api-keys \
+  --keep-dir /srv/climbid-engine/kept \
+  --max-inflight 1 \
+  --accounts-db /srv/climbid-engine/accounts.db \
+  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/climbid-engine
+MemoryMax=700M
+
+[Install]
+WantedBy=multi-user.target

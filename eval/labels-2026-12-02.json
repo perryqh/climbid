@@ -1,5 +1,5 @@
 {
-  "about": "Field photos from 2026-12-02 (East Bluff) that have no route lines, and which reference photos' rock each one shows. Empty means no reference rock. Read by `crag-sight eval-identify --labels`. Labelled by eye from thumbnails on 2026-12-03; 2d6cbf35 and 97deede8 are left out until Perry confirms whether they show the left face in 2f580ae9.",
+  "about": "Field photos from 2026-12-02 (East Bluff) that have no route lines, and which reference photos' rock each one shows. Empty means no reference rock. Read by `climbid-engine eval-identify --labels`. Labelled by eye from thumbnails on 2026-12-03; 2d6cbf35 and 97deede8 are left out until Perry confirms whether they show the left face in 2f580ae9.",
   "photos": {
     "72623d8d-44fa-5bed-b80f-a81d304e011b_1796228852942": {
       "shows": [

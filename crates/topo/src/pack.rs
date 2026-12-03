@@ -1,6 +1,6 @@
-//! Climb lookup in a crag-pack `pack.db` (read only).
+//! Climb lookup in a climbid-data `pack.db` (read only).
 //!
-//! The pack format is crag-pack's `docs/pack-format.md`. Its tables are pinned
+//! The pack format is climbid-data's `docs/pack-format.md`. Its tables are pinned
 //! here as `contracts/pack-v1.sql`; the tests run this module's queries against a
 //! database made from that file.
 
@@ -35,7 +35,7 @@ pub struct Pack {
     pub areas: HashMap<String, Area>,
 }
 
-/// crag-pack schema versions whose `area` and `climb` tables this module reads.
+/// climbid-data schema versions whose `area` and `climb` tables this module reads.
 pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1];
 
 impl Pack {
@@ -201,7 +201,7 @@ pub fn sort_left_to_right(v: &mut [&Climb]) {
     });
 }
 
-/// Test helper: an in-memory pack with the same tables crag-pack writes.
+/// Test helper: an in-memory pack with the same tables climbid-data writes.
 #[doc(hidden)]
 pub mod testing {
     use rusqlite::Connection;
@@ -255,7 +255,7 @@ pub mod testing {
 }
 
 /// The pack's schema version: `pack_meta.schema_version`, else the manifest beside
-/// the database (`manifest.json` in a crag-pack build, `<stem>_manifest.json` in the
+/// the database (`manifest.json` in a climbid-data build, `<stem>_manifest.json` in the
 /// app's assets). `None` when neither has one.
 pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u32>> {
     let has_meta: bool = conn.query_row(
@@ -324,7 +324,7 @@ mod tests {
 
     const PINNED: &str = include_str!("../../../contracts/pack-v1.sql");
 
-    /// A database made from the pinned crag-pack schema, with one area and climb.
+    /// A database made from the pinned climbid-data schema, with one area and climb.
     fn contract_db(version: Option<&str>) -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(PINNED).unwrap();

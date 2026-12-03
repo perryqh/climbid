@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/perryqh/crag-map/blob/main/docs/schemas/field-export-inventory-v1.schema.json",
-  "title": "crag-map field export inventory, format version 1",
+  "$id": "https://github.com/perryqh/climbid/blob/main/docs/schemas/field-export-inventory-v1.schema.json",
+  "title": "climbid field export inventory, format version 1",
   "description": "inventory.json at the root of field_export.zip. See docs/field-export.md.",
   "type": "object",
   "required": ["format", "formatVersion", "exportedAtMillis", "exportedAt", "appVersion", "headingReference", "photos", "pins"],
   "properties": {
-    "format": { "const": "crag-map/field-export" },
+    "format": { "const": "climbid/field-export" },
     "formatVersion": { "const": 1 },
     "exportedAtMillis": { "type": "integer", "minimum": 0 },
     "exportedAt": { "$ref": "#/$defs/isoUtc" },

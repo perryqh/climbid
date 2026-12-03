@@ -1,4 +1,4 @@
-//! `crag-sight desk`: a local web server for drawing route lines on reference photos.
+//! `climbid-engine desk`: a local web server for drawing route lines on reference photos.
 //!
 //! All reading, checking and writing of sidecars happens here. The page in
 //! `web/` only handles pointer input and draws the overlay.
@@ -9,11 +9,11 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use crag_sight_topo::folder::{self, Folder, PhotoEntry};
-use crag_sight_topo::format::Sidecar;
-use crag_sight_topo::pack::{Climb, Pack, sort_left_to_right};
-use crag_sight_topo::photo::PhotoFacts;
-use crag_sight_topo::validate::{self, Issue, Level};
+use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
+use climbid_engine_topo::format::Sidecar;
+use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
+use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ pub async fn serve(state: State, host: &str, port: u16) -> Result<()> {
         .await
         .with_context(|| format!("listening on {host}:{port}"))?;
     println!(
-        "crag-sight desk: {n} photos from {}, sidecars in {}{}",
+        "climbid-engine desk: {n} photos from {}, sidecars in {}{}",
         state.folder.root.display(),
         state.annotations.display(),
         if state.pack.is_some() {
@@ -512,7 +512,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use crag_sight_topo::pack::testing as pk;
+    use climbid_engine_topo::pack::testing as pk;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -529,7 +529,7 @@ mod tests {
         std::fs::create_dir_all(photos.join("files/photos")).unwrap();
         std::fs::write(
             photos.join("files/photos/flat_1.jpg"),
-            crag_sight_topo::photo::testing::jpeg(40, 30, Some(6)),
+            climbid_engine_topo::photo::testing::jpeg(40, 30, Some(6)),
         )
         .unwrap();
         std::fs::write(

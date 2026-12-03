@@ -480,14 +480,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "crag-sight"
+name = "climbid-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
  "clap",
- "crag-sight-project",
- "crag-sight-topo",
+ "climbid-engine-project",
+ "climbid-engine-topo",
  "getrandom 0.4.3",
  "http-body-util",
  "image",
@@ -505,11 +505,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "crag-sight-project"
+name = "climbid-engine-project"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "crag-sight-topo",
+ "climbid-engine-topo",
  "image",
  "imageproc",
  "nalgebra",
@@ -519,7 +519,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crag-sight-topo"
+name = "climbid-engine-topo"
 version = "0.1.0"
 dependencies = [
  "anyhow",

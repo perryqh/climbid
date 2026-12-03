@@ -1,4 +1,4 @@
-# Route-line sidecars: `crag-sight/topo@1`
+# Route-line sidecars: `climbid-engine/topo@1`
 
 One JSON file per reference photo, named `<photo-id>.json`, where the photo id is the photo's file name without its extension. Sidecars are small and live in git. Photos don't: they go in DigitalOcean Spaces, tied to their sidecar by `photo.sha256`.
 
@@ -6,7 +6,7 @@ Design: [route-line annotation and transfer](https://claude.ai/artifact/Hszg9bJQ
 
 ```json
 {
-  "schema": "crag-sight/topo@1",
+  "schema": "climbid-engine/topo@1",
   "photo": {
     "id": "14bc4302-1de9-56a9-b96d-b137449d2373_1796228894921",
     "sha256": "14193d7e…",
@@ -47,7 +47,7 @@ Every point is `[x, y]` as fractions (0 to 1) of the photo **as shown upright**,
 | `photo.area_uuid` | OpenBeta area from the photo's Edit Mode tags, or the area of its first tagged climb |
 | `photo.role` | `reference` (indexed, lines are projected from it) or `test` (held out; its lines score the matcher) |
 | `rock_mask` | Optional polygon around the rock, 3+ points. The index builder keeps only features inside it |
-| `lines[].climb_uuid` | OpenBeta climb UUID (crag-pack `climb.uuid`), or `local:<slug>` for a climb OpenBeta doesn't list yet. One line per climb per photo |
+| `lines[].climb_uuid` | OpenBeta climb UUID (climbid-data `climb.uuid`), or `local:<slug>` for a climb OpenBeta doesn't list yet. One line per climb per photo |
 | `lines[].climb_name` | Name when drawn, for people reading the file. Never used for joins |
 | `lines[].points` | Clicked control points, start first, at least 2. Renderers smooth them |
 | `lines[].hidden` | Point-index ranges `[a, b]` whose segments are out of view (behind an arete, over a roof). Drawn dashed |
@@ -57,7 +57,7 @@ Every point is `[x, y]` as fractions (0 to 1) of the photo **as shown upright**,
 
 ## Checks
 
-`crag-sight check <annotations> [--photos <folder>] [--pack <pack.db>]` exits 1 on any error.
+`climbid-engine check <annotations> [--photos <folder>] [--pack <pack.db>]` exits 1 on any error.
 
 Errors: wrong schema, id not matching the file name, coordinates outside 0 to 1, fewer than 2 points, a point repeating the one before, bad or overlapping `hidden` ranges, a malformed climb id, two lines for one climb, a size that isn't the upright photo size, a hash that doesn't match the photo, and (with `--pack`) a climb UUID the pack doesn't have.
 
