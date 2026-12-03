@@ -23,7 +23,7 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 | Path | What |
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a crag-pack `pack.db` |
-| `crates/project` | Feature matching (FAST + BRIEF over a scale pyramid), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
+| `crates/project` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
 | `crates/cli` | The `crag-sight` command: `check` and `desk` |
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
@@ -57,6 +57,10 @@ cargo run --release -- eval-lines ~/Software/crag-map-field/2026-12-02 --annotat
 ```
 
 For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
+
+Matching uses XFeat by default (`--matcher xfeat`). `--matcher brief` runs the older FAST + BRIEF baseline, which is fast but falls apart across real changes in viewpoint and light.
+
+XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/project/models/LICENSE-xfeat`. `crates/project/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
 
 ## Design docs
 

@@ -1,8 +1,10 @@
 //! Sanity check on a real photo: warp it with a known perspective change, then see
 //! whether matching + RANSAC recovers the warp.
 //! `cargo run --release -p crag-sight-project --example warp_check -- photo.jpg`
-use crag_sight_project::features::{extract, load_upright, match_features};
+use crag_sight_project::features::load_upright;
 use crag_sight_project::homography::{Homography, ransac};
+use crag_sight_project::matcher::{Extracted, Kind, match_pair};
+use crag_sight_project::transfer::Params;
 use image::DynamicImage;
 use imageproc::geometric_transformations::{Border, Interpolation, Projection, warp};
 use nalgebra::Matrix3;
@@ -37,29 +39,35 @@ fn main() -> anyhow::Result<()> {
                 *c = ((*c as f32) * 0.8 + 20.0) as u8; // different light
             }
         }
-        let (fa, fb) = (extract(a.clone()), extract(DynamicImage::ImageRgb8(b)));
-        let ms = match_features(&fa.features, &fb.features, 0.8, 64);
-        let pairs: Vec<_> = ms
-            .iter()
-            .map(|m| ([m.a[0] * w, m.a[1] * h], [m.b[0] * w, m.b[1] * h]))
-            .collect();
-        let fit = ransac(&pairs, 6.0, 2000, 1);
-        let truth = Homography(m);
-        let err = fit.as_ref().map(|f| {
-            [[0.3, 0.3], [0.7, 0.5], [0.5, 0.8]]
+        let b = DynamicImage::ImageRgb8(b);
+        for kind in [Kind::Brief, Kind::Xfeat] {
+            let (fa, fb) = (
+                Extracted::from_image(a.clone(), kind)?,
+                Extracted::from_image(b.clone(), kind)?,
+            );
+            let ms = match_pair(&fa, &fb, &Params::default());
+            let pairs: Vec<_> = ms
                 .iter()
-                .map(|q| {
-                    let p = [q[0] * w, q[1] * h];
-                    f.h.error(p, truth.apply(p).unwrap())
-                })
-                .fold(0.0, f64::max)
-        });
-        println!(
-            "{name}: {} matches, {} inliers, max error {:?} px",
-            ms.len(),
-            fit.map_or(0, |f| f.inliers.len()),
-            err
-        );
+                .map(|m| ([m.a[0] * w, m.a[1] * h], [m.b[0] * w, m.b[1] * h]))
+                .collect();
+            let fit = ransac(&pairs, 6.0, 2000, 1);
+            let truth = Homography(m);
+            let err = fit.as_ref().map(|f| {
+                [[0.3, 0.3], [0.7, 0.5], [0.5, 0.8]]
+                    .iter()
+                    .map(|q| {
+                        let p = [q[0] * w, q[1] * h];
+                        f.h.error(p, truth.apply(p).unwrap())
+                    })
+                    .fold(0.0, f64::max)
+            });
+            println!(
+                "{kind:?} {name}: {} matches, {} inliers, max error {:?} px",
+                ms.len(),
+                fit.map_or(0, |f| f.inliers.len()),
+                err
+            );
+        }
     }
     Ok(())
 }

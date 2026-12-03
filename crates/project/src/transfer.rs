@@ -5,8 +5,9 @@
 //! from the matches near the line, check which parts of the projected line are
 //! backed by matches, and grade the result.
 
-use crate::features::{Match, PhotoFeatures, match_features};
+use crate::features::Match;
 use crate::homography::{Homography, P2, RansacFit, ransac};
+use crate::matcher::{Extracted, match_pair};
 use crag_sight_topo::format::Line;
 use serde::Serialize;
 
@@ -56,10 +57,10 @@ pub struct PairGeometry {
 }
 
 impl PairGeometry {
-    pub fn new(a: &PhotoFeatures, b: &PhotoFeatures, p: &Params) -> Self {
+    pub fn new(a: &Extracted, b: &Extracted, p: &Params) -> Self {
         let a_size = (a.width as f64, a.height as f64);
         let b_size = (b.width as f64, b.height as f64);
-        let matches = match_features(&a.features, &b.features, p.ratio, p.max_hamming);
+        let matches = match_pair(a, b, p);
         let pairs: Vec<(P2, P2)> = matches
             .iter()
             .map(|m: &Match| (to_px(m.a, a_size), to_px(m.b, b_size)))
