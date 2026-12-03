@@ -11,6 +11,7 @@ anyhow.workspace = true
 crag-sight-topo = { path = "../topo" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 imageproc = { version = "0.27.0", default-features = false }
+tract-onnx = "0.23.11"
 nalgebra = "0.35.0"
 serde.workspace = true
 serde_json.workspace = true

@@ -43,6 +43,9 @@ enum Command {
         /// Output folder.
         #[arg(long, default_value = "eval-lines")]
         out: PathBuf,
+        /// Feature matcher: xfeat (learned, default) or brief (baseline).
+        #[arg(long, default_value = "xfeat")]
+        matcher: String,
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
@@ -77,9 +80,16 @@ fn main() -> anyhow::Result<()> {
             photos,
             annotations,
             out,
+            matcher,
         } => {
+            use crag_sight_project::matcher::Kind;
+            let kind = match matcher.as_str() {
+                "xfeat" => Kind::Xfeat,
+                "brief" => Kind::Brief,
+                other => anyhow::bail!("unknown matcher {other:?}; use xfeat or brief"),
+            };
             let params = crag_sight_project::transfer::Params::default();
-            let report = crag_sight_project::eval::run(&photos, &annotations, &out, &params)?;
+            let report = crag_sight_project::eval::run(&photos, &annotations, &out, &params, kind)?;
             print!(
                 "{}",
                 crag_sight_project::eval::markdown(&report)

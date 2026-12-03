@@ -219,7 +219,7 @@ impl XorShift {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests_support {
     use super::*;
 
     /// A synthetic "rock": deterministic blotches at many scales.
@@ -239,6 +239,12 @@ mod tests {
         }
         DynamicImage::ImageRgb8(img)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::texture;
+    use super::*;
 
     #[test]
     fn same_image_matches_itself_at_the_same_places() {

@@ -2,7 +2,7 @@
 //! share a climb, project the climb's line from one onto the other and compare
 //! it with the line drawn there by hand.
 
-use crate::features::{PhotoFeatures, extract_path};
+use crate::matcher::{Extracted, Kind};
 use crate::transfer::{PairGeometry, Params, Projected, Tier, line_error, project_line, to_px};
 use anyhow::{Context, Result};
 use crag_sight_topo::folder::{Folder, sidecar_path};
@@ -43,12 +43,19 @@ pub struct PairResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
+    pub matcher: Kind,
     pub photos: usize,
     pub pairs: Vec<PairResult>,
     pub lines: Vec<LineResult>,
 }
 
-pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Result<Report> {
+pub fn run(
+    photos: &Path,
+    annotations: &Path,
+    out: &Path,
+    params: &Params,
+    kind: Kind,
+) -> Result<Report> {
     let folder = Folder::open(photos)?;
     std::fs::create_dir_all(out.join("overlays"))
         .with_context(|| format!("creating {}", out.display()))?;
@@ -65,10 +72,10 @@ pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Re
         }
     }
     eprintln!("{} annotated photos; extracting features", sidecars.len());
-    let mut feats: BTreeMap<String, PhotoFeatures> = BTreeMap::new();
+    let mut feats: BTreeMap<String, Extracted> = BTreeMap::new();
     for id in sidecars.keys() {
-        let f = extract_path(&folder.photos[id].path)?;
-        eprintln!("  {id}: {} features", f.features.len());
+        let f = Extracted::from_path(&folder.photos[id].path, kind)?;
+        eprintln!("  {id}: {} features", f.len());
         feats.insert(id.clone(), f);
     }
 
@@ -157,6 +164,7 @@ pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Re
         }
     }
     let report = Report {
+        matcher: kind,
         photos: sidecars.len(),
         pairs,
         lines,
@@ -196,6 +204,7 @@ fn p90(v: &mut [f64]) -> Option<f64> {
 pub fn markdown(r: &Report) -> String {
     let mut s = String::from("# Line transfer: hold-one-out results\n\n");
     let same = r.pairs.iter().filter(|p| p.same_rock).count();
+    s += &format!("Matcher: {:?}.\n\n", r.matcher);
     s += &format!(
         "{} annotated photos, {} ordered pairs sharing a climb, {} matched as the same rock.\n\n",
         r.photos,
@@ -263,7 +272,7 @@ pub fn markdown(r: &Report) -> String {
 /// The target photo with its hand-drawn lines (white) and the projected lines
 /// (green high, yellow medium, red low; dashed where unsupported or hidden).
 fn draw_overlay(
-    target: &PhotoFeatures,
+    target: &Extracted,
     truth: &Sidecar,
     projected: &[Projected],
     path: &Path,
