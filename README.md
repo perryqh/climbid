@@ -69,7 +69,7 @@ cargo run --release -- identify new-photo.jpg --photos ~/Software/crag-map-field
   --annotations annotations --out identify
 ```
 
-This compares the photo with every annotated reference photo taken within 150 m of it (`--radius`), using the photos' GPS. It picks the references that show the same rock and carries their lines over, one per climb, keeping the most confident. It prints what it matched and writes `identify/identify.json` (lines as 0 to 1 fractions, with tier and source reference) and `identify/overlay.jpg`. A photo is held out from its own identification unless `--include-self` is given, so reference photos double as tests. Reference features are cached in `target/feature-cache`, keyed by each photo's hash. A reference's `rock_mask`, when drawn, limits its features to the rock.
+This compares the photo with every annotated reference photo taken within 150 m of it (`--radius`), using the photos' GPS. Phone fixes under the bluff can be kilometres off, so when nothing nearby matches it tries every reference. It picks the references that show the same rock and carries their lines over, one per climb, keeping the most confident. It prints what it matched and writes `identify/identify.json` (lines as 0 to 1 fractions, with tier and source reference) and `identify/overlay.jpg`. A photo is held out from its own identification unless `--include-self` is given, so reference photos double as tests. Reference features are cached in `target/feature-cache`, keyed by each photo's hash. A reference's `rock_mask`, when drawn, limits its features to the rock.
 
 ## Design docs
 
