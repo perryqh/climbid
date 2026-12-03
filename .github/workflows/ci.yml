@@ -20,6 +20,8 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@v2
+      - name: Deploy script tests
+        run: deploy/test_remote_update.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

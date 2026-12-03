@@ -406,6 +406,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "climbid-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "climbid-engine-project",
+ "climbid-engine-topo",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "image",
+ "jsonschema",
+ "jsonwebtoken",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "climbid-engine-project"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "climbid-engine-topo",
+ "image",
+ "imageproc",
+ "nalgebra",
+ "serde",
+ "serde_json",
+ "tract-onnx",
+]
+
+[[package]]
+name = "climbid-engine-topo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "imagesize",
+ "kamadak-exif",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -477,60 +531,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "climbid-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "climbid-engine-project",
- "climbid-engine-topo",
- "getrandom 0.4.3",
- "http-body-util",
- "image",
- "jsonschema",
- "jsonwebtoken",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2",
- "tempfile",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "climbid-engine-project"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "climbid-engine-topo",
- "image",
- "imageproc",
- "nalgebra",
- "serde",
- "serde_json",
- "tract-onnx",
-]
-
-[[package]]
-name = "climbid-engine-topo"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "image",
- "imagesize",
- "kamadak-exif",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 # command the GitHub deploy key may run (see setup-deploy-key.sh).
 #
 # Reads a tar on stdin holding the new server binary and its config:
-#   climbid-engine  climbid-engine.sha256  climbid-engine.service  Caddyfile
+#   climbid-engine  climbid-engine.sha256  climbid-engine.service  Caddyfile  Caddyfile.web
 #   climbid-engine-backup.service  climbid-engine-backup.timer  backup.sh  remote-update.sh
 # Installs them, restarts, and checks health. If the server doesn't come up
 # healthy it puts the previous binary and config back and exits non-zero.
@@ -57,6 +57,14 @@ echo "Installing..."
 install -m 755 "$NEW/climbid-engine" "$BIN.new" && mv "$BIN.new" "$BIN"
 install -m 644 "$NEW/climbid-engine.service" "$UNIT"
 sed "s/^DOMAIN /$DOMAIN /" "$NEW/Caddyfile" > /etc/caddy/Caddyfile.new
+# The web app's hostname and the ones that redirect to it, when set up.
+if [ -f "$NEW/Caddyfile.web" ] && [ -s "$ETC/web-domains" ]; then
+  WEB_DOMAIN=$(sed -n 1p "$ETC/web-domains")
+  { echo; sed "s/^WEB_DOMAIN /$WEB_DOMAIN /" "$NEW/Caddyfile.web"; } >> /etc/caddy/Caddyfile.new
+  sed -n '2,$p' "$ETC/web-domains" | while read -r r; do
+    [ -n "$r" ] && printf '\n%s {\n\tredir https://%s{uri} permanent\n}\n' "$r" "$WEB_DOMAIN"
+  done >> /etc/caddy/Caddyfile.new
+fi
 if ! caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile >/dev/null 2>&1; then
   echo "new Caddyfile is invalid; nothing changed" >&2
   rm -f /etc/caddy/Caddyfile.new

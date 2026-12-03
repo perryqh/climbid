@@ -17,6 +17,11 @@
 # Google sign-in (optional): set GOOGLE_CLIENT_ID to the web OAuth client ID and
 # ALLOWED_EMAILS to a comma-separated list of invited emails; both are written to
 # the Droplet. Leave them unset on a redeploy to keep what is there.
+#
+# Web app (optional, needs sign-in): set WEB_DOMAINS to the web app's hostname,
+# then any hostnames that should redirect to it (comma-separated, e.g.
+# "climbid.app,getclimbid.com"), and EDITORS to the invited emails that may edit
+# the reference set from the web. Leave them unset on a redeploy to keep them.
 set -euo pipefail
 HOST=${1:?droplet ip}
 DOMAIN=${2:?domain, e.g. api.climbid.app}
@@ -57,6 +62,15 @@ if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
   echo "$ALLOWED_EMAILS" | tr ',' '\n' | $SSH "cat > /etc/climbid-engine/allowed-emails && chown root:climbid-engine /etc/climbid-engine/allowed-emails && chmod 640 /etc/climbid-engine/allowed-emails"
   echo "SIGN_IN_ARGS=\"--google-client-id $GOOGLE_CLIENT_ID --allowed-emails /etc/climbid-engine/allowed-emails\"" \
     | $SSH "cat > /etc/climbid-engine/sign-in.env && chown root:climbid-engine /etc/climbid-engine/sign-in.env && chmod 640 /etc/climbid-engine/sign-in.env"
+fi
+
+if [ -n "${WEB_DOMAINS:-}" ]; then
+  WEB_HOST=${WEB_DOMAINS%%,*}
+  echo "Turning on the web app at https://$WEB_HOST"
+  echo "$WEB_DOMAINS" | tr ',' '\n' | $SSH "cat > /etc/climbid-engine/web-domains"
+  echo "${EDITORS:-}" | tr ',' '\n' | $SSH "cat > /etc/climbid-engine/editors && chown root:climbid-engine /etc/climbid-engine/editors && chmod 640 /etc/climbid-engine/editors"
+  echo "WEB_ARGS=\"--web-origin https://$WEB_HOST --editors /etc/climbid-engine/editors\"" \
+    | $SSH "cat > /etc/climbid-engine/web.env && chown root:climbid-engine /etc/climbid-engine/web.env && chmod 640 /etc/climbid-engine/web.env"
 fi
 
 echo "Preparing the Droplet..."

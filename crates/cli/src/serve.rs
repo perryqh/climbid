@@ -51,7 +51,9 @@ pub struct Server {
     rate_per_hour: Option<u32>,
     buckets: Mutex<HashMap<[u8; 32], Bucket>>,
     /// Sign in with Google, when configured.
-    sign_in: Option<(GoogleVerifier, Accounts)>,
+    pub(crate) sign_in: Option<(GoogleVerifier, Accounts)>,
+    /// The web pages, when configured: needs sign-in.
+    pub(crate) web: Option<crate::web::WebConfig>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -92,11 +94,20 @@ impl Server {
             rate_per_hour: rate_per_hour.filter(|&r| r > 0),
             buckets: Mutex::new(HashMap::new()),
             sign_in,
+            web: None,
         })
     }
 
+    /// Turns on the web pages (sign-in page, web identify) at `web.origins`.
+    pub fn with_web(mut self, web: crate::web::WebConfig) -> Result<Self> {
+        anyhow::ensure!(self.sign_in.is_some(), "the web pages need Google sign-in");
+        anyhow::ensure!(!web.origins.is_empty(), "the web pages need --web-origin");
+        self.web = Some(web);
+        Ok(self)
+    }
+
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
-    fn take(&self, key: [u8; 32], now: Instant) -> Result<(), u32> {
+    pub(crate) fn take(&self, key: [u8; 32], now: Instant) -> Result<(), u32> {
         let Some(rate) = self.rate_per_hour else {
             return Ok(());
         };
@@ -183,6 +194,7 @@ pub fn app(server: Arc<Server>) -> Router {
             "/v1/session",
             post(sign_in_handler).delete(sign_out_handler),
         )
+        .merge(crate::web::routes())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(server)
 }
@@ -190,8 +202,8 @@ pub fn app(server: Arc<Server>) -> Router {
 // ---- Errors ----
 
 #[derive(Debug)]
-struct ApiError {
-    status: StatusCode,
+pub(crate) struct ApiError {
+    pub(crate) status: StatusCode,
     code: &'static str,
     message: String,
     /// Sent as `Retry-After`.
@@ -199,7 +211,7 @@ struct ApiError {
 }
 
 impl ApiError {
-    fn bad_request(m: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(m: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: "bad_request",
@@ -207,7 +219,7 @@ impl ApiError {
             retry_after: None,
         }
     }
-    fn not_allowed() -> Self {
+    pub(crate) fn not_allowed() -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
             code: "not_allowed",
@@ -215,7 +227,7 @@ impl ApiError {
             retry_after: None,
         }
     }
-    fn unauthorized() -> Self {
+    pub(crate) fn unauthorized() -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
@@ -249,7 +261,7 @@ impl ApiError {
             retry_after: Some(wait_s),
         }
     }
-    fn internal(e: impl std::fmt::Display) -> Self {
+    pub(crate) fn internal(e: impl std::fmt::Display) -> Self {
         eprintln!("identify: internal error: {e:#}");
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -487,6 +499,16 @@ async fn identify_handler(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let key = st.authorised(&headers).ok_or_else(ApiError::unauthorized)?;
+    identify_as(st, key, mp).await
+}
+
+/// Runs one identification for an already authorised caller (`key` is its
+/// rate-limit bucket). Shared by the API and the web page.
+pub(crate) async fn identify_as(
+    st: Arc<Server>,
+    key: [u8; 32],
+    mp: Result<Multipart, MultipartRejection>,
+) -> Result<Json<IdentifyResponse>, ApiError> {
     st.take(key, Instant::now())
         .map_err(ApiError::rate_limited)?;
     let mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
@@ -518,8 +540,8 @@ async fn identify_handler(
 }
 
 #[derive(Deserialize)]
-struct SignInRequest {
-    id_token: String,
+pub(crate) struct SignInRequest {
+    pub(crate) id_token: String,
 }
 
 #[derive(Serialize)]
@@ -648,7 +670,7 @@ fn keep(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -659,9 +681,9 @@ mod tests {
     use tower::ServiceExt;
 
     const KEY: &str = "test-key";
-    const AT: [f64; 2] = [43.4136, -89.7124];
+    pub(crate) const AT: [f64; 2] = [43.4136, -89.7124];
 
-    fn jpeg(seed: u64) -> Vec<u8> {
+    pub(crate) fn jpeg(seed: u64) -> Vec<u8> {
         let mut out = Vec::new();
         texture(480, 640, seed)
             .write_to(
@@ -672,7 +694,7 @@ mod tests {
         out
     }
 
-    fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
+    pub(crate) fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
         let mut sidecar: Sidecar = serde_json::from_value(serde_json::json!({
             "schema": "climbid-engine/topo@1",
             "photo": {"id": id, "width": 480, "height": 640, "gps": AT, "area_uuid": area},
@@ -712,7 +734,7 @@ mod tests {
     }
 
     /// A multipart body with the given text fields and, if any, the photo.
-    fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
+    pub(crate) fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
         let b = "XBOUNDARYX";
         let mut body = Vec::new();
         for (k, v) in fields {
@@ -761,7 +783,7 @@ mod tests {
         jsonschema::draft202012::new(&doc).unwrap()
     }
 
-    fn assert_fits(schema: &str, v: &serde_json::Value) {
+    pub(crate) fn assert_fits(schema: &str, v: &serde_json::Value) {
         let errs: Vec<String> = validator(schema)
             .iter_errors(v)
             .map(|e| format!("{} at {}", e, e.instance_path()))
@@ -772,14 +794,14 @@ mod tests {
         );
     }
 
-    fn near() -> Vec<(&'static str, String)> {
+    pub(crate) fn near() -> Vec<(&'static str, String)> {
         vec![
             ("lat", AT[0].to_string()),
             ("lng", (AT[1] - 0.0001).to_string()),
         ]
     }
 
-    fn fields<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    pub(crate) fn fields<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
         v.iter().map(|(k, s)| (*k, s.as_str())).collect()
     }
 
@@ -1087,7 +1109,7 @@ mod tests {
             references: vec![reference("wall", 7, None)],
         };
         let accounts =
-            Accounts::open(Path::new(":memory:"), &["perry@example.com".into()]).unwrap();
+            Accounts::open(Path::new(":memory:"), &["perry@example.com".into()], &[]).unwrap();
         // No static keys: only sessions get in.
         app(Arc::new(
             Server::new(

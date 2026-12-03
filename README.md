@@ -160,6 +160,12 @@ deploy/pull.sh <ip> ~/Software/climbid-project/field/server ./annotations       
 
 `seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
 
+## Web app
+
+With `--web-origin https://climbid.app` (plus Google sign-in) the same server also serves a small web app: a sign-in page at `/` and web identify at `/identify`. It is plain HTML, CSS and JavaScript in `crates/cli/web/app/`, embedded in the binary. The browser keeps its session in an `HttpOnly`, `SameSite=Strict` cookie, and every request that changes something must carry an `Origin` from `--web-origin`. `--editors` lists the invited emails that may change the reference set from the web (desk and capture, coming next). The `/web/*` routes are not part of the identify API contract.
+
+To turn it on: `WEB_DOMAINS=climbid.app,getclimbid.com EDITORS=perry@hertler.org deploy/deploy.sh <ip> api.climbid.app` (the first hostname serves the app, the rest redirect to it).
+
 ## Design docs
 
 - Wall identification: https://claude.ai/artifact/BRaSAdQeDz6VxkFpTaSndd

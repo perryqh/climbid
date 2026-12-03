@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Identify a wall · ClimbID</title>
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/common.js" defer></script>
+<script src="/web/identify.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/">ClimbID</a><span id="who"></span></header>
+<main>
+  <h1>Identify a wall</h1>
+  <label class="button primary" for="photo">Take or choose a photo</label>
+  <input id="photo" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <p id="fix" class="muted">Location: asking…</p>
+  <p id="status" role="status"></p>
+  <figure id="result" hidden>
+    <div class="photo-wrap"><img id="shot" alt="Your photo"><svg id="lines" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
+    <figcaption><ol id="climbs"></ol></figcaption>
+  </figure>
+</main>
+</body>
+</html>
