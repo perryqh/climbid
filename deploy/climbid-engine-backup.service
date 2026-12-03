@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly copy of reference inventory and annotations (climbid-engine)
+
+[Service]
+Type=oneshot
+User=climbid-engine
+Group=climbid-engine
+ExecStart=/usr/local/sbin/climbid-engine-backup
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/climbid-engine

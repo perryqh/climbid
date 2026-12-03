@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Installs or updates the identify server on the Droplet.
-#   deploy/deploy.sh <droplet-ip> <domain> <photos-folder> <annotations-folder>
-# e.g. deploy/deploy.sh 203.0.113.7 api.climbid.app \
-#        ~/Software/crag-map-field/2026-12-02 ~/Software/crag-sight/annotations
+# First install of the identify server on a Droplet, or a manual update.
+#   deploy/deploy.sh <droplet-ip> <domain>
+# e.g. deploy/deploy.sh 104.236.16.201 api.climbid.app
+#
+# Ships code and config only. It never copies photos or annotations: the Droplet
+# holds their master copy (the web desk and capture edit it there). On a new
+# Droplet, run deploy/seed.sh once afterwards; deploy/pull.sh copies data back.
+#
+# Day to day you don't need this: merging to main deploys automatically (the
+# `server` workflow, once deploy/setup-deploy-key.sh has been run).
 #
 # Needs ssh access as root (create-droplet.sh sets it up) and `gh` signed in to
 # GitHub, to fetch the server binary the `server` workflow built from main.
@@ -14,8 +20,6 @@
 set -euo pipefail
 HOST=${1:?droplet ip}
 DOMAIN=${2:?domain, e.g. api.climbid.app}
-PHOTOS=${3:?reference photo folder}
-ANNOTATIONS=${4:?annotations folder}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SSH="ssh -o StrictHostKeyChecking=accept-new root@$HOST"
 
@@ -47,20 +51,6 @@ gh release download server-latest -R perryqh/climbid-engine -D "$TMP" \
   -p climbid-engine-x86_64-linux -p climbid-engine-x86_64-linux.sha256
 (cd "$TMP" && { sha256sum -c climbid-engine-x86_64-linux.sha256 2>/dev/null || shasum -a 256 -c climbid-engine-x86_64-linux.sha256; })
 
-echo "Copying binary, service and Caddy config..."
-scp -q "$TMP/climbid-engine-x86_64-linux" "root@$HOST:/usr/local/bin/climbid-engine.new"
-scp -q "$HERE/climbid-engine.service" "root@$HOST:/etc/systemd/system/climbid-engine.service"
-sed "s/^DOMAIN /$DOMAIN /" "$HERE/Caddyfile" | $SSH "cat > /etc/caddy/Caddyfile"
-$SSH "install -m 755 /usr/local/bin/climbid-engine.new /usr/local/bin/climbid-engine && rm /usr/local/bin/climbid-engine.new"
-
-echo "Copying reference photos and annotations..."
-rsync -a --delete \
-  --include='inventory.json' --include='files/' --include='files/photos/' \
-  --include='files/photos/*.jpg' --include='*.jpg' --exclude='*' \
-  "$PHOTOS"/ "root@$HOST:/srv/climbid-engine/photos/"
-rsync -a --delete --include='*.json' --exclude='*' \
-  "$ANNOTATIONS"/ "root@$HOST:/srv/climbid-engine/annotations/"
-
 if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
   : "${ALLOWED_EMAILS:?set ALLOWED_EMAILS with GOOGLE_CLIENT_ID}"
   echo "Turning on Google sign-in for: $ALLOWED_EMAILS"
@@ -69,9 +59,13 @@ if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
     | $SSH "cat > /etc/climbid-engine/sign-in.env && chown root:climbid-engine /etc/climbid-engine/sign-in.env && chmod 640 /etc/climbid-engine/sign-in.env"
 fi
 
+echo "Preparing the Droplet..."
+echo "$DOMAIN" | $SSH "cat > /etc/climbid-engine/domain"
+scp -q "$HERE/remote-update.sh" "root@$HOST:/usr/local/sbin/climbid-engine-update"
 $SSH bash -s <<'REMOTE'
 set -euo pipefail
-chown -R climbid-engine:climbid-engine /srv/climbid-engine/photos /srv/climbid-engine/annotations
+chmod 755 /usr/local/sbin/climbid-engine-update
+install -d -o climbid-engine -g climbid-engine -m 750 /srv/climbid-engine/photos /srv/climbid-engine/annotations /srv/climbid-engine/cache /srv/climbid-engine/kept
 if [ ! -s /etc/climbid-engine/api-keys ]; then
   KEY=$(openssl rand -hex 24)
   printf '# app builds\n%s\n' "$KEY" > /etc/climbid-engine/api-keys
@@ -82,13 +76,10 @@ if [ ! -s /etc/climbid-engine/api-keys ]; then
   echo "  $KEY"
   echo
 fi
-systemctl daemon-reload
-systemctl enable --now climbid-engine >/dev/null 2>&1
-systemctl restart climbid-engine
-systemctl reload caddy || systemctl restart caddy
-for _ in $(seq 60); do curl -sf http://127.0.0.1:8080/v1/health >/dev/null && break; sleep 2; done
-systemctl --no-pager --lines=3 status climbid-engine | sed -n '1,3p;/serve:/p'
 REMOTE
+
+echo "Installing binary and config..."
+"$HERE/bundle.sh" "$TMP/climbid-engine-x86_64-linux" | $SSH /usr/local/sbin/climbid-engine-update
 
 echo "Checking https://$DOMAIN/v1/health ..."
 for _ in $(seq 30); do
