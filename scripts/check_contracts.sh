@@ -10,10 +10,10 @@ cd "$(dirname "$0")/.."
 RAW=https://raw.githubusercontent.com/perryqh
 # pinned copy -> source on GitHub
 PAIRS=(
-  "contracts/identify-v1.yaml                         crag-map/main/docs/api/identify-v1.yaml"
-  "contracts/field-export-inventory-v1.schema.json    crag-map/main/docs/schemas/field-export-inventory-v1.schema.json"
-  "contracts/examples/field-export-inventory.json     crag-map/main/docs/examples/field-export/inventory.json"
-  "contracts/pack-v1.sql                              crag-pack/main/schema/pack-v1.sql"
+  "contracts/identify-v1.yaml                         climbid/main/docs/api/identify-v1.yaml"
+  "contracts/field-export-inventory-v1.schema.json    climbid/main/docs/schemas/field-export-inventory-v1.schema.json"
+  "contracts/examples/field-export-inventory.json     climbid/main/docs/examples/field-export/inventory.json"
+  "contracts/pack-v1.sql                              climbid-data/main/schema/pack-v1.sql"
 )
 
 update=false

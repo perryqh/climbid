@@ -5,8 +5,8 @@
 use crate::matcher::{Extracted, Kind};
 use crate::transfer::{PairGeometry, Params, Projected, Tier, line_error, project_line, to_px};
 use anyhow::{Context, Result};
-use crag_sight_topo::folder::{Folder, sidecar_path};
-use crag_sight_topo::format::Sidecar;
+use climbid_engine_topo::folder::{Folder, sidecar_path};
+use climbid_engine_topo::format::Sidecar;
 use image::{Rgb, RgbImage};
 use serde::Serialize;
 use std::collections::BTreeMap;

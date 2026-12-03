@@ -1,12 +1,12 @@
-# crag-sight
+# climbid-engine
 
-Private. Photo-based wall and climb identification for [Crag Atlas](https://github.com/perryqh/crag-map).
+Private. Photo-based wall and climb identification for [ClimbID](https://github.com/perryqh/climbid).
 
-A climber photographs a wall or boulder. The app uploads the photo with its GPS fix, and crag-sight sends back the same photo annotated with the climbs on it: names plus a line for each route.
+A climber photographs a wall or boulder. The app uploads the photo with its GPS fix, and climbid-engine sends back the same photo annotated with the climbs on it: names plus a line for each route.
 
 ## What lives here
 
-- **Reference photos** captured in crag-map's Edit Mode, with their GPS, heading, shot type and climb tags.
+- **Reference photos** captured in climbid's Edit Mode, with their GPS, heading, shot type and climb tags.
 - **Desk annotation tool** for drawing each climb's line on reference photos.
 - **Index build:** global descriptors and local features for every reference photo.
 - **Matcher:** GPS prior, global shortlist, geometric verification, then projecting route lines onto the climber's photo.
@@ -15,16 +15,16 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 
 ## What doesn't
 
-- The app (crag-map, open source).
-- Public data: climbs, trails, approaches and basemaps (crag-pack, open source).
+- The app (climbid, open source).
+- Public data: climbs, trails, approaches and basemaps (climbid-data, open source).
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a crag-pack `pack.db` |
+| `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a climbid-data `pack.db` |
 | `crates/project` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
-| `crates/cli` | The `crag-sight` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (the identify API) |
+| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (the identify API) |
 | `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/identify-v1.yaml` | The identify API contract, pinned byte for byte from the app repo's `docs/api/identify-v1.yaml`. Server tests check responses against it |
@@ -43,7 +43,7 @@ cargo test --workspace --all-targets
 
 ## Drawing route lines
 
-On the Mac, with the field photos and a crag-pack pack:
+On the Mac, with the field photos and a climbid-data pack:
 
 ```sh
 cargo run --release -- desk ~/Software/crag-map-field/2026-12-02 \
@@ -55,11 +55,11 @@ Pick a photo on the left and a climb on the right, then click up the route from 
 
 Without `--pack` the tool still works, but the climb list is limited to the photo's Edit Mode tags and climb IDs aren't checked against OpenBeta.
 
-The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: crag-map's `docs/field-export.md`). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
+The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: climbid's `docs/field-export.md`). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
 
 ## Contracts
 
-`contracts/` holds byte-identical copies of the public contracts this repo reads: the identify API, the field export inventory schema and example, and crag-pack's `pack.db` schema. Tests run against these copies. `scripts/check_contracts.sh` compares them with main on GitHub, and `--update` refreshes them.
+`contracts/` holds byte-identical copies of the public contracts this repo reads: the identify API, the field export inventory schema and example, and climbid-data's `pack.db` schema. Tests run against these copies. `scripts/check_contracts.sh` compares them with main on GitHub, and `--update` refreshes them.
 
 ## Checking sidecars
 
@@ -120,7 +120,7 @@ This runs the real identify (GPS prior and fall-back to every reference included
 The app calls `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`; change it in the app repo first (`docs/api/identify-v1.yaml`), then copy it here byte for byte.
 
 ```sh
-CRAG_SIGHT_API_KEYS=dev-key cargo run --release -- serve \
+CLIMBID_ENGINE_API_KEYS=dev-key cargo run --release -- serve \
   --photos ~/Software/crag-map-field/2026-12-02 --annotations annotations
 # listening on http://127.0.0.1:8080/v1/identify
 
@@ -128,7 +128,7 @@ curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
   -F photo=@new-photo.jpg -F lat=43.4136 -F lng=-89.7124 | jq
 ```
 
-- **Keys:** `CRAG_SIGHT_API_KEYS` (comma-separated) and/or `--api-keys-file` (one per line, `#` comments). The server refuses to start without one. Only their SHA-256 is held in memory.
+- **Keys:** `CLIMBID_ENGINE_API_KEYS` (comma-separated) and/or `--api-keys-file` (one per line, `#` comments). The server refuses to start without one. Only their SHA-256 is held in memory.
 - **Answers:** `match` (with `area_uuid` and `climbs`), `no_match` (references near the fix, none shows this rock) or `no_coverage` (no references near the fix). A bad fix still matches: when nothing near matches, every reference is tried. Tiers: `solid`, `dashed` (position approximate), `legend_only` (`line` is null). When it's not sure, `no_match` and `no_coverage` carry up to three `suggestions` (walls by `area_uuid`), with no lines (contract 1.1).
 - **Sign in with Google (invite-only):** start with `--google-client-id <web client ID>` (repeatable), `--allowed-emails FILE` (one email per line) and optionally `--accounts-db` (default `accounts.db`). The app trades a Google ID token at `POST /v1/session` for a session token, which `/v1/identify` then accepts like an API key, with a rate limit per Google account. Emails not on the list get `403 not_allowed`; deleting an email from the file and restarting ends that person's sessions. Static API keys keep working alongside. The ID token is checked against Google's published keys (audience, issuer, expiry); only SHA-256 of session tokens is stored.
 - **Photos are not kept.** The upload stays in the request's memory and is dropped with the response. Only a request with `keep_photo=true`, on a server started with `--keep-dir DIR`, writes `DIR/<request_id>.jpg` plus a consent record `DIR/<request_id>.json`. Logs carry the request id, status, climb count and time; no GPS, no image data.
@@ -152,7 +152,7 @@ deploy/deploy.sh <ip> api.climbid.app \
   ~/Software/crag-map-field/2026-12-02 ~/Software/crag-sight/annotations
 ```
 
-`deploy.sh` is also how to update: it installs the latest binary, syncs photos and annotations, restarts the service and checks `https://<domain>/v1/health`. On first install it makes an API key in `/etc/crag-sight/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/crag-sight/kept/`. Logs: `ssh root@<ip> journalctl -u crag-sight`.
+`deploy.sh` is also how to update: it installs the latest binary, syncs photos and annotations, restarts the service and checks `https://<domain>/v1/health`. On first install it makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
 
 ## Design docs
 

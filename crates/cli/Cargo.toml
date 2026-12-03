@@ -1,6 +1,6 @@
 [package]
-name = "crag-sight"
-description = "crag-sight command line: check annotation sidecars, run the desk annotation tool"
+name = "climbid-engine"
+description = "climbid-engine command line: check annotation sidecars, run the desk annotation tool"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,8 +10,8 @@ license.workspace = true
 anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 clap.workspace = true
-crag-sight-topo = { path = "../topo" }
-crag-sight-project = { path = "../project" }
+climbid-engine-topo = { path = "../topo" }
+climbid-engine-project = { path = "../project" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -22,8 +22,8 @@ rusqlite.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-crag-sight-topo = { path = "../topo", features = ["testing"] }
-crag-sight-project = { path = "../project", features = ["testing"] }
+climbid-engine-topo = { path = "../topo", features = ["testing"] }
+climbid-engine-project = { path = "../project", features = ["testing"] }
 jsonschema = { version = "0.64.1", default-features = false }
 serde_norway = "0.9.42"
 http-body-util.workspace = true

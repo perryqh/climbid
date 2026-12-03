@@ -1,4 +1,4 @@
-//! `crag-sight serve`: the identify API the app calls.
+//! `climbid-engine serve`: the identify API the app calls.
 //!
 //! `POST /v1/identify` takes a JPEG and a GPS fix and answers with the climbs on the
 //! photo and a line for each. The contract is `contracts/identify-v1.yaml`, pinned
@@ -18,10 +18,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crag_sight_project::identify::{Candidate, Identification, Index, identify};
-use crag_sight_project::matcher::{Extracted, Kind};
-use crag_sight_project::transfer::{Params, Tier};
-use crag_sight_topo::photo::PhotoFacts;
+use climbid_engine_project::identify::{Candidate, Identification, Index, identify};
+use climbid_engine_project::matcher::{Extracted, Kind};
+use climbid_engine_project::transfer::{Params, Tier};
+use climbid_engine_topo::photo::PhotoFacts;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -80,7 +80,7 @@ impl Server {
             .collect();
         anyhow::ensure!(
             !key_hashes.is_empty() || sign_in.is_some(),
-            "no way in: set CRAG_SIGHT_API_KEYS, pass --api-keys-file, or set up Google sign-in"
+            "no way in: set CLIMBID_ENGINE_API_KEYS, pass --api-keys-file, or set up Google sign-in"
         );
         Ok(Self {
             index,
@@ -159,7 +159,7 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         .await
         .with_context(|| format!("listening on {host}:{port}"))?;
     println!(
-        "crag-sight serve: {} reference photos, {} API key(s), photos {}",
+        "climbid-engine serve: {} reference photos, {} API key(s), photos {}",
         server.index.references.len(),
         server.key_hashes.len(),
         match &server.keep_dir {
@@ -652,9 +652,9 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use crag_sight_project::features::tests_support::texture;
-    use crag_sight_project::identify::Reference;
-    use crag_sight_topo::format::{Line, Sidecar};
+    use climbid_engine_project::features::tests_support::texture;
+    use climbid_engine_project::identify::Reference;
+    use climbid_engine_topo::format::{Line, Sidecar};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -674,7 +674,7 @@ mod tests {
 
     fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
         let mut sidecar: Sidecar = serde_json::from_value(serde_json::json!({
-            "schema": "crag-sight/topo@1",
+            "schema": "climbid-engine/topo@1",
             "photo": {"id": id, "width": 480, "height": 640, "gps": AT, "area_uuid": area},
             "lines": [],
             "updated_at": "2026-12-03T00:00:00Z"
@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn not_sure_names_walls_without_lines() {
-        use crag_sight_project::identify::{Candidate, Identification, Verdict};
+        use climbid_engine_project::identify::{Candidate, Identification, Verdict};
         let cand = |r: &str, area: Option<&str>, inliers| Candidate {
             reference: r.into(),
             distance_m: Some(20.0),

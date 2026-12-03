@@ -1,8 +1,8 @@
-//! Route-line annotations on crag-sight reference photos.
+//! Route-line annotations on climbid-engine reference photos.
 //!
-//! - [`format`]: the `crag-sight/topo@1` sidecar types.
+//! - [`format`]: the `climbid-engine/topo@1` sidecar types.
 //! - [`photo`]: upright size, hash and GPS read from a photo file.
-//! - [`pack`]: climb lookup in a crag-pack `pack.db`.
+//! - [`pack`]: climb lookup in a climbid-data `pack.db`.
 //! - [`validate`]: checks a sidecar alone, against its photo, and against a pack.
 //! - [`folder`]: a folder of field photos and their sidecars.
 

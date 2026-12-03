@@ -1,7 +1,7 @@
 -- pack.db schema, version 1.
 --
--- This is the published contract for pack.db. crag-pack writes exactly these
--- tables (crates/crag-pack-core/tests/schema_contract.rs checks it), and
+-- This is the published contract for pack.db. climbid-data writes exactly these
+-- tables (crates/climbid-data-core/tests/schema_contract.rs checks it), and
 -- consumers pin a copy of this file and test their queries against it.
 --
 -- pack_meta holds key/value rows. Every pack.db has:

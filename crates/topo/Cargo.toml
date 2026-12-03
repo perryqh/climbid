@@ -1,5 +1,5 @@
 [package]
-name = "crag-sight-topo"
+name = "climbid-engine-topo"
 description = "Route-line annotation format for reference photos: types, validation, photo facts, climb lookup"
 version.workspace = true
 edition.workspace = true

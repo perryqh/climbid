@@ -1,5 +1,5 @@
 [package]
-name = "crag-sight-project"
+name = "climbid-engine-project"
 description = "Feature matching, homographies and route-line transfer between photos of the same rock"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-crag-sight-topo = { path = "../topo" }
+climbid-engine-topo = { path = "../topo" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 imageproc = { version = "0.27.0", default-features = false }
 tract-onnx = "0.23.11"

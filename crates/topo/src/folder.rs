@@ -1,9 +1,9 @@
 //! A folder of field photos, and where their sidecars live.
 //!
 //! Two layouts are understood:
-//! - An unzipped crag-map `field_export.zip`, or a hand-made dump, with `inventory.json`:
+//! - An unzipped climbid `field_export.zip`, or a hand-made dump, with `inventory.json`:
 //!   each photo's Edit Mode tags give its area and the climbs on it.
-//!   The format is crag-map's `docs/field-export.md`, pinned here as
+//!   The format is climbid's `docs/field-export.md`, pinned here as
 //!   `contracts/field-export-inventory-v1.schema.json` with its example.
 //!   Version 1 has `format`/`formatVersion`; the 2026-12-02 East Rampart copy
 //!   predates them and reads as version 0 (same photo fields, no capture data).
@@ -39,7 +39,7 @@ pub struct PhotoEntry {
     pub capture: Option<Capture>,
 }
 
-/// The phone's own reading when the photo was taken (crag-map Edit Mode).
+/// The phone's own reading when the photo was taken (climbid Edit Mode).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Capture {
     pub lat: Option<f64>,
@@ -54,7 +54,9 @@ pub struct Capture {
 }
 
 /// The `format` string of a version 1+ inventory.
-pub const INVENTORY_FORMAT: &str = "crag-map/field-export";
+pub const INVENTORY_FORMAT: &str = "climbid/field-export";
+/// The same format from app builds made before the rename; still read.
+pub const LEGACY_INVENTORY_FORMATS: &[&str] = &["crag-map/field-export"];
 /// Inventory format versions this reader understands. 0 is the pre-contract shape.
 pub const INVENTORY_FORMAT_VERSIONS: &[u32] = &[0, 1];
 
@@ -182,11 +184,15 @@ fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry
 }
 
 /// The inventory's format version: 0 for the pre-contract shape, else `formatVersion`.
+fn is_inventory_format(f: &str) -> bool {
+    f == INVENTORY_FORMAT || LEGACY_INVENTORY_FORMATS.contains(&f)
+}
+
 fn inventory_version(inv: &Inventory) -> Result<u32> {
     let version = match (&inv.format, inv.format_version) {
         (None, None) => 0,
-        (Some(f), Some(v)) if f == INVENTORY_FORMAT => v,
-        (Some(f), _) if f != INVENTORY_FORMAT => {
+        (Some(f), Some(v)) if is_inventory_format(f) => v,
+        (Some(f), _) if !is_inventory_format(f) => {
             bail!("inventory format is {f:?}, expected {INVENTORY_FORMAT:?}")
         }
         _ => bail!("inventory has only one of format and formatVersion"),
@@ -194,7 +200,7 @@ fn inventory_version(inv: &Inventory) -> Result<u32> {
     if !INVENTORY_FORMAT_VERSIONS.contains(&version) {
         bail!(
             "inventory formatVersion {version} is not supported (this reader knows {INVENTORY_FORMAT_VERSIONS:?}); \
-             update crag-sight to the new crag-map field export format"
+             update climbid-engine to the new climbid field export format"
         );
     }
     Ok(version)
@@ -365,7 +371,7 @@ mod tests {
     #[test]
     fn reads_the_published_field_export_example() {
         // contracts/examples/field-export-inventory.json is a pinned copy of
-        // crag-map's docs/examples/field-export/inventory.json.
+        // climbid's docs/examples/field-export/inventory.json.
         let text = include_str!("../../../contracts/examples/field-export-inventory.json");
         let dir = export_dir(text);
         let f = Folder::open(dir.path()).unwrap();
@@ -403,16 +409,23 @@ mod tests {
     #[test]
     fn rejects_an_unknown_inventory_version() {
         let dir =
-            export_dir(r#"{"format": "crag-map/field-export", "formatVersion": 2, "photos": []}"#);
+            export_dir(r#"{"format": "climbid/field-export", "formatVersion": 2, "photos": []}"#);
         let err = format!("{:#}", Folder::open(dir.path()).unwrap_err());
         assert!(err.contains("formatVersion 2 is not supported"), "{err}");
+    }
+
+    #[test]
+    fn reads_the_pre_rename_format_name() {
+        let dir =
+            export_dir(r#"{"format": "crag-map/field-export", "formatVersion": 1, "photos": []}"#);
+        Folder::open(dir.path()).unwrap();
     }
 
     #[test]
     fn rejects_a_different_format() {
         let dir = export_dir(r#"{"format": "something-else", "formatVersion": 1, "photos": []}"#);
         let err = format!("{:#}", Folder::open(dir.path()).unwrap_err());
-        assert!(err.contains("expected \"crag-map/field-export\""), "{err}");
+        assert!(err.contains("expected \"climbid/field-export\""), "{err}");
     }
 
     #[test]

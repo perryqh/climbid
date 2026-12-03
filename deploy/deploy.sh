@@ -23,54 +23,71 @@ echo "Waiting for first boot to finish..."
 # Exit code 2 means "done, with warnings" (degraded); only 1 is a failure.
 $SSH cloud-init status --wait >/dev/null || [ $? -eq 2 ]
 
+echo "Moving an old crag-sight install over to climbid-engine (first run after the rename only)..."
+$SSH bash -s <<'MIGRATE'
+set -euo pipefail
+if id crag-sight >/dev/null 2>&1 && ! id climbid-engine >/dev/null 2>&1; then
+  systemctl disable --now crag-sight >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/crag-sight.service /usr/local/bin/crag-sight
+  usermod -l climbid-engine crag-sight
+  groupmod -n climbid-engine crag-sight
+  [ -d /srv/crag-sight ] && mv /srv/crag-sight /srv/climbid-engine
+  usermod -d /srv/climbid-engine climbid-engine
+  [ -d /etc/crag-sight ] && mv /etc/crag-sight /etc/climbid-engine
+  [ -f /etc/climbid-engine/sign-in.env ] && sed -i 's#/etc/crag-sight/#/etc/climbid-engine/#g' /etc/climbid-engine/sign-in.env
+  systemctl daemon-reload
+  echo "  moved user, /srv and /etc to climbid-engine"
+fi
+MIGRATE
+
 echo "Fetching the server binary..."
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-gh release download server-latest -R perryqh/crag-sight -D "$TMP" \
-  -p crag-sight-x86_64-linux -p crag-sight-x86_64-linux.sha256
-(cd "$TMP" && { sha256sum -c crag-sight-x86_64-linux.sha256 2>/dev/null || shasum -a 256 -c crag-sight-x86_64-linux.sha256; })
+gh release download server-latest -R perryqh/climbid-engine -D "$TMP" \
+  -p climbid-engine-x86_64-linux -p climbid-engine-x86_64-linux.sha256
+(cd "$TMP" && { sha256sum -c climbid-engine-x86_64-linux.sha256 2>/dev/null || shasum -a 256 -c climbid-engine-x86_64-linux.sha256; })
 
 echo "Copying binary, service and Caddy config..."
-scp -q "$TMP/crag-sight-x86_64-linux" "root@$HOST:/usr/local/bin/crag-sight.new"
-scp -q "$HERE/crag-sight.service" "root@$HOST:/etc/systemd/system/crag-sight.service"
+scp -q "$TMP/climbid-engine-x86_64-linux" "root@$HOST:/usr/local/bin/climbid-engine.new"
+scp -q "$HERE/climbid-engine.service" "root@$HOST:/etc/systemd/system/climbid-engine.service"
 sed "s/^DOMAIN /$DOMAIN /" "$HERE/Caddyfile" | $SSH "cat > /etc/caddy/Caddyfile"
-$SSH "install -m 755 /usr/local/bin/crag-sight.new /usr/local/bin/crag-sight && rm /usr/local/bin/crag-sight.new"
+$SSH "install -m 755 /usr/local/bin/climbid-engine.new /usr/local/bin/climbid-engine && rm /usr/local/bin/climbid-engine.new"
 
 echo "Copying reference photos and annotations..."
 rsync -a --delete \
   --include='inventory.json' --include='files/' --include='files/photos/' \
   --include='files/photos/*.jpg' --include='*.jpg' --exclude='*' \
-  "$PHOTOS"/ "root@$HOST:/srv/crag-sight/photos/"
+  "$PHOTOS"/ "root@$HOST:/srv/climbid-engine/photos/"
 rsync -a --delete --include='*.json' --exclude='*' \
-  "$ANNOTATIONS"/ "root@$HOST:/srv/crag-sight/annotations/"
+  "$ANNOTATIONS"/ "root@$HOST:/srv/climbid-engine/annotations/"
 
 if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
   : "${ALLOWED_EMAILS:?set ALLOWED_EMAILS with GOOGLE_CLIENT_ID}"
   echo "Turning on Google sign-in for: $ALLOWED_EMAILS"
-  echo "$ALLOWED_EMAILS" | tr ',' '\n' | $SSH "cat > /etc/crag-sight/allowed-emails && chown root:crag-sight /etc/crag-sight/allowed-emails && chmod 640 /etc/crag-sight/allowed-emails"
-  echo "SIGN_IN_ARGS=\"--google-client-id $GOOGLE_CLIENT_ID --allowed-emails /etc/crag-sight/allowed-emails\"" \
-    | $SSH "cat > /etc/crag-sight/sign-in.env && chown root:crag-sight /etc/crag-sight/sign-in.env && chmod 640 /etc/crag-sight/sign-in.env"
+  echo "$ALLOWED_EMAILS" | tr ',' '\n' | $SSH "cat > /etc/climbid-engine/allowed-emails && chown root:climbid-engine /etc/climbid-engine/allowed-emails && chmod 640 /etc/climbid-engine/allowed-emails"
+  echo "SIGN_IN_ARGS=\"--google-client-id $GOOGLE_CLIENT_ID --allowed-emails /etc/climbid-engine/allowed-emails\"" \
+    | $SSH "cat > /etc/climbid-engine/sign-in.env && chown root:climbid-engine /etc/climbid-engine/sign-in.env && chmod 640 /etc/climbid-engine/sign-in.env"
 fi
 
 $SSH bash -s <<'REMOTE'
 set -euo pipefail
-chown -R crag-sight:crag-sight /srv/crag-sight/photos /srv/crag-sight/annotations
-if [ ! -s /etc/crag-sight/api-keys ]; then
+chown -R climbid-engine:climbid-engine /srv/climbid-engine/photos /srv/climbid-engine/annotations
+if [ ! -s /etc/climbid-engine/api-keys ]; then
   KEY=$(openssl rand -hex 24)
-  printf '# app builds\n%s\n' "$KEY" > /etc/crag-sight/api-keys
-  chown root:crag-sight /etc/crag-sight/api-keys
-  chmod 640 /etc/crag-sight/api-keys
+  printf '# app builds\n%s\n' "$KEY" > /etc/climbid-engine/api-keys
+  chown root:climbid-engine /etc/climbid-engine/api-keys
+  chmod 640 /etc/climbid-engine/api-keys
   echo
   echo "New API key (shown once; put it in the app build):"
   echo "  $KEY"
   echo
 fi
 systemctl daemon-reload
-systemctl enable --now crag-sight >/dev/null 2>&1
-systemctl restart crag-sight
+systemctl enable --now climbid-engine >/dev/null 2>&1
+systemctl restart climbid-engine
 systemctl reload caddy || systemctl restart caddy
 for _ in $(seq 60); do curl -sf http://127.0.0.1:8080/v1/health >/dev/null && break; sleep 2; done
-systemctl --no-pager --lines=3 status crag-sight | sed -n '1,3p;/serve:/p'
+systemctl --no-pager --lines=3 status climbid-engine | sed -n '1,3p;/serve:/p'
 REMOTE
 
 echo "Checking https://$DOMAIN/v1/health ..."

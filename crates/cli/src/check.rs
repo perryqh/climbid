@@ -1,11 +1,11 @@
-//! `crag-sight check`: validate every sidecar in a folder.
+//! `climbid-engine check`: validate every sidecar in a folder.
 
 use anyhow::{Context, Result};
-use crag_sight_topo::folder::Folder;
-use crag_sight_topo::format::Sidecar;
-use crag_sight_topo::pack::Pack;
-use crag_sight_topo::photo::PhotoFacts;
-use crag_sight_topo::validate::{self, Issue, Level};
+use climbid_engine_topo::folder::Folder;
+use climbid_engine_topo::format::Sidecar;
+use climbid_engine_topo::pack::Pack;
+use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::Serialize;
 use std::path::Path;
 

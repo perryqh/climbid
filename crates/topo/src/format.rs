@@ -1,4 +1,4 @@
-//! The sidecar format, `crag-sight/topo@1`: one JSON file per reference photo.
+//! The sidecar format, `climbid-engine/topo@1`: one JSON file per reference photo.
 //!
 //! Every coordinate is a fraction (0..=1) of the photo as it is shown upright,
 //! that is after its EXIF orientation is applied. See `docs/annotation-format.md`.
@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Schema tag every sidecar carries.
-pub const SCHEMA: &str = "crag-sight/topo@1";
+pub const SCHEMA: &str = "climbid-engine/topo@1";
+/// The same format under the repo's old name; still read, never written.
+pub const LEGACY_SCHEMAS: &[&str] = &["crag-sight/topo@1"];
 
 /// A point as `[x, y]` fractions of the upright image, origin top left.
 pub type Pt = [f64; 2];
@@ -183,7 +185,7 @@ mod tests {
     #[test]
     fn round_trips_the_doc_example() {
         let text = r#"{
-          "schema": "crag-sight/topo@1",
+          "schema": "climbid-engine/topo@1",
           "photo": {"id": "p1", "width": 3064, "height": 4080, "role": "reference"},
           "rock_mask": [[0.05, 0.12], [0.96, 0.10], [0.98, 0.91]],
           "lines": [{
@@ -210,7 +212,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields() {
-        let text = r#"{"schema": "crag-sight/topo@1", "photo": {"id": "p", "width": 1, "height": 1},
+        let text = r#"{"schema": "climbid-engine/topo@1", "photo": {"id": "p", "width": 1, "height": 1},
                        "updated_at": "x", "colour": "red"}"#;
         assert!(Sidecar::from_json(text).is_err());
     }
