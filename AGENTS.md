@@ -14,9 +14,11 @@ The test for any piece of code: if someone could use it to rebuild photo wall id
 
 The repos meet only at three interfaces, and never share code:
 
-- `pack.db`, `*.pmtiles`, `manifest.json`: written by crag-pack, read by crag-map and crag-sight.
-- `field_export.zip`: written by crag-map Edit Mode, read by crag-sight. Format: `crag-map/docs/field-export.md` (to be written).
-- Identify API v1: served by crag-sight, called by crag-map. Contract: `crag-map/docs/api/identify-v1.yaml` (to be written).
+- `pack.db`, `*.pmtiles`, `manifest.json`: written by crag-pack, read by crag-map and crag-sight. Format: `crag-pack/docs/pack-format.md`; tables pinned here as `contracts/pack-v1.sql`. `crates/topo/src/pack.rs` refuses a `schema_version` it doesn't know.
+- `field_export.zip`: written by crag-map Edit Mode, read by crag-sight (its `inventory.json`, in `crates/topo/src/folder.rs`). Format: `crag-map/docs/field-export.md`; schema and example pinned here as `contracts/field-export-inventory-v1.schema.json` and `contracts/examples/field-export-inventory.json`.
+- Identify API v1: served by crag-sight, called by crag-map. Contract: `crag-map/docs/api/identify-v1.yaml`, pinned here as `contracts/identify-v1.yaml`.
+
+The public repo is always the source of a contract; `contracts/` holds byte-identical copies. `scripts/check_contracts.sh` reports any copy that differs from main upstream, and `--update` refreshes them. Tests read only the pinned copies, so CI never depends on the network.
 
 ## Belongs in crag-sight
 
@@ -36,5 +38,7 @@ The repos meet only at three interfaces, and never share code:
 ## If you're about to...
 
 - ...change the identify API: change `crag-map/docs/api/identify-v1.yaml` first, then update the pinned copy here (`contracts/identify-v1.yaml`). Tests check the server against it.
+- ...read a new field from `inventory.json` or `pack.db`: it must be in the published contract first. If it isn't, change crag-map or crag-pack, then `scripts/check_contracts.sh --update`.
+- ...handle a new pack `schema_version` or inventory `formatVersion`: pin the new contract file, then add the version to `SUPPORTED_PACK_SCHEMA_VERSIONS` (pack.rs) or `INVENTORY_FORMAT_VERSIONS` (folder.rs).
 - ...make this repo public, or publish a package from it: don't. Ask Perry.
 - ...store a user's uploaded photo: only with the consent flag set on that request.

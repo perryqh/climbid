@@ -1,8 +1,12 @@
 //! A folder of field photos, and where their sidecars live.
 //!
 //! Two layouts are understood:
-//! - A crag-map field dump with `inventory.json` (the 2026-12-02 East Rampart copy):
+//! - An unzipped crag-map `field_export.zip`, or a hand-made dump, with `inventory.json`:
 //!   each photo's Edit Mode tags give its area and the climbs on it.
+//!   The format is crag-map's `docs/field-export.md`, pinned here as
+//!   `contracts/field-export-inventory-v1.schema.json` with its example.
+//!   Version 1 has `format`/`formatVersion`; the 2026-12-02 East Rampart copy
+//!   predates them and reads as version 0 (same photo fields, no capture data).
 //! - Any folder of `.jpg` / `.jpeg` files, searched recursively, with no tags.
 
 use crate::format::{Photo, Role, Sidecar};
@@ -30,7 +34,29 @@ pub struct PhotoEntry {
     pub area: Option<Tag>,
     /// Climbs Edit Mode tagged on this photo, in the order they were tagged.
     pub tagged_climbs: Vec<Tag>,
+    /// Where the phone was and which way it faced, from a version 1 inventory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Capture>,
 }
+
+/// The phone's own reading when the photo was taken (crag-map Edit Mode).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Capture {
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
+    pub accuracy_m: Option<f64>,
+    pub fix_age_ms: Option<i64>,
+    pub heading_deg: Option<f64>,
+    /// `magnetic` or `true`: what 0 degrees means for `heading_deg`.
+    pub heading_reference: String,
+    /// `wide`, `base`, `up` or `test`.
+    pub shot_type: Option<String>,
+}
+
+/// The `format` string of a version 1+ inventory.
+pub const INVENTORY_FORMAT: &str = "crag-map/field-export";
+/// Inventory format versions this reader understands. 0 is the pre-contract shape.
+pub const INVENTORY_FORMAT_VERSIONS: &[u32] = &[0, 1];
 
 #[derive(Debug, Clone)]
 pub struct Folder {
@@ -40,7 +66,14 @@ pub struct Folder {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Inventory {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    format_version: Option<u32>,
+    #[serde(default)]
+    heading_reference: Option<String>,
     photos: Vec<InvPhoto>,
 }
 
@@ -52,6 +85,18 @@ struct InvPhoto {
     captured_at: Option<String>,
     #[serde(default)]
     targets: Vec<InvTarget>,
+    #[serde(default)]
+    lat: Option<f64>,
+    #[serde(default)]
+    lng: Option<f64>,
+    #[serde(default)]
+    accuracy_meters: Option<f64>,
+    #[serde(default)]
+    fix_age_millis: Option<i64>,
+    #[serde(default)]
+    heading_degrees: Option<f64>,
+    #[serde(default)]
+    shot_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -83,8 +128,14 @@ impl Folder {
 fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry>> {
     let text =
         std::fs::read_to_string(inv).with_context(|| format!("reading {}", inv.display()))?;
+    let path = inv;
     let inv: Inventory =
-        serde_json::from_str(&text).with_context(|| format!("parsing {}", inv.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let version = inventory_version(&inv).with_context(|| format!("reading {}", path.display()))?;
+    let heading_reference = inv
+        .heading_reference
+        .clone()
+        .unwrap_or_else(|| "magnetic".to_string());
     let mut out = BTreeMap::new();
     for p in inv.photos {
         let path = root.join(&p.local_path);
@@ -105,6 +156,15 @@ fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry
                 name: t.name.clone(),
             })
             .collect();
+        let capture = (version >= 1).then(|| Capture {
+            lat: p.lat,
+            lng: p.lng,
+            accuracy_m: p.accuracy_meters,
+            fix_age_ms: p.fix_age_millis,
+            heading_deg: p.heading_degrees,
+            heading_reference: heading_reference.clone(),
+            shot_type: p.shot_type,
+        });
         out.insert(
             id.clone(),
             PhotoEntry {
@@ -114,10 +174,30 @@ fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry
                 captured_at: p.captured_at,
                 area,
                 tagged_climbs,
+                capture,
             },
         );
     }
     Ok(out)
+}
+
+/// The inventory's format version: 0 for the pre-contract shape, else `formatVersion`.
+fn inventory_version(inv: &Inventory) -> Result<u32> {
+    let version = match (&inv.format, inv.format_version) {
+        (None, None) => 0,
+        (Some(f), Some(v)) if f == INVENTORY_FORMAT => v,
+        (Some(f), _) if f != INVENTORY_FORMAT => {
+            bail!("inventory format is {f:?}, expected {INVENTORY_FORMAT:?}")
+        }
+        _ => bail!("inventory has only one of format and formatVersion"),
+    };
+    if !INVENTORY_FORMAT_VERSIONS.contains(&version) {
+        bail!(
+            "inventory formatVersion {version} is not supported (this reader knows {INVENTORY_FORMAT_VERSIONS:?}); \
+             update crag-sight to the new crag-map field export format"
+        );
+    }
+    Ok(version)
 }
 
 fn scan(root: &Path) -> Result<BTreeMap<String, PhotoEntry>> {
@@ -144,6 +224,7 @@ fn scan(root: &Path) -> Result<BTreeMap<String, PhotoEntry>> {
                         captured_at: None,
                         area: None,
                         tagged_climbs: vec![],
+                        capture: None,
                     },
                 );
             }
@@ -266,6 +347,80 @@ mod tests {
                 name: "Big Flat Iron".into()
             }]
         );
+    }
+
+    /// Lays out the files an inventory lists, as an unzipped export would have them.
+    fn export_dir(inventory: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let v: serde_json::Value = serde_json::from_str(inventory).unwrap();
+        for p in v["photos"].as_array().unwrap() {
+            let path = dir.path().join(p["localPath"].as_str().unwrap());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, crate::photo::testing::jpeg(8, 6, None)).unwrap();
+        }
+        std::fs::write(dir.path().join("inventory.json"), inventory).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_the_published_field_export_example() {
+        // contracts/examples/field-export-inventory.json is a pinned copy of
+        // crag-map's docs/examples/field-export/inventory.json.
+        let text = include_str!("../../../contracts/examples/field-export-inventory.json");
+        let dir = export_dir(text);
+        let f = Folder::open(dir.path()).unwrap();
+        assert_eq!(f.photos.len(), 2);
+        let p = &f.photos["2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228341498"];
+        assert_eq!(
+            p.area.as_ref().unwrap().uuid,
+            "2a82b15c-6cae-57d6-a74f-d83fd841eac0"
+        );
+        assert_eq!(p.tagged_climbs.len(), 2);
+        assert_eq!(p.captured_at.as_deref(), Some("2026-12-02T16:19:23.614Z"));
+        let c = p.capture.as_ref().unwrap();
+        assert_eq!((c.lat, c.lng), (Some(43.41363), Some(-89.71238)));
+        assert_eq!(c.heading_deg, Some(97.5));
+        assert_eq!(c.heading_reference, "magnetic");
+        assert_eq!(c.shot_type.as_deref(), Some("wide"));
+        let legacy = &f.photos["legacy_1796228000000"];
+        assert!(legacy.area.is_none());
+        assert_eq!(legacy.capture.as_ref().unwrap().lat, None);
+    }
+
+    #[test]
+    fn pinned_schema_is_the_version_this_reader_knows() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/field-export-inventory-v1.schema.json"
+        ))
+        .unwrap();
+        assert_eq!(schema["properties"]["format"]["const"], INVENTORY_FORMAT);
+        let v = schema["properties"]["formatVersion"]["const"]
+            .as_u64()
+            .unwrap();
+        assert!(INVENTORY_FORMAT_VERSIONS.contains(&(v as u32)));
+    }
+
+    #[test]
+    fn rejects_an_unknown_inventory_version() {
+        let dir =
+            export_dir(r#"{"format": "crag-map/field-export", "formatVersion": 2, "photos": []}"#);
+        let err = format!("{:#}", Folder::open(dir.path()).unwrap_err());
+        assert!(err.contains("formatVersion 2 is not supported"), "{err}");
+    }
+
+    #[test]
+    fn rejects_a_different_format() {
+        let dir = export_dir(r#"{"format": "something-else", "formatVersion": 1, "photos": []}"#);
+        let err = format!("{:#}", Folder::open(dir.path()).unwrap_err());
+        assert!(err.contains("expected \"crag-map/field-export\""), "{err}");
+    }
+
+    #[test]
+    fn a_pre_contract_inventory_has_no_capture() {
+        let dir =
+            export_dir(r#"{"photos": [{"localPath": "files/photos/a_1.jpg", "targets": []}]}"#);
+        let f = Folder::open(dir.path()).unwrap();
+        assert_eq!(f.photos["a_1"].capture, None);
     }
 
     #[test]

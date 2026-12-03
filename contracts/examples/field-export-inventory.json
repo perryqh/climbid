@@ -1,0 +1,54 @@
+{
+  "format": "crag-map/field-export",
+  "formatVersion": 1,
+  "exportedAtMillis": 1796260000000,
+  "exportedAt": "2026-12-03T01:06:40Z",
+  "appVersion": "0.1-spike",
+  "headingReference": "magnetic",
+  "photos": [
+    {
+      "fileName": "2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228341498.jpg",
+      "localPath": "photos/2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228341498.jpg",
+      "capturedAtMillis": 1796228363614,
+      "capturedAt": "2026-12-02T16:19:23.614Z",
+      "lat": 43.41363,
+      "lng": -89.71238,
+      "accuracyMeters": 12.5,
+      "fixAgeMillis": 1800,
+      "headingDegrees": 97.5,
+      "shotType": "wide",
+      "targets": [
+        { "uuid": "2a82b15c-6cae-57d6-a74f-d83fd841eac0", "type": "area", "name": "4. Flatiron" },
+        { "uuid": "8d002171-91e2-571a-b168-d055a6ebeebc", "type": "climb", "name": "Big Flat Iron" },
+        { "uuid": "d2b37cb1-3d2c-5dbd-81b6-cb950ecf1fa2", "type": "climb", "name": "The Flatiron" }
+      ]
+    },
+    {
+      "fileName": "legacy_1796228000000.jpg",
+      "localPath": "photos/legacy_1796228000000.jpg",
+      "capturedAtMillis": 1796228000000,
+      "capturedAt": "2026-12-02T16:13:20Z",
+      "lat": null,
+      "lng": null,
+      "accuracyMeters": null,
+      "fixAgeMillis": null,
+      "headingDegrees": null,
+      "shotType": null,
+      "targets": []
+    }
+  ],
+  "pins": [
+    {
+      "uuid": "8d002171-91e2-571a-b168-d055a6ebeebc",
+      "type": "climb",
+      "name": "Big \"Flat\" Iron",
+      "lat": 43.41361,
+      "lng": -89.7124,
+      "capturedAtMillis": 1796228400000,
+      "capturedAt": "2026-12-02T16:20:00Z",
+      "fixAgeMillis": 500,
+      "headingDegrees": 182.5,
+      "stance": "base"
+    }
+  ]
+}
