@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the Droplet's reference photos and annotations (the master copy) here.
 #   deploy/pull.sh <droplet-ip> <photos-folder> <annotations-folder>
-# e.g. deploy/pull.sh 104.236.16.201 ~/Software/crag-map-field/server ./annotations
+# e.g. deploy/pull.sh 104.236.16.201 ~/Software/climbid-project/field/server ./annotations
 #
 # Adds and updates local files; never deletes local ones. Commit annotations/
 # afterwards to keep the repo's copy current.
