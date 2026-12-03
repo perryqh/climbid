@@ -7,6 +7,7 @@
 //! - `crag-sight eval-identify <photos>`: measure false matches and answer rate.
 //! - `crag-sight serve`: the identify API the app calls (`POST /v1/identify`).
 
+mod auth;
 mod check;
 mod desk;
 mod serve;
@@ -122,6 +123,16 @@ enum Command {
         /// Identifications allowed to run at once; more get 503 busy.
         #[arg(long, default_value_t = 2)]
         max_inflight: usize,
+        /// Google OAuth web client ID that sign-in ID tokens must be issued for
+        /// (repeat for more than one). Turns on POST /v1/session.
+        #[arg(long)]
+        google_client_id: Vec<String>,
+        /// Emails allowed to sign in with Google, one per line (# comments allowed).
+        #[arg(long)]
+        allowed_emails: Option<PathBuf>,
+        /// SQLite file holding sign-in sessions.
+        #[arg(long, default_value = "accounts.db")]
+        accounts_db: PathBuf,
         /// Requests each API key may make per hour, after a burst of 10. 0: no limit.
         #[arg(long, default_value_t = 120)]
         rate_per_hour: u32,
@@ -259,6 +270,9 @@ fn main() -> anyhow::Result<()> {
             keep_dir,
             max_inflight,
             rate_per_hour,
+            google_client_id,
+            allowed_emails,
+            accounts_db,
             host,
             port,
         } => {
@@ -271,6 +285,19 @@ fn main() -> anyhow::Result<()> {
                 keys.extend(serve::read_keys_file(f)?);
             }
             let index = crag_sight_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let sign_in = if google_client_id.is_empty() {
+                None
+            } else {
+                let file = allowed_emails
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("--google-client-id needs --allowed-emails"))?;
+                let accounts = auth::Accounts::open(&accounts_db, &auth::read_emails_file(file)?)?;
+                println!(
+                    "Google sign-in on: {} invited email(s)",
+                    accounts.allowed_count()
+                );
+                Some((auth::GoogleVerifier::new(google_client_id)?, accounts))
+            };
             let server = serve::Server::new(
                 index,
                 &keys,
@@ -278,6 +305,7 @@ fn main() -> anyhow::Result<()> {
                 radius,
                 max_inflight,
                 Some(rate_per_hour),
+                sign_in,
             )?;
             tokio::runtime::Runtime::new()?.block_on(serve::serve(server, &host, port))
         }
