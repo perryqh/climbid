@@ -2,6 +2,8 @@
 
 // Upload about 2 MP: plenty for matching, and quick on two bars of signal.
 const MAX_EDGE = 2048;
+// The server's limit for one photo (MAX_PHOTO_BYTES).
+const MAX_ORIGINAL = 15 * 1024 * 1024;
 const COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f472b6", "#facc15", "#818cf8", "#34d399", "#fb7185"];
 
 let fix = null;      // {lat, lng, accuracy_m}
@@ -93,21 +95,30 @@ const MESSAGES = {
   no_coverage: "No reference photos near here yet.",
 };
 
-async function identify(file) {
+// A photo from the library was taken somewhere else, maybe days ago, so where the
+// phone is now says nothing about it. Send the original JPEG, which keeps its own
+// EXIF location for the server to use, and none of ours. Re-encoding would drop it.
+async function prepare(file, fromLibrary) {
+  if (fromLibrary && file.type === "image/jpeg" && file.size <= MAX_ORIGINAL) return file;
+  return shrink(file);
+}
+
+async function identify(file, fromLibrary) {
   const status = document.getElementById("status");
   const result = document.getElementById("result");
   result.hidden = true;
   status.textContent = "Preparing photo…";
-  const blob = await shrink(file);
+  const blob = await prepare(file, fromLibrary);
   const form = new FormData();
   form.append("photo", blob, "photo.jpg");
-  if (fix) {
+  if (!fromLibrary && fix) {
     form.append("lat", String(fix.lat));
     form.append("lng", String(fix.lng));
     form.append("accuracy_m", String(fix.accuracy_m));
   }
-  if (heading != null) form.append("heading_deg", String(heading));
-  status.textContent = `Identifying (${Math.round(blob.size / 1024)} KB)…`;
+  if (!fromLibrary && heading != null) form.append("heading_deg", String(heading));
+  const where = fromLibrary ? ", with the photo's own location" : "";
+  status.textContent = `Identifying (${Math.round(blob.size / 1024)} KB${where})…`;
   const started = performance.now();
   try {
     const resp = await climbid.call("/web/identify", { method: "POST", body: form });
@@ -126,10 +137,12 @@ async function identify(file) {
 (async () => {
   if (!(await climbid.requireSignIn())) return;
   watchLocation();
-  document.querySelector("label[for=photo]").addEventListener("click", askCompass);
-  document.getElementById("photo").addEventListener("change", (e) => {
-    const f = e.target.files[0];
-    if (f) identify(f);
-    e.target.value = "";
-  });
+  document.querySelector("label[for=camera]").addEventListener("click", askCompass);
+  for (const id of ["camera", "library"]) {
+    document.getElementById(id).addEventListener("change", (e) => {
+      const f = e.target.files[0];
+      if (f) identify(f, id === "library");
+      e.target.value = "";
+    });
+  }
 })();
