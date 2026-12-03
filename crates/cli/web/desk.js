@@ -33,15 +33,15 @@ async function api(method, url, body) {
 }
 
 async function loadPhotos() {
-  photos = (await api('GET', '/api/photos')).json || [];
+  photos = (await api('GET', 'api/photos')).json || [];
   renderPhotoList();
 }
 
 async function openPhoto(id) {
   if (dirty && !confirm('Discard unsaved changes to this photo?')) return;
-  const a = await api('GET', `/api/photos/${encodeURIComponent(id)}/annotation`);
+  const a = await api('GET', `api/photos/${encodeURIComponent(id)}/annotation`);
   if (a.status !== 200) { showIssues([{ level: 'error', at: '(load)', message: a.json?.error || 'load failed' }]); return; }
-  const c = await api('GET', `/api/photos/${encodeURIComponent(id)}/climbs`);
+  const c = await api('GET', `api/photos/${encodeURIComponent(id)}/climbs`);
   cur = { id, sidecar: a.json.sidecar, saved: a.json.saved };
   climbs = c.json || { tagged: [], areas: [] };
   sel = { line: -1, point: -1, mask: -1 };
@@ -58,7 +58,7 @@ async function openPhoto(id) {
     svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     fit(); render();
   };
-  img.src = `/api/photos/${encodeURIComponent(id)}/image`;
+  img.src = `api/photos/${encodeURIComponent(id)}/image`;
   $('photo-name').textContent = id;
   $('role-test').checked = cur.sidecar.photo.role === 'test';
   $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
@@ -68,7 +68,7 @@ async function openPhoto(id) {
 
 async function save() {
   if (!cur) return;
-  const r = await api('PUT', `/api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar));
+  const r = await api('PUT', `api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar));
   if (r.status === 200 && r.json.saved) {
     cur.sidecar = r.json.sidecar; cur.saved = true; setDirty(false);
     showIssues(r.json.issues, true);
@@ -562,7 +562,7 @@ function wire() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {
       const q = e.target.value.trim();
-      const res = q ? (await api('GET', `/api/climbs?q=${encodeURIComponent(q)}`)).json || [] : [];
+      const res = q ? (await api('GET', `api/climbs?q=${encodeURIComponent(q)}`)).json || [] : [];
       $('search-results').replaceChildren(...res.map(climbItem));
     }, 150);
   };

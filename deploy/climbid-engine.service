@@ -16,6 +16,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --keep-dir /srv/climbid-engine/kept \
   --max-inflight 1 \
   --accounts-db /srv/climbid-engine/accounts.db \
+  --pack /srv/climbid-engine/pack.db \
   --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS
 Restart=on-failure
 RestartSec=5

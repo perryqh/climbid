@@ -42,27 +42,59 @@ impl Index {
             };
             let sidecar =
                 Sidecar::from_json(&text).with_context(|| format!("parsing {}", path.display()))?;
-            if sidecar.photo.role != Role::Reference
-                || !sidecar.lines.iter().any(|l| l.points.len() >= 2)
-            {
-                continue;
+            if let Some(r) = Reference::load(id, &entry.path, sidecar, cache)? {
+                references.push(r);
             }
-            let sha = match &sidecar.photo.sha256 {
-                Some(s) => s.clone(),
-                None => PhotoFacts::read(&entry.path)?.sha256,
-            };
-            let mut features = Extracted::cached(&entry.path, &sha, cache)?;
-            // Matches on trees, sky or the talus say nothing about the wall.
-            if let Some(mask) = sidecar.rock_mask.as_ref().filter(|m| m.len() >= 3) {
-                features.retain(|p| inside(p, mask));
-            }
-            references.push(Reference {
-                id: id.clone(),
-                sidecar,
-                features,
-            });
         }
         Ok(Self { references })
+    }
+
+    /// Puts `reference` in place of the one with its id, or removes that id when
+    /// `reference` is None. Returns whether anything changed.
+    pub fn replace(&mut self, id: &str, reference: Option<Reference>) -> bool {
+        let at = self.references.iter().position(|r| r.id == id);
+        match (at, reference) {
+            (Some(i), Some(r)) => {
+                self.references[i] = r;
+                true
+            }
+            (None, Some(r)) => {
+                self.references.push(r);
+                true
+            }
+            (Some(i), None) => {
+                self.references.remove(i);
+                true
+            }
+            (None, None) => false,
+        }
+    }
+}
+
+impl Reference {
+    /// The reference for one photo and its sidecar, or None when the sidecar
+    /// doesn't make it one (not a reference, or no line yet). Features are read
+    /// from (or written to) `cache`, keyed by the photo's hash.
+    pub fn load(id: &str, photo: &Path, sidecar: Sidecar, cache: &Path) -> Result<Option<Self>> {
+        if sidecar.photo.role != Role::Reference
+            || !sidecar.lines.iter().any(|l| l.points.len() >= 2)
+        {
+            return Ok(None);
+        }
+        let sha = match &sidecar.photo.sha256 {
+            Some(s) => s.clone(),
+            None => PhotoFacts::read(photo)?.sha256,
+        };
+        let mut features = Extracted::cached(photo, &sha, cache)?;
+        // Matches on trees, sky or the talus say nothing about the wall.
+        if let Some(mask) = sidecar.rock_mask.as_ref().filter(|m| m.len() >= 3) {
+            features.retain(|p| inside(p, mask));
+        }
+        Ok(Some(Self {
+            id: id.to_string(),
+            sidecar,
+            features,
+        }))
     }
 }
 

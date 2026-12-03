@@ -139,6 +139,10 @@ enum Command {
         /// more). Turns on the web pages; needs Google sign-in.
         #[arg(long)]
         web_origin: Vec<String>,
+        /// crag-pack pack.db for the web desk's climb list and ID checks. Skipped
+        /// with a note if the file doesn't exist.
+        #[arg(long)]
+        pack: Option<PathBuf>,
         /// SQLite file holding sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -285,6 +289,7 @@ fn main() -> anyhow::Result<()> {
             allowed_emails,
             editors,
             web_origin,
+            pack,
             accounts_db,
             host,
             port,
@@ -335,7 +340,25 @@ fn main() -> anyhow::Result<()> {
                 (true, _) => server,
                 (false, Some(id)) => {
                     println!("web app on for {}", web_origin.join(", "));
-                    server.with_web(web::WebConfig::new(web_origin, id))?
+                    let pack = pack.filter(|p| {
+                        let ok = p.exists();
+                        if !ok {
+                            println!(
+                                "no pack at {}: desk climb list limited to Edit Mode tags",
+                                p.display()
+                            );
+                        }
+                        ok
+                    });
+                    let desk = desk::State::load(&photos, &annotations, pack.as_deref())?;
+                    println!(
+                        "desk at /desk/ for editors: {} photos{}",
+                        desk.photo_count(),
+                        if desk.has_pack() { "" } else { ", no pack" }
+                    );
+                    server
+                        .with_web(web::WebConfig::new(web_origin, id))?
+                        .with_desk(desk, cache.clone())?
                 }
                 (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
             };

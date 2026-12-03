@@ -23,12 +23,22 @@ const INDEX_HTML: &str = include_str!("../web/index.html");
 const DESK_JS: &str = include_str!("../web/desk.js");
 const DESK_CSS: &str = include_str!("../web/desk.css");
 
+/// Called after each successful save with the photo's id, its file and the saved
+/// sidecar. The server uses it to swap the reference into the live index.
+pub type SaveHook = Arc<dyn Fn(String, PathBuf, Sidecar) + Send + Sync>;
+
+/// Where earlier versions of each sidecar go, inside the annotations folder.
+pub const HISTORY_DIR: &str = ".history";
+
 pub struct State {
     folder: Folder,
     annotations: PathBuf,
     pack: Option<Pack>,
     /// Photo facts by id. Reading one hashes a 5 MB file, so keep them.
     facts: Mutex<HashMap<String, PhotoFacts>>,
+    /// Keep the previous version of a sidecar in `.history/` before overwriting it.
+    keep_history: bool,
+    on_save: Option<SaveHook>,
 }
 
 impl State {
@@ -45,7 +55,28 @@ impl State {
             annotations: annotations.to_path_buf(),
             pack,
             facts: Mutex::default(),
+            keep_history: false,
+            on_save: None,
         })
+    }
+
+    /// Keeps each sidecar's previous version in `<annotations>/.history/` on save.
+    pub fn with_history(mut self) -> Self {
+        self.keep_history = true;
+        self
+    }
+
+    pub fn with_on_save(mut self, hook: SaveHook) -> Self {
+        self.on_save = Some(hook);
+        self
+    }
+
+    pub fn photo_count(&self) -> usize {
+        self.folder.photos.len()
+    }
+
+    pub fn has_pack(&self) -> bool {
+        self.pack.is_some()
     }
 
     fn entry(&self, id: &str) -> Result<&PhotoEntry, ApiError> {
@@ -118,10 +149,18 @@ pub async fn serve(state: State, host: &str, port: u16) -> Result<()> {
     Ok(())
 }
 
-pub fn app(state: Arc<State>) -> Router {
+/// The desk's routes at `/`, for the local `desk` command.
+pub fn app<S: Clone + Send + Sync + 'static>(state: Arc<State>) -> Router<S> {
+    app_at(state, "")
+}
+
+/// The desk's routes under `prefix` (e.g. `/desk`, page at `/desk/`). The page
+/// uses relative paths, so it works wherever it's mounted.
+pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str) -> Router<S> {
+    let at = |p: &str| format!("{prefix}{p}");
     Router::new()
         .route(
-            "/",
+            &at("/"),
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -130,21 +169,21 @@ pub fn app(state: Arc<State>) -> Router {
             }),
         )
         .route(
-            "/desk.js",
+            &at("/desk.js"),
             get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], DESK_JS) }),
         )
         .route(
-            "/desk.css",
+            &at("/desk.css"),
             get(|| async { ([(header::CONTENT_TYPE, "text/css")], DESK_CSS) }),
         )
-        .route("/api/photos", get(list_photos))
-        .route("/api/photos/{id}/image", get(photo_image))
+        .route(&at("/api/photos"), get(list_photos))
+        .route(&at("/api/photos/{id}/image"), get(photo_image))
         .route(
-            "/api/photos/{id}/annotation",
+            &at("/api/photos/{id}/annotation"),
             get(get_annotation).put(put_annotation),
         )
-        .route("/api/photos/{id}/climbs", get(photo_climbs))
-        .route("/api/climbs", get(search_climbs))
+        .route(&at("/api/photos/{id}/climbs"), get(photo_climbs))
+        .route(&at("/api/climbs"), get(search_climbs))
         .with_state(state)
 }
 
@@ -322,7 +361,13 @@ async fn put_annotation(
         ));
     }
     let path = folder::sidecar_path(&st.annotations, &id);
+    if st.keep_history {
+        keep_previous(&st.annotations, &id, &path).map_err(ApiError::internal)?;
+    }
     folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
+    if let Some(hook) = &st.on_save {
+        hook(id.clone(), entry.path.clone(), sidecar.clone());
+    }
     Ok((
         StatusCode::OK,
         Json(SaveOut {
@@ -331,6 +376,26 @@ async fn put_annotation(
             sidecar: Some(sidecar),
         }),
     ))
+}
+
+/// Copies the current sidecar (if any) to `.history/<id>.<UTC time>.json`.
+fn keep_previous(annotations: &Path, id: &str, path: &Path) -> Result<()> {
+    let Ok(old) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let dir = annotations.join(HISTORY_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let stamp: String = folder::now_rfc3339()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let mut target = dir.join(format!("{id}.{stamp}.json"));
+    let mut n = 1;
+    while target.exists() {
+        target = dir.join(format!("{id}.{stamp}-{n}.json"));
+        n += 1;
+    }
+    folder::write_atomic(&target, &old)
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -524,6 +589,10 @@ mod tests {
 
     /// A field dump with one sideways photo (orientation 6) tagged with two Flatiron climbs.
     fn fixture() -> Fixture {
+        fixture_with(|s| s)
+    }
+
+    fn fixture_with(setup: impl FnOnce(State) -> State) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("field");
         std::fs::create_dir_all(photos.join("files/photos")).unwrap();
@@ -548,7 +617,7 @@ mod tests {
         let pack = dir.path().join("pack.db");
         pk::write(&pack);
         let annotations = dir.path().join("annotations");
-        let state = State::load(&photos, &annotations, Some(&pack)).unwrap();
+        let state = setup(State::load(&photos, &annotations, Some(&pack)).unwrap());
         Fixture {
             app: app(Arc::new(state)),
             annotations,
@@ -699,5 +768,127 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    async fn save_one_line(f: &Fixture, name: &str) -> (StatusCode, serde_json::Value) {
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sidecar = a["sidecar"].clone();
+        sidecar["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": name,
+            "points": [[0.4, 0.9], [0.45, 0.3]]
+        }]);
+        call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sidecar.to_string()),
+        )
+        .await
+    }
+
+    fn history(f: &Fixture) -> Vec<String> {
+        let dir = f.annotations.join(HISTORY_DIR);
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[tokio::test]
+    async fn without_history_nothing_extra_is_written() {
+        let f = fixture();
+        save_one_line(&f, "Big Flat Iron").await;
+        save_one_line(&f, "Big Flat Iron").await;
+        assert!(!f.annotations.join(HISTORY_DIR).exists());
+    }
+
+    #[tokio::test]
+    async fn with_history_each_save_keeps_the_previous_version() {
+        let f = fixture_with(State::with_history);
+        // The first save has nothing to keep.
+        let (s, _) = save_one_line(&f, "First Name").await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(history(&f).is_empty());
+        save_one_line(&f, "Second Name").await;
+        save_one_line(&f, "Third Name").await;
+        let h = history(&f);
+        assert_eq!(
+            h.len(),
+            2,
+            "two earlier versions kept, even within one second"
+        );
+        assert!(h.iter().any(|t| t.contains("First Name")));
+        assert!(h.iter().any(|t| t.contains("Second Name")));
+        let now = std::fs::read_to_string(f.annotations.join("flat_1.json")).unwrap();
+        assert!(now.contains("Third Name"));
+        // History files are not sidecars the photo list or checker should see.
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn save_hook_runs_after_a_good_save_only() {
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let s2 = seen.clone();
+        let f = fixture_with(move |st| {
+            st.with_on_save(Arc::new(move |id, path, sidecar| {
+                assert!(path.exists());
+                s2.lock()
+                    .unwrap()
+                    .push((id, sidecar.lines[0].climb_name.clone()));
+            }))
+        });
+        let (s, _) = save_one_line(&f, "Big Flat Iron").await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("flat_1".to_string(), "Big Flat Iron".to_string())]
+        );
+        // A refused save doesn't call it.
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some("{not json".into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
+        let f = fixture();
+        let st = State::load(&f._dir.path().join("field"), &f.annotations, None).unwrap();
+        let app: Router = app_at(Arc::new(st), "/desk");
+        for uri in [
+            "/desk/",
+            "/desk/desk.js",
+            "/desk/desk.css",
+            "/desk/api/photos",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        }
+        let res = app
+            .clone()
+            .oneshot(Request::get("/api/photos").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        // Absolute paths would escape the prefix.
+        for needle in ["\"/api/", "'/api/", "`/api/", "src=\"/", "href=\"/"] {
+            assert!(!DESK_JS.contains(needle), "desk.js has {needle}");
+            assert!(!INDEX_HTML.contains(needle), "index.html has {needle}");
+        }
     }
 }

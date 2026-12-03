@@ -162,7 +162,9 @@ deploy/pull.sh <ip> ~/Software/climbid-project/field/server ./annotations       
 
 ## Web app
 
-With `--web-origin https://climbid.app` (plus Google sign-in) the same server also serves a small web app: a sign-in page at `/` and web identify at `/identify`. It is plain HTML, CSS and JavaScript in `crates/cli/web/app/`, embedded in the binary. The browser keeps its session in an `HttpOnly`, `SameSite=Strict` cookie, and every request that changes something must carry an `Origin` from `--web-origin`. `--editors` lists the invited emails that may change the reference set from the web (desk and capture, coming next). The `/web/*` routes are not part of the identify API contract.
+With `--web-origin https://climbid.app` (plus Google sign-in) the same server also serves a small web app: a sign-in page at `/` and web identify at `/identify`. It is plain HTML, CSS and JavaScript in `crates/cli/web/app/`, embedded in the binary. The browser keeps its session in an `HttpOnly`, `SameSite=Strict` cookie, and every request that changes something must carry an `Origin` from `--web-origin`. `--editors` lists the invited emails that may change the reference set from the web.
+
+**The desk at `/desk/`** (editors only) is the same desk tool, editing the server's master copy. Each save keeps the previous sidecar in `annotations/.history/` and swaps that photo's reference into the live index (waiting for the identify slot, so memory never doubles), so identify uses the new lines within seconds. Writes need our `Origin`. The climb list uses `/srv/climbid-engine/pack.db` if it's there (`scp pack.db root@<ip>:/srv/climbid-engine/`); without it, the list falls back to the Edit Mode tags. The `/web/*` routes are not part of the identify API contract.
 
 To turn it on: `WEB_DOMAINS=climbid.app,getclimbid.com EDITORS=perry@hertler.org deploy/deploy.sh <ip> api.climbid.app` (the first hostname serves the app, the rest redirect to it).
 
