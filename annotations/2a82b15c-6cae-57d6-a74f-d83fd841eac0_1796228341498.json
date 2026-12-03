@@ -1,0 +1,26 @@
+{
+  "schema": "crag-sight/topo@1",
+  "photo": {
+    "id": "2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228341498",
+    "sha256": "1e555eafe63505f86d27fdabdb90fecb89445050b0bc1c537cd593d73cbe31fd",
+    "width": 3064,
+    "height": 4080,
+    "captured_at": "2026-12-02T16:19:23.614000+00:00",
+    "gps": [43.41316, -89.71211],
+    "area_uuid": "2a82b15c-6cae-57d6-a74f-d83fd841eac0",
+    "role": "reference"
+  },
+  "lines": [
+    {
+      "climb_uuid": "d2b37cb1-3d2c-5dbd-81b6-cb950ecf1fa2",
+      "climb_name": "The Flatiron",
+      "points": [
+        [0.58097, 0.51203],
+        [0.5666, 0.44177]
+      ],
+      "start": "ground",
+      "end": "top"
+    }
+  ],
+  "updated_at": "2026-12-03T17:34:09Z"
+}

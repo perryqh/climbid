@@ -1,0 +1,109 @@
+{
+  "schema": "crag-sight/topo@1",
+  "photo": {
+    "id": "14bc4302-1de9-56a9-b96d-b137449d2373_1796228945943",
+    "sha256": "2cdbe3d2ca1dfbbb775a00018b8b4ee0305774a10f053c58b0673b930828b770",
+    "width": 3064,
+    "height": 4080,
+    "captured_at": "2026-12-02T16:29:53+00:00",
+    "gps": [43.41349, -89.71228],
+    "area_uuid": "858b1c8e-15db-57f8-b6ab-e27bb6f121e7",
+    "role": "reference"
+  },
+  "lines": [
+    {
+      "climb_uuid": "b55daea0-7532-59e8-85eb-c4b1c1c28387",
+      "climb_name": "Dyslexia",
+      "points": [
+        [0.31405, 0.71661],
+        [0.2554, 0.42648],
+        [0.24329, 0.22257],
+        [0.25741, 0.17286]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "72623d8d-44fa-5bed-b80f-a81d304e011b",
+      "climb_name": "Sometimes Left Side",
+      "points": [
+        [0.34333, 0.66335],
+        [0.34082, 0.48264],
+        [0.3281, 0.30375],
+        [0.4807, 0.24003],
+        [0.41602, 0.01307]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "524ff340-46d4-5fd3-b28b-445707091c87",
+      "climb_name": "Welfare Line",
+      "points": [
+        [0.4264, 0.5711],
+        [0.41614, 0.27604],
+        [0.4807, 0.24003],
+        [0.41602, 0.01307]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "499c0644-75c0-5773-b80c-130933aabd61",
+      "climb_name": "Modern Art",
+      "points": [
+        [0.41614, 0.27604],
+        [0.33978, 0.15504],
+        [0.34442, 0.04685]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "14bc4302-1de9-56a9-b96d-b137449d2373",
+      "climb_name": "Sometime Crack",
+      "points": [
+        [0.49468, 0.66774],
+        [0.51277, 0.21708],
+        [0.61308, 0.12194],
+        [0.64166, 0.0]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "5c6cfe34-54d8-561b-a110-9d0754df4d5f",
+      "climb_name": "Sometime Direct",
+      "points": [
+        [0.50849, 0.23875],
+        [0.41602, 0.01307]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "d339ede4-84c3-5f07-ac09-03c769a231d3",
+      "climb_name": "Blow-up",
+      "points": [
+        [0.50849, 0.23875],
+        [0.25057, 0.32562],
+        [0.23916, 0.25629]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "0658e880-a544-5f97-a1d3-b35b7e321b87",
+      "climb_name": "Sometimes Right",
+      "points": [
+        [0.70755, 0.68029],
+        [0.75904, 0.19912],
+        [0.61308, 0.12194],
+        [0.64166, 0.0]
+      ],
+      "start": "ground",
+      "end": "top"
+    }
+  ],
+  "updated_at": "2026-12-03T16:55:22Z"
+}

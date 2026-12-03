@@ -1,0 +1,15 @@
+{
+  "schema": "crag-sight/topo@1",
+  "photo": {
+    "id": "72623d8d-44fa-5bed-b80f-a81d304e011b_1796228852942",
+    "sha256": "94605d3ac96da29781ce7980bf5f09b8436d645c7c7686853a6b11165ee463bf",
+    "width": 3064,
+    "height": 4080,
+    "captured_at": "2026-12-02T16:27:55.191000+00:00",
+    "gps": [43.41355, -89.71241],
+    "area_uuid": "858b1c8e-15db-57f8-b6ab-e27bb6f121e7",
+    "role": "reference"
+  },
+  "lines": [],
+  "updated_at": "2026-12-03T17:19:30Z"
+}

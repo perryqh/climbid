@@ -1,0 +1,84 @@
+{
+  "schema": "crag-sight/topo@1",
+  "photo": {
+    "id": "da4b4d1f-719c-5830-816c-fb4a5f3cef01_1796233164291",
+    "sha256": "62d0d806e85ea94d2b50b4e0d491df3d1a5daee04efd08f42a7e3441fc18a37b",
+    "width": 3064,
+    "height": 4080,
+    "captured_at": "2026-12-02T17:39:54.611000+00:00",
+    "gps": [43.4137, -89.71293],
+    "area_uuid": "da4b4d1f-719c-5830-816c-fb4a5f3cef01",
+    "role": "reference"
+  },
+  "lines": [
+    {
+      "climb_uuid": "a9f01a4e-2ffb-5a9d-b0d7-3894657c2e1f",
+      "climb_name": "Rubberman",
+      "points": [
+        [0.6605, 0.37962],
+        [0.69553, 0.30493],
+        [0.71112, 0.18149]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "79825be1-dc97-53e4-aaf1-9092d04e5a4b",
+      "climb_name": "Cheap Thrills",
+      "points": [
+        [0.50302, 0.41416],
+        [0.52504, 0.34577],
+        [0.56725, 0.2703],
+        [0.6053, 0.18906]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "5ffdd33a-7796-5489-a5e2-25af881d2f0f",
+      "climb_name": "Chiaroscuro",
+      "points": [
+        [0.09748, 0.61104],
+        [0.25311, 0.44156],
+        [0.37383, 0.35117],
+        [0.45208, 0.29107],
+        [0.52599, 0.18601]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "6e65275d-1591-5b6e-8834-98c79bb561c4",
+      "climb_name": "Brinton's Crack",
+      "points": [
+        [0.06199, 0.60234],
+        [0.25862, 0.40016],
+        [0.338, 0.35989],
+        [0.4519, 0.23049]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "fff6f0db-d762-5ad8-9df6-249bcdd8a745",
+      "climb_name": "Brinton's Direct",
+      "points": [
+        [0.25862, 0.40016],
+        [0.37234, 0.26581]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "5b47ec50-d6d0-5b2c-9107-ec18e1e40f49",
+      "climb_name": "Sheep Thrills",
+      "points": [
+        [0.52504, 0.34577],
+        [0.45208, 0.29107]
+      ],
+      "start": "ground",
+      "end": "top"
+    }
+  ],
+  "updated_at": "2026-12-03T17:40:01Z"
+}
