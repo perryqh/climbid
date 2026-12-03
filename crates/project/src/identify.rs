@@ -108,6 +108,8 @@ pub struct Identification {
     pub candidates: Vec<Candidate>,
     /// References skipped as too far away.
     pub out_of_range: usize,
+    /// Nothing near the GPS fix matched, so every reference was compared.
+    pub fell_back: bool,
     /// One line per climb, from the best-matching reference that shows it.
     pub lines: Vec<IdentifiedLine>,
 }
@@ -128,19 +130,9 @@ pub fn identify(
     radius_m: f64,
     p: &Params,
 ) -> Identification {
-    let mut out_of_range = 0;
-    let mut scored: Vec<(Candidate, &Reference, PairGeometry)> = Vec::new();
-    for r in &index.references {
-        if exclude.contains(&r.id.as_str()) {
-            continue;
-        }
-        let distance_m = gps.zip(r.sidecar.photo.gps).map(|(a, b)| metres(a, b));
-        if distance_m.is_some_and(|d| d > radius_m) {
-            out_of_range += 1;
-            continue;
-        }
+    let compare = |r: &'_ Reference, distance_m: Option<f64>| {
         let g = PairGeometry::new(&r.features, query, p);
-        scored.push((
+        (
             Candidate {
                 reference: r.id.clone(),
                 distance_m: distance_m.map(|d| d.round()),
@@ -148,10 +140,34 @@ pub fn identify(
                 inliers: g.global_inliers(),
                 same_rock: g.same_rock(p),
             },
-            r,
             g,
-        ));
+        )
+    };
+    let mut out_of_range = Vec::new();
+    let mut scored: Vec<(Candidate, &Reference, PairGeometry)> = Vec::new();
+    for r in index
+        .references
+        .iter()
+        .filter(|r| !exclude.contains(&r.id.as_str()))
+    {
+        let distance_m = gps.zip(r.sidecar.photo.gps).map(|(a, b)| metres(a, b));
+        if distance_m.is_some_and(|d| d > radius_m) {
+            out_of_range.push((r, distance_m));
+            continue;
+        }
+        let (c, g) = compare(r, distance_m);
+        scored.push((c, r, g));
     }
+    // A phone fix under a cliff can be kilometres off (one field photo was 7 km out).
+    // When nothing nearby matches, try the rest before giving up.
+    let fell_back = !scored.iter().any(|s| s.0.same_rock) && !out_of_range.is_empty();
+    if fell_back {
+        for (r, distance_m) in out_of_range.drain(..) {
+            let (c, g) = compare(r, distance_m);
+            scored.push((c, r, g));
+        }
+    }
+    let out_of_range = out_of_range.len();
     scored.sort_by(|a, b| {
         b.0.inliers
             .cmp(&a.0.inliers)
@@ -190,6 +206,7 @@ pub fn identify(
         gps,
         candidates: scored.into_iter().map(|s| s.0).collect(),
         out_of_range,
+        fell_back,
         lines,
     }
 }
@@ -224,9 +241,14 @@ pub fn summary(id: &Identification) -> String {
         None => s += "No match: no reference photo shows this rock.\n",
     }
     s += &format!(
-        "{} references compared, {} skipped as more than the radius away.\n",
+        "{} references compared, {} skipped as more than the radius away{}.\n",
         id.candidates.len(),
-        id.out_of_range
+        id.out_of_range,
+        if id.fell_back {
+            " (nothing nearby matched, so all were tried)"
+        } else {
+            ""
+        }
     );
     for l in &id.lines {
         let tier = match l.line.tier {
@@ -306,16 +328,19 @@ mod tests {
         assert_eq!(id.lines.len(), 1);
         assert_eq!(id.lines[0].line.climb_name, "wall route");
         assert_eq!(id.lines[0].line.tier, Tier::High);
+        assert!(!id.fell_back);
 
-        // Held out: with "wall" excluded nothing else shows this rock.
-        let id = identify(
-            &index,
-            &query,
-            Some([43.4136, -89.7125]),
-            &["wall"],
-            RADIUS_M,
-            &p,
-        );
+        // With "wall" held out nothing nearby matches, so the far reference of the
+        // same rock (a bad GPS fix) is tried and found.
+        let gps = Some([43.4136, -89.7125]);
+        let id = identify(&index, &query, gps, &["wall"], RADIUS_M, &p);
+        assert!(id.fell_back);
+        assert_eq!(id.out_of_range, 0);
+        assert_eq!(id.candidates[0].reference, "far");
+        assert!(id.matched());
+
+        // With both held out there is no match at all.
+        let id = identify(&index, &query, gps, &["wall", "far"], RADIUS_M, &p);
         assert!(!id.matched());
         assert!(id.lines.is_empty());
     }
