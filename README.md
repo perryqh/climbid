@@ -24,7 +24,8 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a crag-pack `pack.db` |
 | `crates/project` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
-| `crates/cli` | The `crag-sight` command: `check` and `desk` |
+| `crates/cli` | The `crag-sight` command: `check`, `desk`, `eval-lines`, `identify` and `serve` (the identify API) |
+| `contracts/identify-v1.yaml` | The identify API contract, pinned byte for byte from the app repo's `docs/api/identify-v1.yaml`. Server tests check responses against it |
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
 
@@ -70,6 +71,28 @@ cargo run --release -- identify new-photo.jpg --photos ~/Software/crag-map-field
 ```
 
 This compares the photo with every annotated reference photo taken within 150 m of it (`--radius`), using the photos' GPS. Phone fixes under the bluff can be kilometres off, so when nothing nearby matches it tries every reference. It picks the references that show the same rock and carries their lines over, one per climb, keeping the most confident. It prints what it matched and writes `identify/identify.json` (lines as 0 to 1 fractions, with tier and source reference) and `identify/overlay.jpg`. A photo is held out from its own identification unless `--include-self` is given, so reference photos double as tests. Reference features are cached in `target/feature-cache`, keyed by each photo's hash. A reference's `rock_mask`, when drawn, limits its features to the rock.
+
+## Running the identify API
+
+The app calls `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`; change it in the app repo first (`docs/api/identify-v1.yaml`), then copy it here byte for byte.
+
+```sh
+CRAG_SIGHT_API_KEYS=dev-key cargo run --release -- serve \
+  --photos ~/Software/crag-map-field/2026-12-02 --annotations annotations
+# listening on http://127.0.0.1:8080/v1/identify
+
+curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
+  -F photo=@new-photo.jpg -F lat=43.4136 -F lng=-89.7124 | jq
+```
+
+- **Keys:** `CRAG_SIGHT_API_KEYS` (comma-separated) and/or `--api-keys-file` (one per line, `#` comments). The server refuses to start without one. Only their SHA-256 is held in memory.
+- **Answers:** `match` (with `area_uuid` and `climbs`), `no_match` (references near the fix, none shows this rock) or `no_coverage` (no references near the fix). A bad fix still matches: when nothing near matches, every reference is tried. Tiers: `solid`, `dashed` (position approximate), `legend_only` (`line` is null).
+- **Photos are not kept.** The upload stays in the request's memory and is dropped with the response. Only a request with `keep_photo=true`, on a server started with `--keep-dir DIR`, writes `DIR/<request_id>.jpg` plus a consent record `DIR/<request_id>.json`. Logs carry the request id, status, climb count and time; no GPS, no image data.
+- **Load:** `--max-inflight` (default 2) identifications run at once; more get `503 busy` with `Retry-After: 5`. Requests over 16 MB get `413`.
+- **Other flags:** `--host`/`--port` (default 127.0.0.1:8080; use `--host 0.0.0.0` to reach it from the phone on the same network), `--radius`, `--cache`.
+- `GET /v1/health` answers `{"status":"ok"}` without a key.
+
+Reference features are loaded from `--cache` (built on first start), so the first start after new photos is slow. Deployment (DigitalOcean, reference photos in Spaces) is not set up yet.
 
 ## Design docs
 

@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crag_sight_project::identify::{Identification, Index, identify};
+use crag_sight_project::identify::{Candidate, Identification, Index, identify};
 use crag_sight_project::matcher::{Extracted, Kind};
 use crag_sight_project::transfer::{Params, Tier};
 use crag_sight_topo::photo::PhotoFacts;
@@ -307,10 +307,15 @@ pub struct LineOut {
 
 /// `match`, `no_match` or `no_coverage`, the best match's area, and the climbs as the
 /// contract shapes them.
-pub fn shape(id: &Identification) -> (&'static str, Option<String>, Vec<ClimbOut>) {
+///
+/// `no_coverage` means no reference photo lies within `radius_m` of the fix. The
+/// matcher still tries far references when nothing near matches (phone fixes under a
+/// cliff can be kilometres off), so a bad fix can still come back as `match`.
+pub fn shape(id: &Identification, radius_m: f64) -> (&'static str, Option<String>, Vec<ClimbOut>) {
+    let near = |c: &&Candidate| c.distance_m.is_none_or(|d| d <= radius_m);
     let status = if id.matched() {
         "match"
-    } else if id.candidates.is_empty() {
+    } else if !id.candidates.iter().any(|c| near(&c)) {
         "no_coverage"
     } else {
         "no_match"
@@ -422,7 +427,7 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         st.radius_m,
         &st.params,
     );
-    let (status, area_uuid, climbs) = shape(&id);
+    let (status, area_uuid, climbs) = shape(&id, st.radius_m);
     let mut resp = IdentifyResponse {
         request_id,
         status,
@@ -671,9 +676,14 @@ mod tests {
         assert_eq!(v["climbs"], serde_json::json!([]));
 
         let far = [("lat", "43.5"), ("lng", "-89.7")];
-        let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &far).await;
+        let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(1234)), &far).await;
         assert_fits("IdentifyResponse", &v);
         assert_eq!(v["status"], "no_coverage");
+
+        // A bad fix kilometres off still finds the wall: far references are tried
+        // when nothing near matches.
+        let (_, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &far).await;
+        assert_eq!(v["status"], "match");
     }
 
     #[tokio::test]
