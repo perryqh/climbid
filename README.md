@@ -46,7 +46,7 @@ cargo test --workspace --all-targets
 On the Mac, with the field photos and a climbid-data pack:
 
 ```sh
-cargo run --release -- desk ~/Software/crag-map-field/2026-12-02 \
+cargo run --release -- desk ~/Software/climbid-project/field/2026-12-02 \
   --annotations annotations --pack path/to/pack.db
 # open http://127.0.0.1:8787/
 ```
@@ -64,7 +64,7 @@ The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` f
 ## Checking sidecars
 
 ```sh
-cargo run -- check annotations --photos ~/Software/crag-map-field/2026-12-02 --pack path/to/pack.db
+cargo run -- check annotations --photos ~/Software/climbid-project/field/2026-12-02 --pack path/to/pack.db
 ```
 
 Exits 1 on any error. `--json` prints machine-readable results.
@@ -72,7 +72,7 @@ Exits 1 on any error. `--json` prints machine-readable results.
 ## Testing lines on other photos
 
 ```sh
-cargo run --release -- eval-lines ~/Software/crag-map-field/2026-12-02 --annotations annotations --out eval-lines
+cargo run --release -- eval-lines ~/Software/climbid-project/field/2026-12-02 --annotations annotations --out eval-lines
 ```
 
 For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
@@ -84,7 +84,7 @@ XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https:/
 ## Identifying a wall from one photo
 
 ```sh
-cargo run --release -- identify new-photo.jpg --photos ~/Software/crag-map-field/2026-12-02 \
+cargo run --release -- identify new-photo.jpg --photos ~/Software/climbid-project/field/2026-12-02 \
   --annotations annotations --out identify
 ```
 
@@ -102,7 +102,7 @@ Below that, references with at least 15 inliers (5% of matches, no fold) make it
 
 ```sh
 scripts/fetch_negatives.sh eval-negatives    # 23 public photos with no reference rock
-cargo run --release -- eval-identify ~/Software/crag-map-field/2026-12-02 \
+cargo run --release -- eval-identify ~/Software/climbid-project/field/2026-12-02 \
   --labels eval/labels-2026-12-02.json --negatives eval-negatives --out eval-identify
 ```
 
@@ -121,7 +121,7 @@ The app calls `POST /v1/identify` with a JPEG and its GPS fix, and gets back the
 
 ```sh
 CLIMBID_ENGINE_API_KEYS=dev-key cargo run --release -- serve \
-  --photos ~/Software/crag-map-field/2026-12-02 --annotations annotations
+  --photos ~/Software/climbid-project/field/2026-12-02 --annotations annotations
 # listening on http://127.0.0.1:8080/v1/identify
 
 curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
@@ -149,7 +149,7 @@ From the Mac, with `doctl` and `gh` signed in:
 deploy/create-droplet.sh            # once: makes the "climbid" project and Droplet, prints its IP
 # Cloudflare: A record api.climbid.app -> that IP, DNS only (grey cloud)
 deploy/deploy.sh <ip> api.climbid.app \
-  ~/Software/crag-map-field/2026-12-02 ~/Software/crag-sight/annotations
+  ~/Software/climbid-project/field/2026-12-02 ~/Software/climbid-project/annotations
 ```
 
 `deploy.sh` is also how to update: it installs the latest binary, syncs photos and annotations, restarts the service and checks `https://<domain>/v1/health`. On first install it makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.

@@ -2,7 +2,7 @@
 # Installs or updates the identify server on the Droplet.
 #   deploy/deploy.sh <droplet-ip> <domain> <photos-folder> <annotations-folder>
 # e.g. deploy/deploy.sh 203.0.113.7 api.climbid.app \
-#        ~/Software/crag-map-field/2026-12-02 ~/Software/crag-sight/annotations
+#        ~/Software/climbid-project/field/2026-12-02 ~/Software/climbid-project/annotations
 #
 # Needs ssh access as root (create-droplet.sh sets it up) and `gh` signed in to
 # GitHub, to fetch the server binary the `server` workflow built from main.
