@@ -33,7 +33,11 @@ impl Index {
     /// Loads references from a photo folder and its sidecars. Features are read from
     /// (or written to) `cache`, keyed by each photo's hash.
     pub fn build(photos: &Path, annotations: &Path, cache: &Path) -> Result<Self> {
-        let folder = Folder::open(photos)?;
+        Self::build_from(&Folder::open(photos)?, annotations, cache)
+    }
+
+    /// Like [`Index::build`], over an already opened (possibly merged) folder.
+    pub fn build_from(folder: &Folder, annotations: &Path, cache: &Path) -> Result<Self> {
         let mut references = Vec::new();
         for (id, entry) in &folder.photos {
             let path = sidecar_path(annotations, id);

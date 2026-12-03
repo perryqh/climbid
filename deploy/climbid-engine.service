@@ -14,6 +14,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --cache /srv/climbid-engine/cache \
   --api-keys-file /etc/climbid-engine/api-keys \
   --keep-dir /srv/climbid-engine/kept \
+  --captures /srv/climbid-engine/captures \
   --max-inflight 1 \
   --accounts-db /srv/climbid-engine/accounts.db \
   --pack /srv/climbid-engine/pack.db \

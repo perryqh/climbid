@@ -73,4 +73,32 @@ rm -rf "$STAGE"
 echo "-- never touches /srv"
 grep -n '/srv' "$HERE/remote-update.sh" | grep -v '^[0-9]*:#' && fail "remote-update.sh mentions /srv outside comments"
 
+echo "-- the server reads web captures next to the photos"
+grep -q -- '--captures /srv/climbid-engine/captures' "$HERE/climbid-engine.service" \
+  || fail "the unit doesn't pass --captures"
+
+echo "-- nightly backup keeps text data, captures included, and no photos"
+S="$T/srv"
+mkdir -p "$S/photos/files/photos" "$S/annotations/.history" "$S/captures/photos"
+echo '{}' > "$S/photos/inventory.json"; echo jpeg > "$S/photos/files/photos/a.jpg"
+echo '{}' > "$S/annotations/a.json"; echo '{}' > "$S/annotations/.history/a.1.json"
+echo '{}' > "$S/captures/inventory.json"; echo jpeg > "$S/captures/photos/web_1_abcdefgh.jpg"
+echo half > "$S/captures/photos/web_2_abcdefgh.jpg.tmp"
+CLIMBID_ENGINE_SRV="$S" sh "$HERE/backup.sh"
+B=$(ls "$S"/backups/data-*.tar.gz)
+LIST=$(tar -tzf "$B")
+for f in photos/inventory.json annotations/a.json annotations/.history/a.1.json captures/inventory.json; do
+  grep -qx "$f" <<<"$LIST" || fail "backup is missing $f"
+done
+grep -q '\.jpg' <<<"$LIST" && fail "backup holds photos"
+grep -q '\.tmp' <<<"$LIST" && fail "backup holds half-written files"
+echo "-- backup works before the first capture, and keeps 14 nights"
+rm -rf "$S/captures" "$S/backups"
+mkdir -p "$S/backups"
+for n in $(seq 10 29); do touch -d "2026-11-$n" "$S/backups/data-202611$n.tar.gz"; done
+CLIMBID_ENGINE_SRV="$S" sh "$HERE/backup.sh" || fail "backup failed without a captures folder"
+[ "$(ls "$S"/backups/data-*.tar.gz | wc -l)" = 14 ] || fail "expected 14 backups kept"
+tar -tzf "$S/backups/data-$(date -u +%Y%m%d).tar.gz" | grep -q '^captures/' && fail "captures appeared from nowhere"
+[ -e "$S/backups/data-20261110.tar.gz" ] && fail "the oldest backup wasn't removed"
+
 echo "all remote-update tests passed"

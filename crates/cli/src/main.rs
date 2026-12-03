@@ -8,6 +8,7 @@
 //! - `climbid-engine serve`: the identify API the app calls (`POST /v1/identify`).
 
 mod auth;
+mod capture;
 mod check;
 mod desk;
 mod serve;
@@ -143,6 +144,10 @@ enum Command {
         /// with a note if the file doesn't exist.
         #[arg(long)]
         pack: Option<PathBuf>,
+        /// Folder for reference photos taken on the web capture page, laid out like
+        /// a field export. Read alongside --photos. Ignored without the web app.
+        #[arg(long)]
+        captures: Option<PathBuf>,
         /// SQLite file holding sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -290,10 +295,24 @@ fn main() -> anyhow::Result<()> {
             editors,
             web_origin,
             pack,
+            captures,
             accounts_db,
             host,
             port,
         } => {
+            // The unit always passes --captures; a server without the web app has no
+            // capture page, so it just doesn't read or create the folder.
+            let captures = captures.filter(|_| {
+                let on = !web_origin.is_empty();
+                if !on {
+                    println!("--captures ignored: the web app is off");
+                }
+                on
+            });
+            // Create the captures folder first, so it's read with the photos.
+            let captures = captures.as_deref().map(capture::Store::open).transpose()?;
+            let extra: Vec<&std::path::Path> = captures.iter().map(|c| c.dir()).collect();
+            let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
             let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
                 .unwrap_or_default()
                 .split(',')
@@ -302,8 +321,11 @@ fn main() -> anyhow::Result<()> {
             if let Some(f) = &api_keys_file {
                 keys.extend(serve::read_keys_file(f)?);
             }
-            let index =
-                climbid_engine_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let index = climbid_engine_project::identify::Index::build_from(
+                &open_photos()?,
+                &annotations,
+                &cache,
+            )?;
             let web_client_id = google_client_id.first().cloned();
             let sign_in = if google_client_id.is_empty() {
                 None
@@ -350,15 +372,26 @@ fn main() -> anyhow::Result<()> {
                         }
                         ok
                     });
-                    let desk = desk::State::load(&photos, &annotations, pack.as_deref())?;
+                    let desk =
+                        desk::State::from_folder(open_photos()?, &annotations, pack.as_deref())?;
                     println!(
                         "desk at /desk/ for editors: {} photos{}",
                         desk.photo_count(),
                         if desk.has_pack() { "" } else { ", no pack" }
                     );
-                    server
+                    let server = server
                         .with_web(web::WebConfig::new(web_origin, id))?
-                        .with_desk(desk, cache.clone())?
+                        .with_desk(desk, cache.clone())?;
+                    match captures {
+                        Some(store) => {
+                            println!(
+                                "capture at /capture for editors: photos to {}",
+                                store.dir().display()
+                            );
+                            server.with_captures(store)?
+                        }
+                        None => server,
+                    }
                 }
                 (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
             };
