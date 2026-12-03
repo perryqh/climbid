@@ -98,6 +98,9 @@ enum Command {
         /// Identifications allowed to run at once; more get 503 busy.
         #[arg(long, default_value_t = 2)]
         max_inflight: usize,
+        /// Requests each API key may make per hour, after a burst of 10. 0: no limit.
+        #[arg(long, default_value_t = 120)]
+        rate_per_hour: u32,
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
         #[arg(long, default_value_t = 8080)]
@@ -195,6 +198,7 @@ fn main() -> anyhow::Result<()> {
             api_keys_file,
             keep_dir,
             max_inflight,
+            rate_per_hour,
             host,
             port,
         } => {
@@ -207,7 +211,14 @@ fn main() -> anyhow::Result<()> {
                 keys.extend(serve::read_keys_file(f)?);
             }
             let index = crag_sight_project::identify::Index::build(&photos, &annotations, &cache)?;
-            let server = serve::Server::new(index, &keys, keep_dir, radius, max_inflight)?;
+            let server = serve::Server::new(
+                index,
+                &keys,
+                keep_dir,
+                radius,
+                max_inflight,
+                Some(rate_per_hour),
+            )?;
             tokio::runtime::Runtime::new()?.block_on(serve::serve(server, &host, port))
         }
         Command::Desk {

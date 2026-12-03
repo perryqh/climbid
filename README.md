@@ -89,10 +89,26 @@ curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
 - **Answers:** `match` (with `area_uuid` and `climbs`), `no_match` (references near the fix, none shows this rock) or `no_coverage` (no references near the fix). A bad fix still matches: when nothing near matches, every reference is tried. Tiers: `solid`, `dashed` (position approximate), `legend_only` (`line` is null).
 - **Photos are not kept.** The upload stays in the request's memory and is dropped with the response. Only a request with `keep_photo=true`, on a server started with `--keep-dir DIR`, writes `DIR/<request_id>.jpg` plus a consent record `DIR/<request_id>.json`. Logs carry the request id, status, climb count and time; no GPS, no image data.
 - **Load:** `--max-inflight` (default 2) identifications run at once; more get `503 busy` with `Retry-After: 5`. Requests over 16 MB get `413`.
+- **Rate limit:** each API key gets a burst of 10, then `--rate-per-hour` (default 120; 0 turns it off). Over that it also gets `503 busy`, with `Retry-After` set to the wait (the contract has no 429 yet).
 - **Other flags:** `--host`/`--port` (default 127.0.0.1:8080; use `--host 0.0.0.0` to reach it from the phone on the same network), `--radius`, `--cache`.
 - `GET /v1/health` answers `{"status":"ok"}` without a key.
 
-Reference features are loaded from `--cache` (built on first start), so the first start after new photos is slow. Deployment (DigitalOcean, reference photos in Spaces) is not set up yet.
+Reference features are loaded from `--cache` (built on first start), so the first start after new photos is slow.
+
+## Deploying
+
+The server runs on one $6 DigitalOcean Droplet (1 vCPU, 1 GB, Ubuntu 24.04): about 5 s and 150 MB per photo, one at a time. Caddy terminates HTTPS with a Let's Encrypt certificate and proxies to the server on localhost. The `server` GitHub workflow tests every push and publishes the Linux binary from main as the `server-latest` release; nothing is built on the Droplet. The reference photos' master copy stays on the Mac, and each deploy copies them over.
+
+From the Mac, with `doctl` and `gh` signed in:
+
+```sh
+deploy/create-droplet.sh            # once: makes the "climbid" project and Droplet, prints its IP
+# Cloudflare: A record api.climbid.app -> that IP, DNS only (grey cloud)
+deploy/deploy.sh <ip> api.climbid.app \
+  ~/Software/crag-map-field/2026-12-02 ~/Software/crag-sight/annotations
+```
+
+`deploy.sh` is also how to update: it installs the latest binary, syncs photos and annotations, restarts the service and checks `https://<domain>/v1/health`. On first install it makes an API key in `/etc/crag-sight/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/crag-sight/kept/`. Logs: `ssh root@<ip> journalctl -u crag-sight`.
 
 ## Design docs
 

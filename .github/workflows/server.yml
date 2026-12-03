@@ -1,0 +1,33 @@
+# Tests the workspace and, on main, publishes the Linux server binary as the
+# `server-latest` release asset that deploy/deploy.sh installs.
+name: server
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --workspace
+      - run: cargo build --release -p crag-sight
+      - name: Publish server-latest
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/release/crag-sight crag-sight-x86_64-linux
+          sha256sum crag-sight-x86_64-linux > crag-sight-x86_64-linux.sha256
+          gh release view server-latest >/dev/null 2>&1 || \
+            gh release create server-latest --title "Server (latest main)" --notes "Built from main by the server workflow." --prerelease
+          gh release upload server-latest crag-sight-x86_64-linux crag-sight-x86_64-linux.sha256 --clobber
+          gh release edit server-latest --notes "Built from ${GITHUB_SHA} by the server workflow."

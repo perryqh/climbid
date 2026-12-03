@@ -1,0 +1,8 @@
+# HTTPS for the identify API. deploy.sh replaces DOMAIN. No access log: requests
+# carry photos and GPS, and the server logs only request id, status and timing.
+DOMAIN {
+	request_body {
+		max_size 16MB
+	}
+	reverse_proxy 127.0.0.1:8080
+}
