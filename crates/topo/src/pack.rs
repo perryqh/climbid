@@ -1,6 +1,10 @@
 //! Climb lookup in a crag-pack `pack.db` (read only).
+//!
+//! The pack format is crag-pack's `docs/pack-format.md`. Its tables are pinned
+//! here as `contracts/pack-v1.sql`; the tests run this module's queries against a
+//! database made from that file.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -31,10 +35,15 @@ pub struct Pack {
     pub areas: HashMap<String, Area>,
 }
 
+/// crag-pack schema versions whose `area` and `climb` tables this module reads.
+pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1];
+
 impl Pack {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("opening pack {}", path.display()))?;
+        check_schema_version(&conn, Some(path))
+            .with_context(|| format!("checking pack {}", path.display()))?;
         Self::from_connection(&conn).with_context(|| format!("reading pack {}", path.display()))
     }
 
@@ -245,10 +254,156 @@ pub mod testing {
     }
 }
 
+/// The pack's schema version: `pack_meta.schema_version`, else the manifest beside
+/// the database (`manifest.json` in a crag-pack build, `<stem>_manifest.json` in the
+/// app's assets). `None` when neither has one.
+pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u32>> {
+    let has_meta: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'pack_meta'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_meta {
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT value FROM pack_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(v) = row {
+            let v = v
+                .trim()
+                .parse()
+                .with_context(|| format!("pack_meta.schema_version {v:?} is not a number"))?;
+            return Ok(Some(v));
+        }
+    }
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let candidates = std::iter::once(dir.join("manifest.json"))
+        .chain(stem.map(|s| dir.join(format!("{s}_manifest.json"))));
+    for m in candidates.filter(|m| m.is_file()) {
+        let text =
+            std::fs::read_to_string(&m).with_context(|| format!("reading {}", m.display()))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", m.display()))?;
+        if let Some(n) = v.get("schema_version").and_then(|n| n.as_u64()) {
+            return Ok(Some(u32::try_from(n).unwrap_or(u32::MAX)));
+        }
+    }
+    Ok(None)
+}
+
+/// Fails on a pack schema version this module wasn't written for. A pack with no
+/// version anywhere predates the contract (built before 2026-12-03) and is read as
+/// version 1, with a warning.
+pub fn check_schema_version(conn: &Connection, path: Option<&Path>) -> Result<()> {
+    match schema_version(conn, path)? {
+        Some(v) if SUPPORTED_PACK_SCHEMA_VERSIONS.contains(&v) => Ok(()),
+        Some(v) => bail!(
+            "pack schema_version {v} is not supported (this reader knows \
+             {SUPPORTED_PACK_SCHEMA_VERSIONS:?}); pin the new contracts/pack-v{v}.sql and update pack.rs"
+        ),
+        None => {
+            eprintln!(
+                "warning: pack has no schema_version (built before it was recorded); reading it as 1"
+            );
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::testing::*;
     use super::*;
+
+    const PINNED: &str = include_str!("../../../contracts/pack-v1.sql");
+
+    /// A database made from the pinned crag-pack schema, with one area and climb.
+    fn contract_db(version: Option<&str>) -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(PINNED).unwrap();
+        c.execute_batch(
+            "INSERT INTO area (uuid, name, parent_uuid, depth, is_leaf, lat, lng, total_climbs)
+               VALUES ('a', 'Wall', NULL, 0, 1, 43.4, -89.7, 1);
+             INSERT INTO climb (uuid, area_uuid, name, yds_grade, left_right_index)
+               VALUES ('c', 'a', 'Route', '5.7', 1);",
+        )
+        .unwrap();
+        if let Some(v) = version {
+            c.execute(
+                "INSERT INTO pack_meta (key, value) VALUES ('schema_version', ?1)",
+                [v],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn reads_a_pack_made_from_the_pinned_schema() {
+        let c = contract_db(Some("1"));
+        check_schema_version(&c, None).unwrap();
+        let p = Pack::from_connection(&c).unwrap();
+        assert_eq!(p.climbs["c"].grade.as_deref(), Some("5.7"));
+        assert_eq!(p.areas["a"].lat, Some(43.4));
+    }
+
+    #[test]
+    fn pinned_schema_is_a_supported_version() {
+        let first = PINNED.lines().next().unwrap();
+        let v: u32 = first
+            .trim_start_matches("-- pack.db schema, version ")
+            .trim_end_matches('.')
+            .parse()
+            .unwrap();
+        assert!(SUPPORTED_PACK_SCHEMA_VERSIONS.contains(&v));
+    }
+
+    #[test]
+    fn rejects_an_unsupported_schema_version() {
+        let err = check_schema_version(&contract_db(Some("2")), None).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("schema_version 2 is not supported"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_manifest_beside_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("devils_lake.db");
+        contract_db(None)
+            .execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+            .unwrap();
+        std::fs::write(
+            dir.path().join("devils_lake_manifest.json"),
+            r#"{"schema_version": 2}"#,
+        )
+        .unwrap();
+        let err = format!("{:#}", Pack::open(&db).unwrap_err());
+        assert!(err.contains("schema_version 2 is not supported"), "{err}");
+
+        std::fs::write(
+            dir.path().join("devils_lake_manifest.json"),
+            r#"{"schema_version": 1}"#,
+        )
+        .unwrap();
+        assert_eq!(Pack::open(&db).unwrap().climbs.len(), 1);
+    }
+
+    #[test]
+    fn a_pack_with_no_version_anywhere_is_read() {
+        let c = contract_db(None);
+        assert_eq!(schema_version(&c, None).unwrap(), None);
+        check_schema_version(&c, None).unwrap();
+    }
 
     #[test]
     fn climbs_within_area_are_left_to_right() {

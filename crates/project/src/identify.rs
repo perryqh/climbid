@@ -89,11 +89,59 @@ pub struct Candidate {
     pub distance_m: Option<f64>,
     pub matches: usize,
     pub inliers: usize,
+    /// Inliers over tentative matches.
+    pub inlier_ratio: f64,
+    /// Share of an 8 x 8 grid covered by inliers, the smaller of the two photos.
+    pub spread: f64,
+    /// How the photo-wide fit moves the reference frame, when there is one.
+    pub warp: Option<crate::homography::Warp>,
     pub same_rock: bool,
     /// OpenBeta area the reference photo was tagged with, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area_uuid: Option<String>,
 }
+
+impl Candidate {
+    /// Strong enough to answer with and to draw lines from: enough inliers, spread
+    /// across both photos, and a homography two views of one wall can have.
+    pub fn verified(&self, p: &Params) -> bool {
+        self.same_rock
+            && self.inlier_ratio >= p.min_ratio
+            && self.spread >= p.min_spread
+            && self.warp.is_some_and(|w| w.plausible())
+    }
+
+    /// Worth naming in a "not sure" answer.
+    pub fn plausible(&self, p: &Params) -> bool {
+        self.inliers >= p.min_unsure
+            && self.inlier_ratio >= p.min_ratio
+            && self.warp.is_some_and(|w| !w.folds)
+    }
+
+    /// The wall this reference shows: its OpenBeta area, or the photo when untagged.
+    pub fn wall(&self) -> &str {
+        self.area_uuid.as_deref().unwrap_or(&self.reference)
+    }
+}
+
+/// What identify concludes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Verdict {
+    /// The photo shows this reference's rock; its lines are drawn.
+    Match {
+        reference: String,
+    },
+    /// Something matched, but not well enough to draw lines: up to three references,
+    /// one per wall, best first.
+    Unsure {
+        top: Vec<String>,
+    },
+    NoMatch,
+}
+
+/// At most this many walls in a "not sure" answer.
+pub const UNSURE_TOP: usize = 3;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IdentifiedLine {
@@ -113,18 +161,62 @@ pub struct Identification {
     pub out_of_range: usize,
     /// Nothing near the GPS fix matched, so every reference was compared.
     pub fell_back: bool,
-    /// One line per climb, from the best-matching reference that shows it.
+    pub verdict: Verdict,
+    /// One line per climb, from the best-matching references that pass the checks.
+    /// Empty unless the verdict is a match.
     pub lines: Vec<IdentifiedLine>,
 }
 
 impl Identification {
     pub fn matched(&self) -> bool {
-        self.best().is_some()
+        matches!(self.verdict, Verdict::Match { .. })
     }
 
-    /// The best-matching reference that shows the same rock.
+    /// The reference matched, when the verdict is a match.
     pub fn best(&self) -> Option<&Candidate> {
-        self.candidates.iter().find(|c| c.same_rock)
+        match &self.verdict {
+            Verdict::Match { reference } => {
+                self.candidates.iter().find(|c| &c.reference == reference)
+            }
+            _ => None,
+        }
+    }
+
+    /// The references named in a "not sure" verdict, best first.
+    pub fn unsure_top(&self) -> Vec<&Candidate> {
+        match &self.verdict {
+            Verdict::Unsure { top } => top
+                .iter()
+                .filter_map(|r| self.candidates.iter().find(|c| &c.reference == r))
+                .collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// Decides from candidates sorted best first.
+pub fn decide(candidates: &[Candidate], p: &Params) -> Verdict {
+    if let Some(best) = candidates.iter().find(|c| c.verified(p)) {
+        return Verdict::Match {
+            reference: best.reference.clone(),
+        };
+    }
+    let mut walls: Vec<&str> = Vec::new();
+    let mut top = Vec::new();
+    for c in candidates.iter().filter(|c| c.plausible(p)) {
+        if walls.contains(&c.wall()) {
+            continue;
+        }
+        walls.push(c.wall());
+        top.push(c.reference.clone());
+        if top.len() == UNSURE_TOP {
+            break;
+        }
+    }
+    if top.is_empty() {
+        Verdict::NoMatch
+    } else {
+        Verdict::Unsure { top }
     }
 }
 
@@ -146,6 +238,9 @@ pub fn identify(
                 distance_m: distance_m.map(|d| d.round()),
                 matches: g.pairs.len(),
                 inliers: g.global_inliers(),
+                inlier_ratio: (g.inlier_ratio() * 1000.0).round() / 1000.0,
+                spread: (g.spread() * 1000.0).round() / 1000.0,
+                warp: g.warp(),
                 same_rock: g.same_rock(p),
                 area_uuid: r.sidecar.photo.area_uuid.clone(),
             },
@@ -169,7 +264,7 @@ pub fn identify(
     }
     // A phone fix under a cliff can be kilometres off (one field photo was 7 km out).
     // When nothing nearby matches, try the rest before giving up.
-    let fell_back = !scored.iter().any(|s| s.0.same_rock) && !out_of_range.is_empty();
+    let fell_back = !scored.iter().any(|s| s.0.verified(p)) && !out_of_range.is_empty();
     if fell_back {
         for (r, distance_m) in out_of_range.drain(..) {
             let (c, g) = compare(r, distance_m);
@@ -185,7 +280,16 @@ pub fn identify(
 
     // Best line per climb: higher tier first, then more inliers, then the better-matching reference.
     let mut lines: Vec<IdentifiedLine> = Vec::new();
-    for (c, r, g) in scored.iter().filter(|s| s.0.same_rock).take(MAX_SOURCES) {
+    let candidates: Vec<Candidate> = scored.iter().map(|s| s.0.clone()).collect();
+    let verdict = decide(&candidates, p);
+    let sources = scored.iter().filter(|s| s.0.verified(p)).take(
+        if matches!(verdict, Verdict::Match { .. }) {
+            MAX_SOURCES
+        } else {
+            0
+        },
+    );
+    for (c, r, g) in sources {
         for l in r.sidecar.lines.iter().filter(|l| l.points.len() >= 2) {
             let Some(proj) = project_line(l, g, p) else {
                 continue;
@@ -213,9 +317,10 @@ pub fn identify(
     });
     Identification {
         gps,
-        candidates: scored.into_iter().map(|s| s.0).collect(),
+        candidates,
         out_of_range,
         fell_back,
+        verdict,
         lines,
     }
 }
@@ -245,9 +350,15 @@ pub fn run(
 /// A short text summary for the terminal.
 pub fn summary(id: &Identification) -> String {
     let mut s = String::new();
-    match id.candidates.iter().find(|c| c.same_rock) {
-        Some(c) => s += &format!("Matched {} ({} inliers).\n", c.reference, c.inliers),
-        None => s += "No match: no reference photo shows this rock.\n",
+    match (&id.verdict, id.best()) {
+        (_, Some(c)) => s += &format!("Matched {} ({} inliers).\n", c.reference, c.inliers),
+        (Verdict::Unsure { .. }, _) => {
+            s += "Not sure. Closest references:\n";
+            for c in id.unsure_top() {
+                s += &format!("  {} ({} inliers)\n", c.reference, c.inliers);
+            }
+        }
+        _ => s += "No match: no reference photo shows this rock.\n",
     }
     s += &format!(
         "{} references compared, {} skipped as more than the radius away{}.\n",
@@ -276,6 +387,7 @@ pub fn summary(id: &Identification) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::homography::Warp;
     use crag_sight_topo::format::{Line, Photo};
 
     fn reference(id: &str, gps: Option<[f64; 2]>, seed: u64) -> Reference {
@@ -304,6 +416,107 @@ mod tests {
             sidecar,
             features: Extracted::from_image(img, crate::matcher::Kind::Xfeat).unwrap(),
         }
+    }
+
+    fn cand(
+        reference: &str,
+        area: Option<&str>,
+        inliers: usize,
+        spread: f64,
+        warp: Warp,
+    ) -> Candidate {
+        Candidate {
+            reference: reference.into(),
+            distance_m: None,
+            matches: inliers * 3,
+            inliers,
+            inlier_ratio: 0.33,
+            spread,
+            warp: Some(warp),
+            same_rock: inliers >= Params::default().min_global,
+            area_uuid: area.map(str::to_string),
+        }
+    }
+
+    const FLAT: Warp = Warp {
+        folds: false,
+        scale: 1.0,
+        scale_range: 1.5,
+        anisotropy: 1.2,
+    };
+    const FOLDED: Warp = Warp {
+        folds: true,
+        scale: 0.0,
+        scale_range: f64::INFINITY,
+        anisotropy: f64::INFINITY,
+    };
+
+    #[test]
+    fn decides_match_unsure_or_no_match() {
+        let p = Params::default();
+        // Plenty of well-spread inliers and a sane homography: a match.
+        let v = decide(&[cand("a", Some("A"), 300, 0.4, FLAT)], &p);
+        assert_eq!(
+            v,
+            Verdict::Match {
+                reference: "a".into()
+            }
+        );
+
+        // Enough inliers, but bunched on one patch: not sure.
+        let v = decide(&[cand("a", Some("A"), 300, 0.05, FLAT)], &p);
+        assert_eq!(
+            v,
+            Verdict::Unsure {
+                top: vec!["a".into()]
+            }
+        );
+
+        // Enough inliers, but the fit folds the photo over: no lines, not even a guess.
+        let v = decide(&[cand("a", Some("A"), 300, 0.4, FOLDED)], &p);
+        assert_eq!(v, Verdict::NoMatch);
+
+        // Enough inliers, but squashed flat: not sure.
+        let squashed = Warp {
+            anisotropy: 9.0,
+            ..FLAT
+        };
+        let v = decide(&[cand("a", Some("A"), 300, 0.4, squashed)], &p);
+        assert_eq!(
+            v,
+            Verdict::Unsure {
+                top: vec!["a".into()]
+            }
+        );
+
+        // Chance-level inliers everywhere: no match.
+        let v = decide(&[cand("a", Some("A"), 10, 0.06, FLAT)], &p);
+        assert_eq!(v, Verdict::NoMatch);
+    }
+
+    #[test]
+    fn unsure_names_up_to_three_walls_once_each() {
+        let p = Params::default();
+        let cs = [
+            cand("a1", Some("A"), 35, 0.1, FLAT),
+            cand("a2", Some("A"), 30, 0.1, FLAT),
+            cand("b", Some("B"), 25, 0.1, FLAT),
+            cand("x", None, 22, 0.1, FOLDED),
+            cand("c", Some("C"), 20, 0.1, FLAT),
+            cand("d", Some("D"), 18, 0.1, FLAT),
+            cand("e", Some("E"), 9, 0.1, FLAT),
+        ];
+        let mut many = cand("f", Some("F"), 24, 0.1, FLAT);
+        many.matches = 1200;
+        many.inlier_ratio = 0.02;
+        let cs: Vec<_> = std::iter::once(many).chain(cs).collect();
+        let v = decide(&cs, &p);
+        assert_eq!(
+            v,
+            Verdict::Unsure {
+                top: vec!["a1".into(), "b".into(), "c".into()]
+            }
+        );
     }
 
     #[test]

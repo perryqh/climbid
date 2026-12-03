@@ -24,7 +24,9 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a crag-pack `pack.db` |
 | `crates/project` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
-| `crates/cli` | The `crag-sight` command: `check`, `desk`, `eval-lines`, `identify` and `serve` (the identify API) |
+| `crates/cli` | The `crag-sight` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (the identify API) |
+| `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
+| `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/identify-v1.yaml` | The identify API contract, pinned byte for byte from the app repo's `docs/api/identify-v1.yaml`. Server tests check responses against it |
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
@@ -42,6 +44,12 @@ cargo run --release -- desk ~/Software/crag-map-field/2026-12-02 \
 Pick a photo on the left and a climb on the right, then click up the route from its start. Climbs Edit Mode tagged on the photo are listed first, left to right. Press Keys in the tool for the shortcuts. Save writes `annotations/<photo-id>.json` only when it passes the check.
 
 Without `--pack` the tool still works, but the climb list is limited to the photo's Edit Mode tags and climb IDs aren't checked against OpenBeta.
+
+The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: crag-map's `docs/field-export.md`). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
+
+## Contracts
+
+`contracts/` holds byte-identical copies of the public contracts this repo reads: the identify API, the field export inventory schema and example, and crag-pack's `pack.db` schema. Tests run against these copies. `scripts/check_contracts.sh` compares them with main on GitHub, and `--update` refreshes them.
 
 ## Checking sidecars
 
@@ -70,7 +78,32 @@ cargo run --release -- identify new-photo.jpg --photos ~/Software/crag-map-field
   --annotations annotations --out identify
 ```
 
-This compares the photo with every annotated reference photo taken within 150 m of it (`--radius`), using the photos' GPS. Phone fixes under the bluff can be kilometres off, so when nothing nearby matches it tries every reference. It picks the references that show the same rock and carries their lines over, one per climb, keeping the most confident. It prints what it matched and writes `identify/identify.json` (lines as 0 to 1 fractions, with tier and source reference) and `identify/overlay.jpg`. A photo is held out from its own identification unless `--include-self` is given, so reference photos double as tests. Reference features are cached in `target/feature-cache`, keyed by each photo's hash. A reference's `rock_mask`, when drawn, limits its features to the rock.
+This compares the photo with every annotated reference photo taken within 150 m of it (`--radius`), using the photos' GPS. Phone fixes under the bluff can be kilometres off, so when nothing nearby matches it tries every reference. It picks the references that show the same rock and carries their lines over, one per climb, keeping the most confident.
+
+A reference counts as the same rock only when all of these hold:
+
+- at least 40 photo-wide RANSAC inliers, and at least 5% of the tentative matches;
+- the inliers cover at least 15% of an 8 x 8 grid over both photos (chance agreements bunch on one patch);
+- the homography is one two views of a wall can have: it doesn't mirror the reference or put the plane's horizon inside it (which would fold lines over), it scales by 1/6 to 6, and it stretches one way at most 4 times more than the other.
+
+Below that, references with at least 15 inliers (5% of matches, no fold) make it say "not sure" and name up to three walls, best first, without drawing lines. Otherwise it's no match. It prints what it matched and writes `identify/identify.json` (lines as 0 to 1 fractions, with tier and source reference) and `identify/overlay.jpg`. A photo is held out from its own identification unless `--include-self` is given, so reference photos double as tests. Reference features are cached in `target/feature-cache`, keyed by each photo's hash. A reference's `rock_mask`, when drawn, limits its features to the rock.
+
+## Measuring false matches
+
+```sh
+scripts/fetch_negatives.sh eval-negatives    # 23 public photos with no reference rock
+cargo run --release -- eval-identify ~/Software/crag-map-field/2026-12-02 \
+  --labels eval/labels-2026-12-02.json --negatives eval-negatives --out eval-identify
+```
+
+This runs the real identify (GPS prior and fall-back to every reference included) on:
+
+- every reference photo held out, expecting a reference that shares a climb with it;
+- every reference photo again with all those references held out too, so it shows rock the index has never seen (any answer is wrong);
+- the field photos in `--labels`, each listing which references' rock it shows (empty for none);
+- every JPEG in `--negatives` (trees, other walls, buildings, textures).
+
+`eval-identify/report.md` gives precision when answering, answer rate on reference rock, false matches on the rest, the strongest chance agreement seen between photos of different rock, and what an inliers-only rule would do at other thresholds. It takes about 3 minutes on 11 references.
 
 ## Running the identify API
 
@@ -86,7 +119,7 @@ curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
 ```
 
 - **Keys:** `CRAG_SIGHT_API_KEYS` (comma-separated) and/or `--api-keys-file` (one per line, `#` comments). The server refuses to start without one. Only their SHA-256 is held in memory.
-- **Answers:** `match` (with `area_uuid` and `climbs`), `no_match` (references near the fix, none shows this rock) or `no_coverage` (no references near the fix). A bad fix still matches: when nothing near matches, every reference is tried. Tiers: `solid`, `dashed` (position approximate), `legend_only` (`line` is null).
+- **Answers:** `match` (with `area_uuid` and `climbs`), `no_match` (references near the fix, none shows this rock) or `no_coverage` (no references near the fix). A bad fix still matches: when nothing near matches, every reference is tried. Tiers: `solid`, `dashed` (position approximate), `legend_only` (`line` is null). When it's not sure, `no_match` and `no_coverage` carry up to three `suggestions` (walls by `area_uuid`), with no lines (contract 1.1).
 - **Photos are not kept.** The upload stays in the request's memory and is dropped with the response. Only a request with `keep_photo=true`, on a server started with `--keep-dir DIR`, writes `DIR/<request_id>.jpg` plus a consent record `DIR/<request_id>.json`. Logs carry the request id, status, climb count and time; no GPS, no image data.
 - **Load:** `--max-inflight` (default 2) identifications run at once; more get `503 busy` with `Retry-After: 5`. Requests over 16 MB get `413`.
 - **Rate limit:** each API key gets a burst of 10, then `--rate-per-hour` (default 120; 0 turns it off). Over that it also gets `503 busy`, with `Retry-After` set to the wait (the contract has no 429 yet).

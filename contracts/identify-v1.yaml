@@ -155,6 +155,19 @@ paths:
                     image: { width: 3000, height: 4000 }
                     area_uuid: null
                     climbs: []
+                    suggestions: []
+                    photo_kept: false
+                not_sure:
+                  summary: Not recognised for certain, but maybe one of these walls
+                  value:
+                    request_id: 5d4c3b2a1f0e9d8c
+                    status: no_match
+                    image: { width: 3000, height: 4000 }
+                    area_uuid: null
+                    climbs: []
+                    suggestions:
+                      - area_uuid: 0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10
+                      - area_uuid: 7e6d5c4b-3a2f-5e1d-8c9b-0a1f2e3d4c5b
                     photo_kept: false
         "400":
           description: "Malformed request: no `photo` part, a photo that is not a readable JPEG, `lat` without `lng`, or a value out of range."
@@ -225,6 +238,9 @@ components:
             - `match`: the wall was recognised; `climbs` lists what is on it (may be empty if no line lands in the frame).
             - `no_match`: there are reference photos near this fix, but none shows this rock.
             - `no_coverage`: there are no reference photos near this fix yet.
+
+            When the status is `no_match` or `no_coverage`, `suggestions` may name
+            walls the photo might show (the "not sure" case). No lines are drawn for them.
         image:
           type: object
           description: Upright size in pixels of the photo as received. Points are fractions of this.
@@ -239,9 +255,25 @@ components:
           type: array
           description: One entry per climb, ordered left to right by where the line starts.
           items: { $ref: "#/components/schemas/Climb" }
+        suggestions:
+          type: array
+          maxItems: 3
+          description: |
+            Added in 1.1.0; may be absent from older servers, so treat a missing field as
+            empty. Always empty for `match`. Otherwise up to three walls the photo might
+            show, most likely first, one entry per wall. The app looks each one up in its
+            pack to show its name and offer it as "Not sure. Is it one of these?".
+          items: { $ref: "#/components/schemas/Suggestion" }
         photo_kept:
           type: boolean
           description: "`true` only when `keep_photo=true` was sent and the photo was stored."
+    Suggestion:
+      type: object
+      required: [area_uuid]
+      properties:
+        area_uuid:
+          type: string
+          description: OpenBeta area (wall or boulder) the photo might show.
     Climb:
       type: object
       required: [climb_uuid, name, tier, line]

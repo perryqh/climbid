@@ -4,6 +4,7 @@
 //! - `crag-sight desk <photos>`: draw route lines in the browser.
 //! - `crag-sight eval-lines <photos>`: project each photo's lines onto the others and score them.
 //! - `crag-sight identify <photo>`: find which reference photo a new photo shows and draw its lines.
+//! - `crag-sight eval-identify <photos>`: measure false matches and answer rate.
 //! - `crag-sight serve`: the identify API the app calls (`POST /v1/identify`).
 
 mod auth;
@@ -73,6 +74,29 @@ enum Command {
         include_self: bool,
         /// Output folder.
         #[arg(long, default_value = "identify")]
+        out: PathBuf,
+    },
+    /// Measure identify's precision and answer rate: on reference photos held out, on
+    /// the same photos with their whole rock held out, on labelled field photos and on
+    /// a folder of negative photos. Writes report.md and report.json.
+    EvalIdentify {
+        /// Reference photo folder (as for `desk`).
+        photos: PathBuf,
+        #[arg(long, default_value = "annotations")]
+        annotations: PathBuf,
+        /// labels.json: which references' rock each unannotated field photo shows.
+        #[arg(long)]
+        labels: Option<PathBuf>,
+        /// Folder of JPEGs that show no reference rock (scripts/fetch_negatives.sh).
+        #[arg(long)]
+        negatives: Option<PathBuf>,
+        /// Where features are cached between runs.
+        #[arg(long, default_value = "target/feature-cache")]
+        cache: PathBuf,
+        #[arg(long, default_value_t = crag_sight_project::identify::RADIUS_M)]
+        radius: f64,
+        /// Output folder.
+        #[arg(long, default_value = "eval-identify")]
         out: PathBuf,
     },
     /// Serve the identify API (POST /v1/identify) that the app calls. API keys come from
@@ -199,6 +223,42 @@ fn main() -> anyhow::Result<()> {
                 out.join("identify.json").display(),
                 out.join("overlay.jpg").display()
             );
+            Ok(())
+        }
+        Command::EvalIdentify {
+            photos,
+            annotations,
+            labels,
+            negatives,
+            cache,
+            radius,
+            out,
+        } => {
+            use crag_sight_project::eval_identify as ev;
+            let labels: ev::Labels = match &labels {
+                Some(f) => serde_json::from_str(&std::fs::read_to_string(f)?)?,
+                None => ev::Labels::default(),
+            };
+            let index = crag_sight_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let params = crag_sight_project::transfer::Params::default();
+            let report = ev::run(
+                &index,
+                &photos,
+                &labels,
+                negatives.as_deref(),
+                &cache,
+                radius,
+                &params,
+            )?;
+            std::fs::create_dir_all(&out)?;
+            let md = ev::markdown(&report);
+            std::fs::write(out.join("report.md"), &md)?;
+            std::fs::write(
+                out.join("report.json"),
+                serde_json::to_string_pretty(&report)?,
+            )?;
+            print!("{}", md.split("\n## Every query").next().unwrap_or(""));
+            println!("\nFull report: {}", out.join("report.md").display());
             Ok(())
         }
         Command::Serve {

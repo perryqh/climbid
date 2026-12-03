@@ -1,0 +1,113 @@
+{
+  "schema": "crag-sight/topo@1",
+  "photo": {
+    "id": "2f580ae9-c181-511c-bfb2-790b442071c6_1796228769728",
+    "sha256": "10a501c74726c103a7bc4a80658722a848d7f141d5e333677b9e78094793fd4d",
+    "width": 3064,
+    "height": 4080,
+    "captured_at": "2026-12-02T16:26:31.909000+00:00",
+    "gps": [43.4136, -89.71263],
+    "area_uuid": "858b1c8e-15db-57f8-b6ab-e27bb6f121e7",
+    "role": "reference"
+  },
+  "lines": [
+    {
+      "climb_uuid": "2f580ae9-c181-511c-bfb2-790b442071c6",
+      "climb_name": "Birch Tree Crack",
+      "points": [
+        [0.32337, 0.59707],
+        [0.21954, 0.30685],
+        [0.31956, 0.09299]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "cbc78427-f578-5793-9a15-1caf050c8108",
+      "climb_name": "The Stretcher",
+      "points": [
+        [0.39637, 0.62109],
+        [0.43465, 0.13488]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "eda508e8-1d5e-5827-9061-34c5afde9d31",
+      "climb_name": "Pete's Lament",
+      "points": [
+        [0.46565, 0.64453],
+        [0.47307, 0.16803]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "b7c46334-54aa-5925-b0ce-b7d82b8e7c21",
+      "climb_name": "The Beginning",
+      "points": [
+        [0.67656, 0.6572],
+        [0.56453, 0.20944]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "eba5a801-53e6-5646-97b8-dee4b47dca4c",
+      "climb_name": "The End Of The End",
+      "points": [
+        [0.71172, 0.6483],
+        [0.56956, 0.09533]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "f041e007-d479-59fc-a7c1-5d83d65d7653",
+      "climb_name": "The End",
+      "points": [
+        [0.72414, 0.62408],
+        [0.6597, 0.42264],
+        [0.62941, 0.10168]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "c8a25464-9772-5fe9-8777-f590bba4ffc4",
+      "climb_name": "The Dog",
+      "points": [
+        [0.72414, 0.62408],
+        [0.71935, 0.50855],
+        [0.80516, 0.46787],
+        [0.83808, 0.38721],
+        [0.70404, 0.36329],
+        [0.681, 0.07285]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "b55daea0-7532-59e8-85eb-c4b1c1c28387",
+      "climb_name": "Dyslexia",
+      "points": [
+        [0.93632, 0.68634],
+        [0.81001, 0.00815]
+      ],
+      "start": "ground",
+      "end": "top"
+    },
+    {
+      "climb_uuid": "61a66e44-2a3d-512b-afe0-904c0a9913a2",
+      "climb_name": "Hourglass",
+      "points": [
+        [0.03445, 0.59361],
+        [0.16117, 0.21564],
+        [0.25681, 0.0493]
+      ],
+      "start": "ground",
+      "end": "top"
+    }
+  ],
+  "updated_at": "2026-12-03T17:17:44Z"
+}

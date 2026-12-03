@@ -1,0 +1,448 @@
+//! False-match evaluation for `identify`: how often it answers, and how often the
+//! answer is right, on photos that show reference rock and on photos that don't.
+//!
+//! Query photos come from three places:
+//! - **Reference photos, held out.** Each annotated reference is identified against
+//!   the others. If another reference shares a climb with it, the answer should be
+//!   one of those (a positive); if none does, any answer is wrong (a negative).
+//! - **Reference photos, rock held out.** The same photo again with every reference
+//!   that shares a climb with it removed too, so it shows real rock the index has
+//!   never seen: a negative from the crag itself.
+//! - **Labelled photos** (`labels.json`): field photos without lines, each listing
+//!   the references whose rock it shows (empty for none).
+//! - **Negative photos**: every JPEG in a folder, none of which shows reference rock
+//!   (trees, other walls, unrelated scenes; `scripts/fetch_negatives.sh`).
+//!
+//! Every query runs the real `identify`, GPS prior and fall-back to every reference
+//! included, so a negative is compared with each reference before it can be turned down.
+
+use crate::identify::{Identification, Index, Verdict, identify};
+use crate::matcher::Extracted;
+use crate::transfer::Params;
+use anyhow::{Context, Result};
+use crag_sight_topo::folder::Folder;
+use crag_sight_topo::photo::PhotoFacts;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// `labels.json`: which references' rock each unannotated field photo shows.
+#[derive(Debug, Default, Deserialize)]
+pub struct Labels {
+    #[serde(default)]
+    pub photos: BTreeMap<String, Label>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Label {
+    /// Reference ids whose rock this photo shows; empty when it shows none.
+    pub shows: Vec<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    HeldOut,
+    RockHeldOut,
+    Labelled,
+    Negative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Answered with a reference that shows this rock.
+    Right,
+    /// Answered with a reference that doesn't.
+    Wrong,
+    /// Said "not sure", and the right reference is in the top 3.
+    UnsureRightInTop3,
+    /// Said "not sure", and the right reference is not in the top 3 (or there is none).
+    Unsure,
+    /// Said no match.
+    Declined,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryResult {
+    pub query: String,
+    pub source: Source,
+    /// References that show this photo's rock; empty for a negative.
+    pub expect: Vec<String>,
+    pub verdict: Verdict,
+    pub outcome: Outcome,
+    pub identification: Identification,
+}
+
+impl QueryResult {
+    pub fn positive(&self) -> bool {
+        !self.expect.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub references: usize,
+    pub results: Vec<QueryResult>,
+}
+
+/// Runs every query. `negatives` is a folder of JPEGs that show no reference rock.
+pub fn run(
+    index: &Index,
+    photos: &Path,
+    labels: &Labels,
+    negatives: Option<&Path>,
+    cache: &Path,
+    radius_m: f64,
+    p: &Params,
+) -> Result<Report> {
+    let folder = Folder::open(photos)?;
+    let climbs: BTreeMap<&str, BTreeSet<&str>> = index
+        .references
+        .iter()
+        .map(|r| {
+            let set = r
+                .sidecar
+                .lines
+                .iter()
+                .filter(|l| l.points.len() >= 2)
+                .map(|l| l.climb_uuid.as_str())
+                .collect();
+            (r.id.as_str(), set)
+        })
+        .collect();
+    let mut results = Vec::new();
+    let mut run_one = |id: &str,
+                       path: &Path,
+                       source: Source,
+                       exclude: Vec<&str>,
+                       expect: Vec<String>|
+     -> Result<()> {
+        let facts =
+            PhotoFacts::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let query = Extracted::cached(path, &facts.sha256, cache)?;
+        let identification = identify(index, &query, facts.gps, &exclude, radius_m, p);
+        let verdict = identification.verdict.clone();
+        let outcome = outcome(&verdict, &expect);
+        eprintln!("  {id} ({source:?}): {outcome:?}");
+        results.push(QueryResult {
+            query: id.to_string(),
+            source,
+            expect,
+            verdict,
+            outcome,
+            identification,
+        });
+        Ok(())
+    };
+
+    for r in &index.references {
+        let path = &folder.photos[&r.id].path;
+        let mine = &climbs[r.id.as_str()];
+        let same: Vec<&str> = climbs
+            .iter()
+            .filter(|(other, set)| **other != r.id && !set.is_disjoint(mine))
+            .map(|(other, _)| *other)
+            .collect();
+        run_one(
+            &r.id,
+            path,
+            Source::HeldOut,
+            vec![r.id.as_str()],
+            same.iter().map(|s| s.to_string()).collect(),
+        )?;
+        if !same.is_empty() {
+            let mut exclude = same.clone();
+            exclude.push(&r.id);
+            run_one(&r.id, path, Source::RockHeldOut, exclude, vec![])?;
+        }
+    }
+    for (id, label) in &labels.photos {
+        let Some(entry) = folder.photos.get(id) else {
+            eprintln!("  {id}: labelled but not in the photo folder; skipped");
+            continue;
+        };
+        run_one(
+            id,
+            &entry.path,
+            Source::Labelled,
+            vec![],
+            label.shows.clone(),
+        )?;
+    }
+    if let Some(dir) = negatives {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .with_context(|| format!("reading {}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")
+                })
+            })
+            .collect();
+        files.sort();
+        for path in files {
+            let id = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            run_one(&id, &path, Source::Negative, vec![], vec![])?;
+        }
+    }
+    Ok(Report {
+        references: index.references.len(),
+        results,
+    })
+}
+
+fn outcome(v: &Verdict, expect: &[String]) -> Outcome {
+    let ok = |r: &String| expect.contains(r);
+    match v {
+        Verdict::Match { reference } if ok(reference) => Outcome::Right,
+        Verdict::Match { .. } => Outcome::Wrong,
+        Verdict::Unsure { top } if top.iter().any(ok) => Outcome::UnsureRightInTop3,
+        Verdict::Unsure { .. } => Outcome::Unsure,
+        Verdict::NoMatch => Outcome::Declined,
+    }
+}
+
+/// Counts for one group of queries.
+#[derive(Debug, Default, Clone, Copy, Serialize)]
+pub struct Tally {
+    pub queries: usize,
+    pub right: usize,
+    pub wrong: usize,
+    pub unsure_right_in_top3: usize,
+    pub unsure: usize,
+    pub declined: usize,
+}
+
+impl Tally {
+    pub fn of<'a>(rs: impl Iterator<Item = &'a QueryResult>) -> Self {
+        let mut t = Self::default();
+        for r in rs {
+            t.queries += 1;
+            match r.outcome {
+                Outcome::Right => t.right += 1,
+                Outcome::Wrong => t.wrong += 1,
+                Outcome::UnsureRightInTop3 => t.unsure_right_in_top3 += 1,
+                Outcome::Unsure => t.unsure += 1,
+                Outcome::Declined => t.declined += 1,
+            }
+        }
+        t
+    }
+    pub fn answered(&self) -> usize {
+        self.right + self.wrong
+    }
+}
+
+/// One point on the precision / answer-rate curve: what the old rule (answer whenever
+/// the best reference has at least `min_inliers` photo-wide inliers) would have done.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CurvePoint {
+    pub min_inliers: usize,
+    /// Positives answered, and how many of those were right.
+    pub pos_answered: usize,
+    pub pos_right: usize,
+    /// Negatives answered (every one is a false match).
+    pub neg_answered: usize,
+}
+
+/// Precision against answer rate for an inliers-only rule, from the candidates already
+/// scored (no re-matching).
+pub fn inlier_curve(report: &Report, thresholds: &[usize]) -> Vec<CurvePoint> {
+    thresholds
+        .iter()
+        .map(|&t| {
+            let mut c = CurvePoint {
+                min_inliers: t,
+                pos_answered: 0,
+                pos_right: 0,
+                neg_answered: 0,
+            };
+            for r in &report.results {
+                let Some(best) = r.identification.candidates.first() else {
+                    continue;
+                };
+                if best.inliers < t {
+                    continue;
+                }
+                if r.positive() {
+                    c.pos_answered += 1;
+                    c.pos_right += r.expect.contains(&best.reference) as usize;
+                } else {
+                    c.neg_answered += 1;
+                }
+            }
+            c
+        })
+        .collect()
+}
+
+pub fn markdown(report: &Report) -> String {
+    let pos: Vec<&QueryResult> = report.results.iter().filter(|r| r.positive()).collect();
+    let neg: Vec<&QueryResult> = report.results.iter().filter(|r| !r.positive()).collect();
+    let (tp, tn, all) = (
+        Tally::of(pos.iter().copied()),
+        Tally::of(neg.iter().copied()),
+        Tally::of(report.results.iter()),
+    );
+    let pct = |a: usize, b: usize| {
+        if b == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.0}%", 100.0 * a as f64 / b as f64)
+        }
+    };
+    let mut s = String::new();
+    s += "# Identify: false matches\n\n";
+    s += &format!(
+        "{} references. {} queries: {} show reference rock, {} don't.\n\n",
+        report.references,
+        report.results.len(),
+        pos.len(),
+        neg.len()
+    );
+    s += "## With the current rules\n\n";
+    s += &format!(
+        "- **Precision when answering:** {} ({} right of {} answers).\n",
+        pct(all.right, all.answered()),
+        all.right,
+        all.answered()
+    );
+    s += &format!(
+        "- **Answer rate on reference rock:** {} ({} of {}). A further {} said \"not sure\" with the right wall in the top 3.\n",
+        pct(tp.answered(), tp.queries),
+        tp.answered(),
+        tp.queries,
+        tp.unsure_right_in_top3
+    );
+    s += &format!(
+        "- **False matches on other photos:** {} of {} ({} said \"not sure\", {} no match).\n\n",
+        tn.wrong, tn.queries, tn.unsure, tn.declined
+    );
+    s += "| Queries | Count | Right | Wrong | Not sure, right in top 3 | Not sure | No match |\n";
+    s += "| --- | --- | --- | --- | --- | --- | --- |\n";
+    let row = |name: &str, t: Tally| {
+        format!(
+            "| {name} | {} | {} | {} | {} | {} | {} |\n",
+            t.queries, t.right, t.wrong, t.unsure_right_in_top3, t.unsure, t.declined
+        )
+    };
+    s += &row("Show reference rock", tp);
+    for src in [
+        Source::HeldOut,
+        Source::RockHeldOut,
+        Source::Labelled,
+        Source::Negative,
+    ] {
+        let t = Tally::of(neg.iter().copied().filter(|r| r.source == src));
+        if t.queries > 0 {
+            s += &row(&format!("No reference rock: {}", source_name(src)), t);
+        }
+    }
+    let (n, max_inl, max_spread, max_ratio) = chance_ceiling(report);
+    s += &format!(
+        "\n## How strong chance agreement gets\n\nAcross {n} query and reference pairs that show different rock, the most photo-wide inliers was **{max_inl}** (a match needs {}), the widest spread {max_spread:.2} (a match needs {:.2}) and the highest inlier ratio {max_ratio:.2} (among pairs with 50 or more tentative matches; a match or \"not sure\" needs {:.2}). A pair counts once even when its query ran twice.\n",
+        Params::default().min_global,
+        Params::default().min_spread,
+        Params::default().min_ratio,
+    );
+    s += "\n## Inliers alone\n\n";
+    s += "What answering on the best reference's photo-wide inlier count alone would do (the rule before this report: 40).\n\n";
+    s += "| Min inliers | Positives answered | Precision on positives | Negatives answered |\n";
+    s += "| --- | --- | --- | --- |\n";
+    for c in inlier_curve(report, &[10, 15, 20, 25, 30, 40, 60, 80, 120]) {
+        s += &format!(
+            "| {} | {} of {} | {} | {} of {} |\n",
+            c.min_inliers,
+            c.pos_answered,
+            pos.len(),
+            pct(c.pos_right, c.pos_answered),
+            c.neg_answered,
+            neg.len()
+        );
+    }
+    s += "\n## Every query\n\n";
+    s += "Best candidate first. Spread is the share of an 8 x 8 grid the inliers cover (the smaller of the two photos); scale, range and stretch describe the photo-wide homography.\n\n";
+    s += "| Query | Source | Shows | Outcome | Best | Inliers | Ratio | Spread | Scale | Range | Stretch | Folds | 2nd (other rock) |\n";
+    s += "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
+    for r in &report.results {
+        let c = r.identification.candidates.first();
+        let second = r
+            .identification
+            .candidates
+            .iter()
+            .skip(1)
+            .find(|x| c.is_none_or(|b| x.area_uuid != b.area_uuid || x.area_uuid.is_none()))
+            .map_or("-".into(), |x| x.inliers.to_string());
+        let w = c.and_then(|c| c.warp);
+        s += &format!(
+            "| {} | {} | {} | {:?} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            short(&r.query),
+            source_name(r.source),
+            if r.expect.is_empty() {
+                "none".to_string()
+            } else {
+                r.expect
+                    .iter()
+                    .map(|e| short(e))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+            r.outcome,
+            c.map_or("-".into(), |c| short(&c.reference)),
+            c.map_or(0, |c| c.inliers),
+            c.map_or("-".into(), |c| format!("{:.2}", c.inlier_ratio)),
+            c.map_or("-".into(), |c| format!("{:.2}", c.spread)),
+            w.map_or("-".into(), |w| format!("{:.2}", w.scale)),
+            w.map_or("-".into(), |w| format!("{:.2}", w.scale_range)),
+            w.map_or("-".into(), |w| format!("{:.2}", w.anisotropy)),
+            w.map_or("-", |w| if w.folds { "yes" } else { "no" }),
+            second,
+        );
+    }
+    s
+}
+
+/// Pairs (query, reference) where the reference doesn't show the query's rock: how
+/// many, and the most inliers, spread and inlier ratio any of them reached. Ratios
+/// only count from 50 tentative matches up, where they mean something.
+pub fn chance_ceiling(report: &Report) -> (usize, usize, f64, f64) {
+    let mut seen = BTreeSet::new();
+    let (mut inl, mut spread, mut ratio) = (0, 0.0f64, 0.0f64);
+    for r in &report.results {
+        for c in &r.identification.candidates {
+            if r.expect.contains(&c.reference) || !seen.insert((&r.query, &c.reference)) {
+                continue;
+            }
+            inl = inl.max(c.inliers);
+            spread = spread.max(c.spread);
+            if c.matches >= 50 {
+                ratio = ratio.max(c.inlier_ratio);
+            }
+        }
+    }
+    (seen.len(), inl, spread, ratio)
+}
+
+fn source_name(s: Source) -> &'static str {
+    match s {
+        Source::HeldOut => "reference, held out",
+        Source::RockHeldOut => "reference, rock held out",
+        Source::Labelled => "labelled field photo",
+        Source::Negative => "negative photo",
+    }
+}
+
+/// `6cf86e8a-f7a8-…_1796233469412` -> `6cf86e8a_1796233469412`.
+fn short(id: &str) -> String {
+    match (id.split('-').next(), id.rsplit('_').next()) {
+        (Some(a), Some(b)) if id.contains('_') && a.len() == 8 => format!("{a}_{b}"),
+        _ => id.to_string(),
+    }
+}
