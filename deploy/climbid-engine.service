@@ -7,6 +7,7 @@ Wants=network-online.target
 User=climbid-engine
 Group=climbid-engine
 EnvironmentFile=-/etc/climbid-engine/sign-in.env
+EnvironmentFile=-/etc/climbid-engine/web.env
 ExecStart=/usr/local/bin/climbid-engine serve \
   --photos /srv/climbid-engine/photos \
   --annotations /srv/climbid-engine/annotations \
@@ -15,7 +16,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --keep-dir /srv/climbid-engine/kept \
   --max-inflight 1 \
   --accounts-db /srv/climbid-engine/accounts.db \
-  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS
+  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

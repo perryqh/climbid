@@ -133,10 +133,29 @@ pub struct Accounts {
     db: Mutex<Connection>,
     /// Lower-cased emails allowed to sign in.
     allowed: HashSet<String>,
+    /// Lower-cased emails that may also change the reference set (desk, capture).
+    /// Each must be invited too.
+    editors: HashSet<String>,
+}
+
+/// Who a session belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub sub: String,
+    pub email: String,
+    pub editor: bool,
+}
+
+fn email_set(emails: &[String]) -> HashSet<String> {
+    emails
+        .iter()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect()
 }
 
 impl Accounts {
-    pub fn open(db: &Path, allowed_emails: &[String]) -> Result<Self> {
+    pub fn open(db: &Path, allowed_emails: &[String], editor_emails: &[String]) -> Result<Self> {
         let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
@@ -147,18 +166,24 @@ impl Accounts {
             );
             CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(google_sub);",
         )?;
+        let allowed = email_set(allowed_emails);
+        let editors = email_set(editor_emails)
+            .into_iter()
+            .filter(|e| allowed.contains(e))
+            .collect();
         Ok(Self {
             db: Mutex::new(conn),
-            allowed: allowed_emails
-                .iter()
-                .map(|e| e.trim().to_lowercase())
-                .filter(|e| !e.is_empty())
-                .collect(),
+            allowed,
+            editors,
         })
     }
 
     pub fn allowed_count(&self) -> usize {
         self.allowed.len()
+    }
+
+    pub fn editor_count(&self) -> usize {
+        self.editors.len()
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -193,6 +218,12 @@ impl Accounts {
 
     /// The Google account behind a session token, while its email is still invited.
     pub fn session(&self, token: &str) -> Option<String> {
+        self.who(token).map(|w| w.sub)
+    }
+
+    /// The account behind a session token and whether it may edit, while its email
+    /// is still invited.
+    pub fn who(&self, token: &str) -> Option<Who> {
         let row: Option<(String, String)> = self
             .conn()
             .query_row(
@@ -204,7 +235,11 @@ impl Accounts {
             .ok()
             .flatten();
         row.filter(|(_, email)| self.allowed.contains(email))
-            .map(|(sub, _)| sub)
+            .map(|(sub, email)| Who {
+                sub,
+                editor: self.editors.contains(&email),
+                email,
+            })
     }
 
     pub fn sign_out(&self, token: &str) {
@@ -277,7 +312,12 @@ mod tests {
     use super::*;
 
     fn accounts() -> Accounts {
-        Accounts::open(Path::new(":memory:"), &["Perry@Example.com".into()]).unwrap()
+        Accounts::open(
+            Path::new(":memory:"),
+            &["Perry@Example.com".into(), "friend@example.com".into()],
+            &["perry@example.com".into(), "uninvited@example.com".into()],
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -341,11 +381,36 @@ mod tests {
         assert_eq!(a.sign_in(&c), Err(SignInError::NotAllowed));
     }
 
+    #[tokio::test]
+    async fn only_listed_invited_emails_are_editors() {
+        let v = verifier();
+        let a = accounts();
+        assert_eq!(
+            a.editor_count(),
+            1,
+            "an editor who isn't invited doesn't count"
+        );
+        let perry = v
+            .verify(&id_token("perry@example.com", |_| {}))
+            .await
+            .unwrap();
+        let (t, _) = a.sign_in(&perry).unwrap();
+        assert!(a.who(&t).unwrap().editor);
+        let friend = v
+            .verify(&id_token("friend@example.com", |_| {}))
+            .await
+            .unwrap();
+        let (t, _) = a.sign_in(&friend).unwrap();
+        let w = a.who(&t).unwrap();
+        assert_eq!(w.email, "friend@example.com");
+        assert!(!w.editor);
+    }
+
     #[test]
     fn removing_an_email_from_the_list_ends_its_sessions() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("accounts.db");
-        let a = Accounts::open(&db, &["perry@example.com".into()]).unwrap();
+        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
         let claims = GoogleClaims {
             sub: "s".into(),
             email: Some("perry@example.com".into()),
@@ -354,11 +419,11 @@ mod tests {
         let (token, _) = a.sign_in(&claims).unwrap();
         drop(a);
         // Restarted with the same list: still signed in.
-        let a = Accounts::open(&db, &["perry@example.com".into()]).unwrap();
+        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
         assert!(a.session(&token).is_some());
         drop(a);
         // Restarted without them: out.
-        let a = Accounts::open(&db, &["other@example.com".into()]).unwrap();
+        let a = Accounts::open(&db, &["other@example.com".into()], &[]).unwrap();
         assert!(a.session(&token).is_none());
     }
 }

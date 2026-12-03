@@ -11,6 +11,7 @@ mod auth;
 mod check;
 mod desk;
 mod serve;
+mod web;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -130,6 +131,14 @@ enum Command {
         /// Emails allowed to sign in with Google, one per line (# comments allowed).
         #[arg(long)]
         allowed_emails: Option<PathBuf>,
+        /// Invited emails that may also change the reference set (web desk and
+        /// capture), one per line. Without it nobody can edit from the web.
+        #[arg(long)]
+        editors: Option<PathBuf>,
+        /// Origin the web app is served from, e.g. https://climbid.app (repeat for
+        /// more). Turns on the web pages; needs Google sign-in.
+        #[arg(long)]
+        web_origin: Vec<String>,
         /// SQLite file holding sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -274,6 +283,8 @@ fn main() -> anyhow::Result<()> {
             rate_per_hour,
             google_client_id,
             allowed_emails,
+            editors,
+            web_origin,
             accounts_db,
             host,
             port,
@@ -288,16 +299,26 @@ fn main() -> anyhow::Result<()> {
             }
             let index =
                 climbid_engine_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let web_client_id = google_client_id.first().cloned();
             let sign_in = if google_client_id.is_empty() {
                 None
             } else {
                 let file = allowed_emails
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("--google-client-id needs --allowed-emails"))?;
-                let accounts = auth::Accounts::open(&accounts_db, &auth::read_emails_file(file)?)?;
+                let editor_emails = match &editors {
+                    Some(f) => auth::read_emails_file(f)?,
+                    None => vec![],
+                };
+                let accounts = auth::Accounts::open(
+                    &accounts_db,
+                    &auth::read_emails_file(file)?,
+                    &editor_emails,
+                )?;
                 println!(
-                    "Google sign-in on: {} invited email(s)",
-                    accounts.allowed_count()
+                    "Google sign-in on: {} invited email(s), {} editor(s)",
+                    accounts.allowed_count(),
+                    accounts.editor_count()
                 );
                 Some((auth::GoogleVerifier::new(google_client_id)?, accounts))
             };
@@ -310,6 +331,14 @@ fn main() -> anyhow::Result<()> {
                 Some(rate_per_hour),
                 sign_in,
             )?;
+            let server = match (web_origin.is_empty(), web_client_id) {
+                (true, _) => server,
+                (false, Some(id)) => {
+                    println!("web app on for {}", web_origin.join(", "));
+                    server.with_web(web::WebConfig::new(web_origin, id))?
+                }
+                (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
+            };
             tokio::runtime::Runtime::new()?.block_on(serve::serve(server, &host, port))
         }
         Command::Desk {

@@ -1,0 +1,35 @@
+:root {
+  --bg: #f7f6f3; --fg: #1d1d1b; --muted: #6b6a66; --card: #fff; --line: #dedcd6;
+  --accent: #c2410c; --accent-fg: #fff; --error: #b91c1c;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --fg: #ecebe8; --muted: #a3a29e; --card: #22221f; --line: #3a3935; --accent: #f97316; --accent-fg: #161615; --error: #f87171; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.bar { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; color: var(--fg); text-decoration: none; }
+#who { color: var(--muted); font-size: 14px; }
+main { max-width: 720px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 22px; margin: 8px 0 16px; }
+.muted { color: var(--muted); font-size: 14px; }
+.error { color: var(--error); }
+.tiles { display: grid; gap: 12px; margin-bottom: 24px; }
+.tile { display: block; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); text-decoration: none; }
+.tile strong { display: block; font-size: 17px; }
+.tile span { color: var(--muted); font-size: 14px; }
+.button, button { font: inherit; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 12px 16px; cursor: pointer; display: inline-block; }
+.button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); width: 100%; text-align: center; font-weight: 600; }
+button.link { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; }
+.photo-wrap { position: relative; margin: 16px 0 8px; }
+.photo-wrap img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.photo-wrap svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
+.photo-wrap polyline { fill: none; stroke-width: 4; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.photo-wrap polyline.halo { stroke: rgba(0,0,0,.55); stroke-width: 7; }
+.photo-wrap polyline.selected { stroke-width: 6; }
+#climbs { padding-left: 0; list-style: none; margin: 0; }
+#climbs li { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#climbs li.selected { font-weight: 600; }
+.swatch { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.tag { margin-left: auto; color: var(--muted); font-size: 13px; }

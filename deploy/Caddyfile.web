@@ -1,0 +1,9 @@
+# The web app's own hostname. remote-update.sh adds this when
+# /etc/climbid-engine/web-domains exists: its first line replaces WEB_DOMAIN,
+# and each further line becomes a hostname that redirects to it.
+WEB_DOMAIN {
+	request_body {
+		max_size 16MB
+	}
+	reverse_proxy 127.0.0.1:8080
+}

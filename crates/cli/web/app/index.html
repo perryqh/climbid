@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClimbID</title>
+<link rel="stylesheet" href="/web/app.css">
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script src="/web/common.js" defer></script>
+<script src="/web/index.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/">ClimbID</a><span id="who"></span></header>
+<main>
+  <section id="signed-out" hidden>
+    <h1>Sign in</h1>
+    <p>ClimbID is invite-only for now. Sign in with the Google account you were invited with.</p>
+    <div id="google-button"></div>
+    <p id="sign-in-error" class="error" hidden></p>
+  </section>
+  <section id="signed-in" hidden>
+    <h1>What do you want to do?</h1>
+    <nav class="tiles">
+      <a class="tile" href="/identify"><strong>Identify a wall</strong><span>Take a photo and see its climbs.</span></a>
+    </nav>
+    <button id="sign-out" class="link">Sign out</button>
+  </section>
+</main>
+</body>
+</html>
