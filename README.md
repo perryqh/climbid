@@ -29,6 +29,16 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
 
+## Checks
+
+The toolchain is pinned in `rust-toolchain.toml`; rustup installs it on first use. CI runs the same three checks on every PR:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+```
+
 ## Drawing route lines
 
 On the Mac, with the field photos and a crag-pack pack:
