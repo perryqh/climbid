@@ -15,8 +15,8 @@ crag-sight-project = { path = "../project" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-getrandom = "0.3"
-jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
+getrandom = "0.4.3"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 rusqlite.workspace = true
 tokio.workspace = true

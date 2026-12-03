@@ -291,9 +291,11 @@ fn main() -> anyhow::Result<()> {
                 let file = allowed_emails
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("--google-client-id needs --allowed-emails"))?;
-                let accounts =
-                    auth::Accounts::open(&accounts_db, &auth::read_emails_file(file)?)?;
-                println!("Google sign-in on: {} invited email(s)", accounts.allowed_count());
+                let accounts = auth::Accounts::open(&accounts_db, &auth::read_emails_file(file)?)?;
+                println!(
+                    "Google sign-in on: {} invited email(s)",
+                    accounts.allowed_count()
+                );
                 Some((auth::GoogleVerifier::new(google_client_id)?, accounts))
             };
             let server = serve::Server::new(

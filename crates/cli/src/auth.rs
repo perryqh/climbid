@@ -48,6 +48,7 @@ enum Keys {
         cache: RwLock<Option<(Instant, JwkSet)>>,
     },
     /// Fixed keys, for tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     Fixed(JwkSet),
 }
 
@@ -109,7 +110,9 @@ impl GoogleVerifier {
     pub async fn verify(&self, id_token: &str) -> Result<GoogleClaims, SignInError> {
         let bad = |m: String| SignInError::InvalidToken(m);
         let header = decode_header(id_token).map_err(|e| bad(e.to_string()))?;
-        let kid = header.kid.ok_or_else(|| bad("token has no key id".into()))?;
+        let kid = header
+            .kid
+            .ok_or_else(|| bad("token has no key id".into()))?;
         let set = self.key_set(&kid).await?;
         let jwk = set
             .find(&kid)
@@ -246,7 +249,10 @@ pub mod testing {
 
     /// A Google-style ID token signed with the test key. `tweak` edits its claims.
     pub fn id_token(email: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> String {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let mut claims = serde_json::json!({
             "iss": "https://accounts.google.com",
             "aud": CLIENT_ID,
@@ -278,7 +284,10 @@ mod tests {
     async fn verifies_a_good_token_and_opens_a_session_for_invited_emails() {
         let v = verifier();
         let a = accounts();
-        let c = v.verify(&id_token("perry@example.com", |_| {})).await.unwrap();
+        let c = v
+            .verify(&id_token("perry@example.com", |_| {}))
+            .await
+            .unwrap();
         let (token, email) = a.sign_in(&c).unwrap();
         assert_eq!(email, "perry@example.com");
         assert_eq!(token.len(), 64);
@@ -292,7 +301,9 @@ mod tests {
         let v = verifier();
         let cases: Vec<String> = vec![
             id_token("perry@example.com", |c| c["aud"] = "someone-else".into()),
-            id_token("perry@example.com", |c| c["iss"] = "https://evil.example".into()),
+            id_token("perry@example.com", |c| {
+                c["iss"] = "https://evil.example".into()
+            }),
             id_token("perry@example.com", |c| c["exp"] = 1_000_000.into()),
             "not.a.jwt".into(),
         ];
@@ -306,17 +317,25 @@ mod tests {
         let mut t = id_token("perry@example.com", |_| {});
         let last = t.pop().unwrap();
         t.push(if last == 'A' { 'B' } else { 'A' });
-        assert!(matches!(v.verify(&t).await, Err(SignInError::InvalidToken(_))));
+        assert!(matches!(
+            v.verify(&t).await,
+            Err(SignInError::InvalidToken(_))
+        ));
     }
 
     #[tokio::test]
     async fn only_invited_verified_emails_get_in() {
         let v = verifier();
         let a = accounts();
-        let c = v.verify(&id_token("stranger@example.com", |_| {})).await.unwrap();
+        let c = v
+            .verify(&id_token("stranger@example.com", |_| {}))
+            .await
+            .unwrap();
         assert_eq!(a.sign_in(&c), Err(SignInError::NotAllowed));
         let c = v
-            .verify(&id_token("perry@example.com", |c| c["email_verified"] = false.into()))
+            .verify(&id_token("perry@example.com", |c| {
+                c["email_verified"] = false.into()
+            }))
             .await
             .unwrap();
         assert_eq!(a.sign_in(&c), Err(SignInError::NotAllowed));

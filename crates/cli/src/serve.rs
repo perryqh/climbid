@@ -9,15 +9,15 @@
 //! `keep_photo=true` (the climber opted in) and the server was started with
 //! `--keep-dir`. Request logs carry no GPS and no image data.
 
+use crate::auth::{Accounts, GoogleVerifier, SignInError};
 use anyhow::{Context, Result};
 use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::extract::rejection::JsonRejection;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crate::auth::{Accounts, GoogleVerifier, SignInError};
 use crag_sight_project::identify::{Candidate, Identification, Index, identify};
 use crag_sight_project::matcher::{Extracted, Kind};
 use crag_sight_project::transfer::{Params, Tier};
@@ -179,7 +179,10 @@ pub fn app(server: Arc<Server>) -> Router {
             get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
         )
         .route("/v1/identify", post(identify_handler))
-        .route("/v1/session", post(sign_in_handler).delete(sign_out_handler))
+        .route(
+            "/v1/session",
+            post(sign_in_handler).delete(sign_out_handler),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(server)
 }
@@ -1057,7 +1060,8 @@ mod tests {
     #[tokio::test]
     async fn over_the_rate_is_busy_with_the_wait() {
         let index = Index { references: vec![] };
-        let st = Arc::new(Server::new(index, &[KEY.into()], None, 150.0, 1, Some(1), None).unwrap());
+        let st =
+            Arc::new(Server::new(index, &[KEY.into()], None, 150.0, 1, Some(1), None).unwrap());
         let app = app(st);
         let mut last = None;
         for _ in 0..11 {
@@ -1086,7 +1090,16 @@ mod tests {
             Accounts::open(Path::new(":memory:"), &["perry@example.com".into()]).unwrap();
         // No static keys: only sessions get in.
         app(Arc::new(
-            Server::new(index, &[], None, 150.0, 2, None, Some((verifier(), accounts))).unwrap(),
+            Server::new(
+                index,
+                &[],
+                None,
+                150.0,
+                2,
+                None,
+                Some((verifier(), accounts)),
+            )
+            .unwrap(),
         ))
     }
 
@@ -1096,7 +1109,9 @@ mod tests {
             .oneshot(
                 Request::post("/v1/session")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::json!({"id_token": id_token}).to_string()))
+                    .body(Body::from(
+                        serde_json::json!({"id_token": id_token}).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
