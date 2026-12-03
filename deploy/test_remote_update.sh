@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Tests deploy/remote-update.sh in a scratch directory, with systemctl, caddy,
+# curl and journalctl stubbed. Run by CI; no root or network needed.
+#   deploy/test_remote_update.sh
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+mkdir -p "$T"/{etc,bin,unit,caddy,stub,lib}
+# The script with its system paths pointed into the scratch directory.
+sed -e "s#^ETC=.*#ETC=$T/etc#" -e "s#^BIN=.*#BIN=$T/bin/climbid-engine#" \
+    -e "s#^UNIT=.*#UNIT=$T/unit/climbid-engine.service#" -e "s#^PREV=.*#PREV=$T/lib/prev#" \
+    -e "s#^LOCK=.*#LOCK=$T/lock#" -e "s#/etc/caddy#$T/caddy#g" \
+    -e "s#/etc/systemd/system#$T/unit#g" -e "s#/usr/local/sbin#$T/sbin#g" \
+    "$HERE/remote-update.sh" > "$T/ru.sh"
+mkdir -p "$T/sbin"
+for c in systemctl journalctl sleep; do printf '#!/bin/sh\nexit 0\n' > "$T/stub/$c"; done
+# Healthy while $T/healthy exists; Caddyfile valid unless it contains INVALID.
+printf '#!/bin/sh\n[ -f %s/healthy ]\n' "$T" > "$T/stub/curl"
+printf '#!/bin/sh\nfor a; do case $p in --config) ! grep -q INVALID "$a"; exit;; esac; p=$a; done\n' > "$T/stub/caddy"
+chmod +x "$T"/stub/*
+run() { printf '%s' "$1" > "$T/newbin"; "$HERE/bundle.sh" "$T/newbin" | PATH="$T/stub:$PATH" bash "$T/ru.sh"; }
+
+echo old > "$T/bin/climbid-engine"; echo old > "$T/unit/climbid-engine.service"; echo old > "$T/caddy/Caddyfile"
+
+echo "-- refuses without a domain file"
+touch "$T/healthy"
+if run v1 2>/dev/null; then fail "ran without $T/etc/domain"; fi
+[ "$(cat "$T/bin/climbid-engine")" = old ] || fail "changed the binary without a domain"
+echo api.climbid.app > "$T/etc/domain"
+
+echo "-- healthy deploy installs everything"
+run v1 >/dev/null
+[ "$(cat "$T/bin/climbid-engine")" = v1 ] || fail "binary not installed"
+grep -q '^api.climbid.app {' "$T/caddy/Caddyfile" || fail "API domain not rendered"
+grep -q 'climbid.app {' <(grep -v '^api' "$T/caddy/Caddyfile") && fail "web site added without web-domains"
+[ -x "$T/sbin/climbid-engine-update" ] || fail "update script not installed"
+[ -x "$T/sbin/climbid-engine-backup" ] || fail "backup script not installed"
+[ -f "$T/unit/climbid-engine-backup.timer" ] || fail "backup timer not installed"
+
+echo "-- web domains: the first serves the app, the rest redirect"
+printf 'climbid.app\ngetclimbid.com\n' > "$T/etc/web-domains"
+run v2 >/dev/null
+grep -q '^climbid.app {' "$T/caddy/Caddyfile" || fail "web site missing"
+grep -A2 '^getclimbid.com {' "$T/caddy/Caddyfile" | grep -q 'redir https://climbid.app{uri} permanent' \
+  || fail "getclimbid.com doesn't redirect to climbid.app"
+[ "$(grep -c reverse_proxy "$T/caddy/Caddyfile")" = 2 ] || fail "expected the API and web sites to proxy"
+
+echo "-- unhealthy deploy rolls back binary, unit and Caddyfile"
+cp "$T/caddy/Caddyfile" "$T/caddy.before"
+rm "$T/healthy"
+if run v3 >/dev/null 2>&1; then fail "unhealthy deploy reported success"; fi
+[ "$(cat "$T/bin/climbid-engine")" = v2 ] || fail "binary not rolled back"
+cmp -s "$T/caddy/Caddyfile" "$T/caddy.before" || fail "Caddyfile not rolled back"
+touch "$T/healthy"
+
+echo "-- invalid Caddyfile changes nothing"
+echo INVALID > "$T/etc/web-domains"
+if run v4 >/dev/null 2>&1; then fail "invalid Caddyfile accepted"; fi
+[ "$(cat "$T/bin/climbid-engine")" = v2 ] || fail "binary changed despite invalid Caddyfile"
+printf 'climbid.app\n' > "$T/etc/web-domains"
+
+echo "-- a corrupted binary is refused"
+printf 'x' > "$T/newbin"
+STAGE=$(mktemp -d); "$HERE/bundle.sh" "$T/newbin" | tar -x -C "$STAGE"
+echo tampered > "$STAGE/climbid-engine"
+if tar -c -C "$STAGE" . | PATH="$T/stub:$PATH" bash "$T/ru.sh" >/dev/null 2>&1; then fail "checksum not checked"; fi
+rm -rf "$STAGE"
+[ "$(cat "$T/bin/climbid-engine")" = v2 ] || fail "binary changed despite bad checksum"
+
+echo "-- never touches /srv"
+grep -n '/srv' "$HERE/remote-update.sh" | grep -v '^[0-9]*:#' && fail "remote-update.sh mentions /srv outside comments"
+
+echo "all remote-update tests passed"

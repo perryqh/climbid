@@ -203,7 +203,7 @@ pub fn app(server: Arc<Server>) -> Router {
 
 #[derive(Debug)]
 pub(crate) struct ApiError {
-    status: StatusCode,
+    pub(crate) status: StatusCode,
     code: &'static str,
     message: String,
     /// Sent as `Retry-After`.
@@ -670,7 +670,7 @@ fn keep(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -681,9 +681,9 @@ mod tests {
     use tower::ServiceExt;
 
     const KEY: &str = "test-key";
-    const AT: [f64; 2] = [43.4136, -89.7124];
+    pub(crate) const AT: [f64; 2] = [43.4136, -89.7124];
 
-    fn jpeg(seed: u64) -> Vec<u8> {
+    pub(crate) fn jpeg(seed: u64) -> Vec<u8> {
         let mut out = Vec::new();
         texture(480, 640, seed)
             .write_to(
@@ -694,7 +694,7 @@ mod tests {
         out
     }
 
-    fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
+    pub(crate) fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
         let mut sidecar: Sidecar = serde_json::from_value(serde_json::json!({
             "schema": "climbid-engine/topo@1",
             "photo": {"id": id, "width": 480, "height": 640, "gps": AT, "area_uuid": area},
@@ -734,7 +734,7 @@ mod tests {
     }
 
     /// A multipart body with the given text fields and, if any, the photo.
-    fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
+    pub(crate) fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
         let b = "XBOUNDARYX";
         let mut body = Vec::new();
         for (k, v) in fields {
@@ -783,7 +783,7 @@ mod tests {
         jsonschema::draft202012::new(&doc).unwrap()
     }
 
-    fn assert_fits(schema: &str, v: &serde_json::Value) {
+    pub(crate) fn assert_fits(schema: &str, v: &serde_json::Value) {
         let errs: Vec<String> = validator(schema)
             .iter_errors(v)
             .map(|e| format!("{} at {}", e, e.instance_path()))
@@ -794,14 +794,14 @@ mod tests {
         );
     }
 
-    fn near() -> Vec<(&'static str, String)> {
+    pub(crate) fn near() -> Vec<(&'static str, String)> {
         vec![
             ("lat", AT[0].to_string()),
             ("lng", (AT[1] - 0.0001).to_string()),
         ]
     }
 
-    fn fields<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    pub(crate) fn fields<'a>(v: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
         v.iter().map(|(k, s)| (*k, s.as_str())).collect()
     }
 
