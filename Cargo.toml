@@ -1,10 +1,6 @@
 [workspace]
 resolver = "3"
-<<<<<<< HEAD
 members = ["crates/topo", "crates/project", "crates/cli"]
-=======
-members = ["crates/topo", "crates/cli"]
->>>>>>> 795bcbacc04a68058e267efa3e281c0b3c6409fd
 
 [workspace.package]
 version = "0.1.0"
