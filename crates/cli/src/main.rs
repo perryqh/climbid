@@ -4,9 +4,11 @@
 //! - `crag-sight desk <photos>`: draw route lines in the browser.
 //! - `crag-sight eval-lines <photos>`: project each photo's lines onto the others and score them.
 //! - `crag-sight identify <photo>`: find which reference photo a new photo shows and draw its lines.
+//! - `crag-sight serve`: the identify API the app calls (`POST /v1/identify`).
 
 mod check;
 mod desk;
+mod serve;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -71,6 +73,35 @@ enum Command {
         /// Output folder.
         #[arg(long, default_value = "identify")]
         out: PathBuf,
+    },
+    /// Serve the identify API (POST /v1/identify) that the app calls. API keys come from
+    /// CRAG_SIGHT_API_KEYS (comma-separated) or --api-keys-file.
+    Serve {
+        /// Reference photo folder (as for `desk`).
+        #[arg(long)]
+        photos: PathBuf,
+        #[arg(long, default_value = "annotations")]
+        annotations: PathBuf,
+        /// Where reference features are cached between runs.
+        #[arg(long, default_value = "target/feature-cache")]
+        cache: PathBuf,
+        /// Skip references farther than this from the photo's GPS, in metres.
+        #[arg(long, default_value_t = crag_sight_project::identify::RADIUS_M)]
+        radius: f64,
+        /// File of API keys, one per line (# comments allowed).
+        #[arg(long)]
+        api_keys_file: Option<PathBuf>,
+        /// Where to keep photos whose request opted in (keep_photo=true), with a consent
+        /// record each. Without it no photo is ever written.
+        #[arg(long)]
+        keep_dir: Option<PathBuf>,
+        /// Identifications allowed to run at once; more get 503 busy.
+        #[arg(long, default_value_t = 2)]
+        max_inflight: usize,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
@@ -155,6 +186,29 @@ fn main() -> anyhow::Result<()> {
                 out.join("overlay.jpg").display()
             );
             Ok(())
+        }
+        Command::Serve {
+            photos,
+            annotations,
+            cache,
+            radius,
+            api_keys_file,
+            keep_dir,
+            max_inflight,
+            host,
+            port,
+        } => {
+            let mut keys: Vec<String> = std::env::var("CRAG_SIGHT_API_KEYS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::to_string)
+                .collect();
+            if let Some(f) = &api_keys_file {
+                keys.extend(serve::read_keys_file(f)?);
+            }
+            let index = crag_sight_project::identify::Index::build(&photos, &annotations, &cache)?;
+            let server = serve::Server::new(index, &keys, keep_dir, radius, max_inflight)?;
+            tokio::runtime::Runtime::new()?.block_on(serve::serve(server, &host, port))
         }
         Command::Desk {
             photos,

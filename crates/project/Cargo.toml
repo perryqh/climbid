@@ -16,4 +16,8 @@ nalgebra = "0.35.0"
 serde.workspace = true
 serde_json.workspace = true
 
+[features]
+# Test helpers (synthetic rock textures) for other crates' tests.
+testing = []
+
 [dev-dependencies]

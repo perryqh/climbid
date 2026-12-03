@@ -41,11 +41,22 @@ pub struct PhotoFeatures {
 
 /// Loads a photo upright (EXIF orientation applied) and scaled so its long side is `WORK_SIZE`.
 pub fn load_upright(path: &Path) -> Result<DynamicImage> {
-    let mut dec = ImageReader::open(path)
+    let reader = ImageReader::open(path)
         .with_context(|| format!("opening {}", path.display()))?
-        .with_guessed_format()?
-        .into_decoder()
-        .with_context(|| format!("decoding {}", path.display()))?;
+        .with_guessed_format()?;
+    decode_upright(reader).with_context(|| format!("decoding {}", path.display()))
+}
+
+/// As [`load_upright`], for a photo held in memory.
+pub fn load_upright_bytes(bytes: &[u8]) -> Result<DynamicImage> {
+    let reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    decode_upright(reader).context("decoding photo")
+}
+
+fn decode_upright<R: std::io::BufRead + std::io::Seek>(
+    reader: ImageReader<R>,
+) -> Result<DynamicImage> {
+    let mut dec = reader.into_decoder()?;
     let orientation = dec.orientation()?;
     let mut img = DynamicImage::from_decoder(dec)?;
     img.apply_orientation(orientation);
@@ -218,8 +229,10 @@ impl XorShift {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests_support {
+/// Test helpers for this crate's and other crates' tests.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod tests_support {
     use super::*;
 
     /// A synthetic "rock": deterministic blotches at many scales.

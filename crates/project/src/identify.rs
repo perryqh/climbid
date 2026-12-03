@@ -90,6 +90,9 @@ pub struct Candidate {
     pub matches: usize,
     pub inliers: usize,
     pub same_rock: bool,
+    /// OpenBeta area the reference photo was tagged with, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area_uuid: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,7 +117,12 @@ pub struct Identification {
 
 impl Identification {
     pub fn matched(&self) -> bool {
-        self.candidates.iter().any(|c| c.same_rock)
+        self.best().is_some()
+    }
+
+    /// The best-matching reference that shows the same rock.
+    pub fn best(&self) -> Option<&Candidate> {
+        self.candidates.iter().find(|c| c.same_rock)
     }
 }
 
@@ -147,6 +155,7 @@ pub fn identify(
                 matches: g.pairs.len(),
                 inliers: g.global_inliers(),
                 same_rock: g.same_rock(p),
+                area_uuid: r.sidecar.photo.area_uuid.clone(),
             },
             r,
             g,
