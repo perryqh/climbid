@@ -3,6 +3,7 @@
 //! - `crag-sight check <annotations>`: validate route-line sidecars.
 //! - `crag-sight desk <photos>`: draw route lines in the browser.
 //! - `crag-sight eval-lines <photos>`: project each photo's lines onto the others and score them.
+//! - `crag-sight identify <photo>`: find which reference photo a new photo shows and draw its lines.
 
 mod check;
 mod desk;
@@ -46,6 +47,30 @@ enum Command {
         /// Feature matcher: xfeat (learned, default) or brief (baseline).
         #[arg(long, default_value = "xfeat")]
         matcher: String,
+    },
+    /// Identify the wall in a photo: match it against the annotated reference photos taken
+    /// nearby and draw their route lines onto it. Writes identify.json and overlay.jpg.
+    Identify {
+        /// The new photo (JPEG).
+        photo: PathBuf,
+        /// Reference photo folder (as for `desk`).
+        #[arg(long)]
+        photos: PathBuf,
+        #[arg(long, default_value = "annotations")]
+        annotations: PathBuf,
+        /// Where reference features are cached between runs.
+        #[arg(long, default_value = "target/feature-cache")]
+        cache: PathBuf,
+        /// Skip references farther than this from the photo's GPS, in metres.
+        #[arg(long, default_value_t = crag_sight_project::identify::RADIUS_M)]
+        radius: f64,
+        /// Use the photo's own sidecar as a reference too (by default a photo is held out
+        /// from its own identification, so reference photos can be used as tests).
+        #[arg(long)]
+        include_self: bool,
+        /// Output folder.
+        #[arg(long, default_value = "identify")]
+        out: PathBuf,
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
@@ -98,6 +123,37 @@ fn main() -> anyhow::Result<()> {
                     .unwrap_or("")
             );
             println!("\nFull report: {}", out.join("report.md").display());
+            Ok(())
+        }
+        Command::Identify {
+            photo,
+            photos,
+            annotations,
+            cache,
+            radius,
+            include_self,
+            out,
+        } => {
+            use crag_sight_project::identify;
+            let index = identify::Index::build(&photos, &annotations, &cache)?;
+            let stem = photo
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let exclude: Vec<&str> = if include_self {
+                vec![]
+            } else {
+                vec![stem.as_str()]
+            };
+            let params = crag_sight_project::transfer::Params::default();
+            let id = identify::run(&index, &photo, &exclude, radius, &out, &params)?;
+            print!("{}", identify::summary(&id));
+            println!(
+                "Wrote {} and {}",
+                out.join("identify.json").display(),
+                out.join("overlay.jpg").display()
+            );
             Ok(())
         }
         Command::Desk {
