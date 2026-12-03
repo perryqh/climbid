@@ -7,6 +7,10 @@
 # Needs ssh access as root (create-droplet.sh sets it up) and `gh` signed in to
 # GitHub, to fetch the server binary the `server` workflow built from main.
 # On first install it makes an API key and prints it once; keep it for the app.
+#
+# Google sign-in (optional): set GOOGLE_CLIENT_ID to the web OAuth client ID and
+# ALLOWED_EMAILS to a comma-separated list of invited emails; both are written to
+# the Droplet. Leave them unset on a redeploy to keep what is there.
 set -euo pipefail
 HOST=${1:?droplet ip}
 DOMAIN=${2:?domain, e.g. api.climbid.app}
@@ -39,6 +43,14 @@ rsync -a --delete \
   "$PHOTOS"/ "root@$HOST:/srv/crag-sight/photos/"
 rsync -a --delete --include='*.json' --exclude='*' \
   "$ANNOTATIONS"/ "root@$HOST:/srv/crag-sight/annotations/"
+
+if [ -n "${GOOGLE_CLIENT_ID:-}" ]; then
+  : "${ALLOWED_EMAILS:?set ALLOWED_EMAILS with GOOGLE_CLIENT_ID}"
+  echo "Turning on Google sign-in for: $ALLOWED_EMAILS"
+  echo "$ALLOWED_EMAILS" | tr ',' '\n' | $SSH "cat > /etc/crag-sight/allowed-emails && chown root:crag-sight /etc/crag-sight/allowed-emails && chmod 640 /etc/crag-sight/allowed-emails"
+  echo "SIGN_IN_ARGS=\"--google-client-id $GOOGLE_CLIENT_ID --allowed-emails /etc/crag-sight/allowed-emails\"" \
+    | $SSH "cat > /etc/crag-sight/sign-in.env && chown root:crag-sight /etc/crag-sight/sign-in.env && chmod 640 /etc/crag-sight/sign-in.env"
+fi
 
 $SSH bash -s <<'REMOTE'
 set -euo pipefail

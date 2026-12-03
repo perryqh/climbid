@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 User=crag-sight
 Group=crag-sight
+EnvironmentFile=-/etc/crag-sight/sign-in.env
 ExecStart=/usr/local/bin/crag-sight serve \
   --photos /srv/crag-sight/photos \
   --annotations /srv/crag-sight/annotations \
@@ -13,7 +14,8 @@ ExecStart=/usr/local/bin/crag-sight serve \
   --api-keys-file /etc/crag-sight/api-keys \
   --keep-dir /srv/crag-sight/kept \
   --max-inflight 1 \
-  --host 127.0.0.1 --port 8080
+  --accounts-db /srv/crag-sight/accounts.db \
+  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
