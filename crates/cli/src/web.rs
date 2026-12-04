@@ -373,10 +373,11 @@ mod tests {
     use super::*;
     use crate::auth::Accounts;
     use crate::auth::testing::{CLIENT_ID, id_token, verifier};
-    use crate::serve::tests::{assert_fits, fields, form, jpeg, near, reference};
+    use crate::serve::tests::{AT, assert_fits, fields, form, jpeg, near, reference};
     use axum::body::Body;
     use axum::http::Request;
     use climbid_engine_project::identify::Index;
+    use climbid_engine_topo::photo::PhotoFacts;
     use http_body_util::BodyExt;
     use std::path::{Path, PathBuf};
     use tower::ServiceExt;
@@ -934,6 +935,155 @@ mod tests {
         assert_eq!(v["area_uuid"], AREA);
         assert!(!v["climbs"].as_array().unwrap().is_empty());
         assert_eq!(v["photo_kept"], false);
+    }
+
+    /// `photo` with an EXIF APP1 segment holding only a GPS position, the way a
+    /// phone's camera app writes it.
+    fn with_exif_gps(photo: &[u8], [lat, lng]: [f64; 2]) -> Vec<u8> {
+        let rationals = |v: f64| {
+            let v = v.abs();
+            let (d, m) = (v.trunc(), (v.fract() * 60.0).trunc());
+            let s = ((v * 3600.0 - d * 3600.0 - m * 60.0) * 10_000.0).round() as u32;
+            [(d as u32, 1u32), (m as u32, 1), (s, 10_000)]
+        };
+        let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+            let mut e = tag.to_be_bytes().to_vec();
+            e.extend_from_slice(&kind.to_be_bytes());
+            e.extend_from_slice(&count.to_be_bytes());
+            e.extend_from_slice(&value);
+            e
+        };
+        let ascii = |c: u8| [c, 0, 0, 0];
+        // Big-endian TIFF: IFD0 at 8 (one entry pointing at the GPS IFD at 26), the
+        // GPS IFD (four entries), then latitude at 80 and longitude at 104.
+        let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+        tiff.extend_from_slice(&1u16.to_be_bytes());
+        tiff.extend(entry(0x8825, 4, 1, 26u32.to_be_bytes()));
+        tiff.extend_from_slice(&[0; 4]);
+        tiff.extend_from_slice(&4u16.to_be_bytes());
+        tiff.extend(entry(1, 2, 2, ascii(if lat < 0.0 { b'S' } else { b'N' })));
+        tiff.extend(entry(2, 5, 3, 80u32.to_be_bytes()));
+        tiff.extend(entry(3, 2, 2, ascii(if lng < 0.0 { b'W' } else { b'E' })));
+        tiff.extend(entry(4, 5, 3, 104u32.to_be_bytes()));
+        tiff.extend_from_slice(&[0; 4]);
+        assert_eq!(tiff.len(), 80);
+        for v in [lat, lng] {
+            for (n, d) in rationals(v) {
+                tiff.extend_from_slice(&n.to_be_bytes());
+                tiff.extend_from_slice(&d.to_be_bytes());
+            }
+        }
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend(tiff);
+        let mut out = photo[..2].to_vec();
+        out.extend_from_slice(&[0xFF, 0xE1]);
+        out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+        out.extend(app1);
+        out.extend_from_slice(&photo[2..]);
+        out
+    }
+
+    #[test]
+    fn the_exif_helper_writes_a_position_the_server_reads() {
+        for at in [AT, [-33.8568, 151.2153]] {
+            let facts = PhotoFacts::from_bytes(&with_exif_gps(&jpeg(7), at)).unwrap();
+            assert_eq!(facts.gps, Some(at));
+        }
+        assert_eq!(PhotoFacts::from_bytes(&jpeg(7)).unwrap().gps, None);
+    }
+
+    /// A photo chosen from the library goes up with its own EXIF and no fix from the
+    /// browser, because where the phone is now says nothing about where it was taken.
+    #[tokio::test]
+    async fn web_identify_uses_a_chosen_photos_own_location() {
+        let app = build(Opts {
+            references: true,
+            ..Default::default()
+        });
+        let c = signed_in(&app, FRIEND).await;
+        let far = [-33.8568, 151.2153]; // nowhere near any reference
+        let status = |photo: Vec<u8>, fs: Vec<(&'static str, String)>| {
+            let (app, c) = (app.clone(), c.clone());
+            async move {
+                let fs: Vec<(&str, &str)> = fs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let (s, _, body) = send(
+                    &app,
+                    identify_req(Some(&c), Some(ORIGIN), Some(&photo), &fs),
+                )
+                .await;
+                assert_eq!(s, StatusCode::OK, "{body}");
+                let v = json(&body);
+                assert_fits("IdentifyResponse", &v);
+                assert_eq!(v["photo_kept"], false);
+                v["status"].as_str().unwrap().to_string()
+            }
+        };
+        let fix = |at: [f64; 2]| {
+            vec![
+                ("lat", at[0].to_string()),
+                ("lng", at[1].to_string()),
+                ("accuracy_m", "10".to_string()),
+            ]
+        };
+
+        // The wall, taken at the wall, chosen from home: no fix sent, still a match.
+        assert_eq!(status(with_exif_gps(&jpeg(7), AT), vec![]).await, "match");
+        // Another rock with no location at all: compared against everything.
+        assert_eq!(status(jpeg(1234), vec![]).await, "no_match");
+        // Another rock whose EXIF says it was taken far away: the server believes
+        // the photo, so it says there's no coverage there, not "no match".
+        assert_eq!(
+            status(with_exif_gps(&jpeg(1234), far), vec![]).await,
+            "no_coverage"
+        );
+        // A fix in the form wins over the EXIF, as the camera flow relies on.
+        assert_eq!(
+            status(with_exif_gps(&jpeg(1234), far), fix(AT)).await,
+            "no_match"
+        );
+        assert_eq!(
+            status(with_exif_gps(&jpeg(1234), AT), fix(far)).await,
+            "no_coverage"
+        );
+    }
+
+    #[tokio::test]
+    async fn identify_page_offers_the_camera_and_the_library() {
+        let (s, _, html) = send(&server(), get("/identify", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        let input = |id: &str| {
+            let at = html
+                .find(&format!("<input id=\"{id}\""))
+                .unwrap_or_else(|| panic!("no #{id} input"));
+            html[at..at + html[at..].find('>').unwrap()].to_string()
+        };
+        let (camera, library) = (input("camera"), input("library"));
+        // capture="environment" opens the camera and skips the library, which was the bug.
+        assert!(camera.contains("capture=\"environment\""), "{camera}");
+        assert!(!library.contains("capture"), "{library}");
+        for i in [&camera, &library] {
+            assert!(
+                i.contains("type=\"file\"") && i.contains("accept=\"image/jpeg,image/*\""),
+                "{i}"
+            );
+        }
+        assert!(html.contains("for=\"camera\"") && html.contains("for=\"library\""));
+        assert!(
+            !html.contains("for=\"photo\""),
+            "the old single picker is gone"
+        );
+
+        // The script wires both, and keeps the browser's fix off a library photo.
+        let (_, _, js) = send(&server(), get("/web/identify.js", None)).await;
+        assert!(js.contains("[\"camera\", \"library\"]"));
+        assert!(js.contains("if (!fromLibrary && fix)"));
+        assert!(js.contains("if (!fromLibrary && heading != null)"));
+        // Originals stay under the server's photo limit, or get shrunk.
+        let limit = format!(
+            "MAX_ORIGINAL = {} * 1024 * 1024",
+            crate::serve::MAX_PHOTO_BYTES >> 20
+        );
+        assert!(js.contains(&limit), "{limit}");
     }
 
     #[tokio::test]

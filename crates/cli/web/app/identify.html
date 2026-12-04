@@ -12,8 +12,13 @@
 <header class="bar"><a class="brand" href="/">ClimbID</a><span id="who"></span></header>
 <main>
   <h1>Identify a wall</h1>
-  <label class="button primary" for="photo">Take or choose a photo</label>
-  <input id="photo" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <div class="buttons">
+    <label class="button primary" for="camera">Take a photo</label>
+    <label class="button" for="library">Choose a photo</label>
+  </div>
+  <!-- capture opens the camera straight away; without it the phone offers its photo library. -->
+  <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <input id="library" type="file" accept="image/jpeg,image/*" hidden>
   <p id="fix" class="muted">Location: asking…</p>
   <p id="status" role="status"></p>
   <figure id="result" hidden>

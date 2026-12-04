@@ -20,6 +20,8 @@ h1 { font-size: 22px; margin: 8px 0 16px; }
 .tile strong { display: block; font-size: 17px; }
 .tile span { color: var(--muted); font-size: 14px; }
 .button, button { font: inherit; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 12px 16px; cursor: pointer; display: inline-block; }
+.buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.buttons .button { width: 100%; text-align: center; }
 .button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); width: 100%; text-align: center; font-weight: 600; }
 button.link { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; }
 .photo-wrap { position: relative; margin: 16px 0 8px; }
