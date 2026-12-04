@@ -21,6 +21,8 @@ const climbid = {
       const msg = body && body.error ? body.error.message : `HTTP ${r.status}`;
       const e = new Error(msg);
       e.status = r.status;
+      e.code = body && body.error ? body.error.code : null;
+      e.body = body;
       e.retryAfter = Number(r.headers.get("Retry-After")) || 0;
       throw e;
     }
@@ -78,6 +80,20 @@ const climbid = {
       document.getElementById("email-again").hidden = true;
       form.querySelector("input").focus();
     });
+  },
+
+  /**
+   * After a sign-in from someone not invited yet: keeps their waiting-list token
+   * for the crag admin request page, and shows #waitlisted in place of `hide`.
+   */
+  showWaitlisted(body, hide = []) {
+    try {
+      sessionStorage.setItem("climbid.waitlist", JSON.stringify({ token: body.waitlist_token, email: body.email }));
+    } catch (_) { /* private mode: the request page will ask them to sign in again */ }
+    for (const el of hide) if (el) el.hidden = true;
+    const box = document.getElementById("waitlisted");
+    box.querySelector(".waitlisted-email").textContent = body.email;
+    box.hidden = false;
   },
 
   /** On pages that need sign-in: sends strangers to the sign-in page. */

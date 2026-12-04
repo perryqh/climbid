@@ -202,3 +202,28 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
 .auth-sent { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--tint); font-size: 14px; }
 .auth-sent.error { color: var(--error); background: color-mix(in srgb, var(--error) 8%, transparent); }
 #email-again { justify-self: center; font-size: 14px; }
+.auth-waitlisted { display: grid; gap: 10px; }
+.auth-waitlisted h2 { margin: 0; font-size: 19px; }
+.auth-waitlisted p { margin: 0; }
+.auth-waitlisted strong { overflow-wrap: anywhere; }
+.ask { display: grid; gap: 16px; }
+.ask-field { display: grid; gap: 8px; }
+.ask-field label { color: var(--muted); font-size: 14px; }
+.ask textarea, .ask input[type=search] { background: var(--bg); }
+.chip.picked { border: 1px solid var(--line); background: var(--tint); color: var(--fg); font: inherit; font-size: 14px; cursor: pointer; }
+.chips:empty { display: none; }
+.auth-waitlisted { display: grid; gap: 10px; }
+.auth-waitlisted h2 { margin: 0; font-size: 19px; }
+.auth-waitlisted p { margin: 0; }
+.auth-waitlisted strong { overflow-wrap: anywhere; }
+.ask { display: grid; gap: 16px; }
+.ask-field { display: grid; gap: 8px; }
+.ask-field label { color: var(--muted); font-size: 14px; }
+.ask textarea, .ask input[type=search] { background: var(--bg); }
+.chip.picked { border: 1px solid var(--line); background: var(--tint); color: var(--fg); font: inherit; font-size: 14px; cursor: pointer; }
+.chips:empty { display: none; }
+.waiting .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: 1 1 100%; }
+.waiting .actions .button { width: auto; padding: 8px 14px; }
+.waiting .ask-line { color: var(--fg); font-size: 14px; margin-top: 4px; }
+.waiting blockquote { margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); font-size: 14px; }
+a.button { text-decoration: none; text-align: center; }

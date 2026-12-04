@@ -45,6 +45,9 @@ pub struct GoogleClaims {
     pub email: Option<String>,
     #[serde(default)]
     pub email_verified: Option<bool>,
+    /// The account's display name, for the waiting list.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -422,6 +425,7 @@ impl Accounts {
         migrate_user_areas(&conn)?;
         crate::invites::create_tables(&conn)?;
         crate::email_link::create_tables(&conn)?;
+        crate::waitlist::create_tables(&conn)?;
         let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
             db: Mutex::new(conn),
@@ -1263,6 +1267,7 @@ mod tests {
             sub: sub.into(),
             email: Some(email.into()),
             email_verified: Some(true),
+            name: None,
         }
     }
 

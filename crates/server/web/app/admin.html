@@ -27,6 +27,11 @@
     <button type="submit" class="button primary">Invite</button>
   </form>
   <p id="error" class="error" hidden></p>
+  <section id="waiting-section" hidden>
+    <h2>Waiting list <span id="waiting-count" class="badge"></span></h2>
+    <p class="muted">People who signed in without an invite, and regular users who asked to be crag admins. Make crag admin gives them the crags they asked for.</p>
+    <ul id="waiting" class="people waiting"></ul>
+  </section>
   <h2>Invite links</h2>
   <p class="muted">Send a link to friends: whoever opens it and signs in, with Google or by email, joins. A link can't make anyone a super admin.</p>
   <form id="new-link" class="field invite links-form">

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help map your crag · ClimbID</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3ece2'/%3E%3Cg transform='translate(16 16.3) scale(.48) translate(-54 -53)'%3E%3Cpath d='M54 84C54 84 30 62 30 46a24 24 0 0 1 48 0C78 62 54 84 54 84Z' fill='%2324382e'/%3E%3Cpath d='M38 58L48 36L54 42L60 30L70 58Z' fill='%23e8c4a0'/%3E%3Cpath d='M50 57C52 51 51 47 55 42S59 35 60 32' fill='none' stroke='%23c24e2f' stroke-width='3.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#24382e">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/common.js" defer></script>
+<script src="/web/help-out.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
+<main class="auth">
+  <div class="auth-card">
+    <div class="auth-top">
+      <svg class="mountain" viewBox="0 0 100 60" aria-hidden="true"><path d="M0 60 30 15l12 14 18-27 40 58z" fill="#e8c4a0"/></svg>
+      <span class="auth-logo" aria-hidden="true"></span>
+      <h1>Help map your crag</h1>
+      <p>Crag admins add reference photos and draw route lines, so everyone's photos find the right climbs.</p>
+    </div>
+    <div class="auth-body">
+      <form id="ask" class="ask" hidden>
+        <div class="ask-field">
+          <label for="crag-search">Crags you know well</label>
+          <div id="picked" class="chips"></div>
+          <input id="crag-search" type="search" list="crag-list" placeholder="Start typing a crag" autocomplete="off">
+          <datalist id="crag-list"></datalist>
+        </div>
+        <div class="ask-field">
+          <label for="note">Anything we should know? (optional)</label>
+          <textarea id="note" rows="3" maxlength="500" placeholder="e.g. I climb at the East Bluff most weekends"></textarea>
+        </div>
+        <button type="submit" class="button primary">Ask to be a crag admin</button>
+      </form>
+      <p id="done" class="auth-sent" role="status" hidden></p>
+      <p id="ask-error" class="error" role="alert" hidden></p>
+      <p id="nope" class="auth-note" hidden></p>
+      <p><a href="/app">Back to ClimbID</a></p>
+    </div>
+  </div>
+</main>
+</body>
+</html>

@@ -160,6 +160,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .merge(crate::admin::routes())
         .merge(crate::invites::routes())
         .merge(crate::email_link::routes())
+        .merge(crate::waitlist::routes())
         .merge(crate::reports::routes())
         .merge(crate::suggest::routes())
 }
@@ -461,12 +462,15 @@ async fn sign_in(
         .sign_in
         .as_ref()
         .ok_or_else(|| ApiError::bad_request("sign-in is not set up on this server"))?;
+    let mut verified = None;
     let result = match google.verify(&req.id_token).await {
         Ok(claims) => {
             if let Some(code) = req.invite.as_deref() {
                 crate::invites::join(accounts, &claims, code)?;
             }
-            accounts.sign_in(&claims)
+            let r = accounts.sign_in(&claims);
+            verified = Some(claims);
+            r
         }
         Err(e) => Err(e),
     };
@@ -477,6 +481,24 @@ async fn sign_in(
             return Err(ApiError::unauthorized());
         }
         Err(SignInError::NotAllowed) => {
+            // A verified address that isn't invited goes on the waiting list;
+            // removed people don't (add_to_waitlist says None).
+            let c = verified.as_ref();
+            let email = c
+                .filter(|c| c.email_verified == Some(true))
+                .and_then(|c| c.email.as_deref());
+            if let Some(email) = email {
+                let name = c.and_then(|c| c.name.as_deref());
+                match accounts.add_to_waitlist(email, name, crate::waitlist::Via::Google) {
+                    Ok(Some(t)) => {
+                        eprintln!("web session: not invited; on the waiting list");
+                        let email = crate::auth::normalize_email(email).unwrap_or_default();
+                        return Ok(crate::waitlist::waitlisted(&email, &t));
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Err(ApiError::internal(e)),
+                }
+            }
             eprintln!("web session: account not invited");
             return Err(ApiError::not_allowed());
         }
@@ -1673,6 +1695,7 @@ pub(crate) mod tests {
                 sub: format!("sub-{email}"),
                 email: Some(email.into()),
                 email_verified: Some(true),
+                name: None,
             };
             accounts.sign_in(&claims).unwrap().0
         };

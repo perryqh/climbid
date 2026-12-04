@@ -10,6 +10,7 @@
 //! - [`capture`]: reference photos uploaded from the web capture page.
 //! - [`suggest`]: lines suggested by everyone, and canonical lines.
 //! - [`reports`]: problem reports from climbers.
+//! - [`waitlist`]: the waiting list and crag admin requests.
 //! - [`limit`]: rate limits.
 
 pub mod admin;
@@ -22,4 +23,5 @@ pub mod limit;
 pub mod reports;
 pub mod serve;
 pub mod suggest;
+pub mod waitlist;
 pub mod web;

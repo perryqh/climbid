@@ -4,8 +4,10 @@
 //!
 //! - `POST /web/email-link` `{"email", "invite"?}`: emails a sign-in link to an
 //!   invited address, or to a new one when `invite` is the code of a link that
-//!   still works. The answer is the same whether or not an email went out, so the
-//!   form can't be used to learn who is invited.
+//!   still works. Any other address gets a link that confirms it and puts it on
+//!   the waiting list (see `waitlist.rs`), at most [`STRANGER_LINKS_PER_DAY`] a
+//!   day between them. The answer is the same whatever happens, so the form
+//!   can't be used to learn who is invited.
 //! - `GET /signin#<token>`: the page the emailed link opens. The token stays in
 //!   the URL fragment, out of the server's logs; opening the page uses nothing,
 //!   so a mail scanner that fetches the link doesn't spend it.
@@ -16,7 +18,7 @@
 //! [`LINK_TTL_S`]. An address gets at most [`LINKS_PER_WINDOW`] links per
 //! [`WINDOW_S`]. Invite-only rules hold: a removed person gets no link, and a
 //! new address joins only through an invite link, which is used up only when
-//! the emailed link is.
+//! the emailed link is; without one it only reaches the waiting list.
 
 use crate::auth::{Accounts, GoogleClaims, REMOVED, normalize_email, now_unix, sha_hex};
 use crate::invites::{JoinError, Joining};
@@ -44,6 +46,21 @@ pub const LINK_TTL_S: i64 = 15 * 60;
 /// Links one address may be sent per window, so the form can't flood an inbox.
 pub const LINKS_PER_WINDOW: i64 = 3;
 pub const WINDOW_S: i64 = 15 * 60;
+/// Links a day to addresses that aren't invited (they lead to the waiting list),
+/// so strangers can't use up the sender's daily allowance.
+pub const STRANGER_LINKS_PER_DAY: i64 = 40;
+const DAY_S: i64 = 24 * 3600;
+
+/// What an emailed link will do, which decides what the email says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// An invited person signs in.
+    SignIn,
+    /// A new address joins through an invite link.
+    Join,
+    /// An address that isn't invited confirms itself for the waiting list.
+    Waitlist,
+}
 
 pub(crate) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -171,6 +188,11 @@ pub enum RedeemError {
     Expired,
     /// The person was removed, or the invite stopped working, after the link went out.
     NotAllowed(String),
+    /// Not invited: now on the waiting list, with a waiting-list token.
+    Waitlisted {
+        email: String,
+        token: String,
+    },
     Internal(String),
 }
 
@@ -181,9 +203,14 @@ impl From<rusqlite::Error> for RedeemError {
 }
 
 impl Accounts {
-    /// A new sign-in token for `email`, or None when it mustn't get one: not
-    /// invited (and no working invite code), removed, or sent too many lately.
-    pub fn email_link(&self, email: &str, invite: Option<&str>) -> Result<Option<String>> {
+    /// A new sign-in token for `email` and what it's for, or None when it
+    /// mustn't get one: removed, or sent too many lately. An address that isn't
+    /// invited (and has no working invite code) gets one for the waiting list.
+    pub fn email_link(
+        &self,
+        email: &str,
+        invite: Option<&str>,
+    ) -> Result<Option<(String, LinkKind)>> {
         self.email_link_at(email, invite, now_unix())
     }
 
@@ -192,7 +219,7 @@ impl Accounts {
         email: &str,
         invite: Option<&str>,
         now: i64,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, LinkKind)>> {
         let Some(email) = normalize_email(email) else {
             return Ok(None);
         };
@@ -205,16 +232,16 @@ impl Accounts {
             )
             .optional()?;
         // An invited person signs in as themselves; only a new address needs the invite.
-        let invite_sha = match role.as_deref() {
+        let (invite_sha, kind) = match role.as_deref() {
             Some(REMOVED) => return Ok(None),
-            Some(_) => None,
+            Some(_) => (None, LinkKind::SignIn),
             None => match invite
                 .map(|c| self.active_invite_hash(c, now))
                 .transpose()?
                 .flatten()
             {
-                Some(h) => Some(h),
-                None => return Ok(None),
+                Some(h) => (Some(h), LinkKind::Join),
+                None => (None, LinkKind::Waitlist),
             },
         };
         let token = crate::auth::random_hex::<32>()?;
@@ -222,7 +249,7 @@ impl Accounts {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM email_links WHERE created_unix < ?1",
-            params![now - WINDOW_S.max(LINK_TTL_S)],
+            params![now - DAY_S],
         )?;
         let recent: i64 = tx.query_row(
             "SELECT COUNT(*) FROM email_links WHERE email = ?1 AND created_unix > ?2",
@@ -232,13 +259,25 @@ impl Accounts {
         if recent >= LINKS_PER_WINDOW {
             return Ok(None);
         }
+        if kind == LinkKind::Waitlist {
+            let strangers: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM email_links l WHERE l.invite_sha256 IS NULL AND l.created_unix > ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.email = l.email)",
+                params![now - DAY_S],
+                |r| r.get(0),
+            )?;
+            if strangers >= STRANGER_LINKS_PER_DAY {
+                eprintln!("email sign-in: daily limit for addresses not invited reached");
+                return Ok(None);
+            }
+        }
         tx.execute(
             "INSERT INTO email_links (token_sha256, email, invite_sha256, created_unix, expires_unix) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![sha_hex(&token), email, invite_sha, now, now + LINK_TTL_S],
         )?;
         tx.commit()?;
-        Ok(Some(token))
+        Ok(Some((token, kind)))
     }
 
     /// Spends an emailed link: joins through its invite if it came with one, then
@@ -299,24 +338,60 @@ impl Accounts {
                 }
             }
         }
+        let waiting_email = email.clone();
         let claims = GoogleClaims {
             // Sessions name where a sign-in came from; this isn't a Google account.
             sub: format!("email:{email}"),
             email: Some(email),
             email_verified: Some(true),
+            name: None,
         };
-        self.sign_in(&claims).map_err(|e| match e {
-            crate::auth::SignInError::Internal(m) => RedeemError::Internal(m),
-            _ => RedeemError::NotAllowed("this email isn't invited to ClimbID any more".into()),
-        })
+        match self.sign_in(&claims) {
+            Ok(r) => Ok(r),
+            Err(crate::auth::SignInError::Internal(m)) => Err(RedeemError::Internal(m)),
+            Err(_) => {
+                match self.add_to_waitlist_at(
+                    &waiting_email,
+                    None,
+                    crate::waitlist::Via::Email,
+                    now,
+                ) {
+                    Ok(Some(token)) => Err(RedeemError::Waitlisted {
+                        email: waiting_email,
+                        token,
+                    }),
+                    Ok(None) => Err(RedeemError::NotAllowed(
+                        "this email isn't invited to ClimbID any more".into(),
+                    )),
+                    Err(e) => Err(RedeemError::Internal(e.to_string())),
+                }
+            }
+        }
     }
 }
 
 /// The email itself: plain text and a small HTML version, both with the link.
 pub fn sign_in_email(to: &str, link: &str) -> Email {
+    link_email(to, link, LinkKind::SignIn)
+}
+
+/// The email for a link of `kind`.
+pub fn link_email(to: &str, link: &str, kind: LinkKind) -> Email {
+    let (lead, button, subject) = match kind {
+        LinkKind::SignIn | LinkKind::Join => (
+            "Tap the button to sign in to ClimbID.",
+            "Sign in to ClimbID",
+            "Your ClimbID sign-in link",
+        ),
+        LinkKind::Waitlist => (
+            "ClimbID is invite-only for now. Tap the button to confirm this email and join the waiting list. We'll let you know when you're in.",
+            "Join the waiting list",
+            "Confirm your email for ClimbID",
+        ),
+    };
     let text = format!(
-        "Tap this link to sign in to ClimbID:\n\n{link}\n\n\
-         It works once, for the next 15 minutes. If you didn't ask to sign in, \
+        "{lead}\n\n{link}\n\n\
+         It works once, for the next 15 minutes. If you didn't ask for this, \
          you can ignore this email.\n"
     );
     let html = format!(
@@ -325,14 +400,14 @@ pub fn sign_in_email(to: &str, link: &str) -> Email {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:440px;background:#fffdf9;border:1px solid #ddd4c8;border-radius:16px;overflow:hidden">
 <tr><td style="background:#24382e;color:#f3ece2;padding:20px 22px;font-size:20px;font-weight:700">ClimbID</td></tr>
 <tr><td style="padding:22px">
-<p style="margin:0 0 18px;font-size:16px">Tap the button to sign in to ClimbID.</p>
-<p style="margin:0 0 18px"><a href="{link}" style="display:inline-block;background:#c24e2f;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:10px">Sign in to ClimbID</a></p>
-<p style="margin:0;color:#5c564e;font-size:14px">It works once, for the next 15 minutes. If you didn't ask to sign in, you can ignore this email.</p>
+<p style="margin:0 0 18px;font-size:16px">{lead}</p>
+<p style="margin:0 0 18px"><a href="{link}" style="display:inline-block;background:#c24e2f;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:10px">{button}</a></p>
+<p style="margin:0;color:#5c564e;font-size:14px">It works once, for the next 15 minutes. If you didn't ask for this, you can ignore this email.</p>
 </td></tr></table></td></tr></table></body></html>"#
     );
     Email {
         to: to.to_string(),
-        subject: "Your ClimbID sign-in link".into(),
+        subject: subject.into(),
         text,
         html,
     }
@@ -383,18 +458,18 @@ async fn request_link(
     let token = accounts
         .email_link(&email, req.invite.as_deref())
         .map_err(ApiError::internal)?;
-    if let Some(token) = token {
+    if let Some((token, kind)) = token {
         let link = format!("{}/signin#{token}", w.origins[0]);
         // Sent after answering, so how long it takes doesn't say whether it was sent.
         tokio::spawn(async move {
-            let m = sign_in_email(&email, &link);
+            let m = link_email(&email, &link, kind);
             match mailer.send(&m).await {
                 Ok(()) => eprintln!("email sign-in: link sent"),
                 Err(e) => eprintln!("email sign-in: sending failed: {e:#}"),
             }
         });
     } else {
-        eprintln!("email sign-in: no link (not invited, removed, or too many)");
+        eprintln!("email sign-in: no link (removed, or too many)");
     }
     Ok((
         StatusCode::ACCEPTED,
@@ -443,6 +518,10 @@ async fn redeem(
             ));
         }
         Err(RedeemError::NotAllowed(m)) => return Err(ApiError::forbidden(m)),
+        Err(RedeemError::Waitlisted { email, token }) => {
+            eprintln!("web session: emailed link from an address not invited; on the waiting list");
+            return Ok(crate::waitlist::waitlisted(&email, &token));
+        }
         Err(RedeemError::Internal(m)) => return Err(ApiError::internal(m)),
     };
     eprintln!("web session: signed in with an emailed link");
@@ -503,6 +582,8 @@ mod tests {
             .email_link_at(" Friend@Example.com ", None, T0)
             .unwrap()
             .expect("invited");
+        assert_eq!(t.1, LinkKind::SignIn);
+        let t = t.0;
         assert_eq!(t.len(), 64);
         let stored: String = a
             .conn()
@@ -524,7 +605,7 @@ mod tests {
     #[test]
     fn links_expire_after_fifteen_minutes() {
         let a = accounts();
-        let t = a.email_link_at(FRIEND, None, T0).unwrap().unwrap();
+        let t = a.email_link_at(FRIEND, None, T0).unwrap().unwrap().0;
         assert_eq!(
             a.redeem_email_link_at(&t, T0 + LINK_TTL_S),
             Err(RedeemError::Expired)
@@ -537,11 +618,31 @@ mod tests {
     }
 
     #[test]
-    fn strangers_and_removed_people_get_no_link() {
+    fn removed_people_get_no_link_and_strangers_get_a_waitlist_link() {
         let a = accounts();
-        assert_eq!(a.email_link_at(NEW, None, T0).unwrap(), None);
-        assert_eq!(a.email_link_at(NEW, Some("not-a-code"), T0).unwrap(), None);
+        let (t, kind) = a.email_link_at(NEW, None, T0).unwrap().expect("stranger");
+        assert_eq!(kind, LinkKind::Waitlist);
+        assert_eq!(
+            a.email_link_at(NEW, Some("not-a-code"), T0 + 1)
+                .unwrap()
+                .unwrap()
+                .1,
+            LinkKind::Waitlist
+        );
         assert_eq!(a.email_link_at("nope", None, T0).unwrap(), None);
+        // Opening it confirms the address and puts it on the waiting list.
+        match a.redeem_email_link_at(&t, T0 + 2) {
+            Err(RedeemError::Waitlisted { email, token }) => {
+                assert_eq!(email, NEW);
+                assert_eq!(
+                    a.waitlist_token_email(&token, T0 + 3).unwrap().as_deref(),
+                    Some(NEW)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(a.waitlist().unwrap()[0].via, "email");
+        assert_eq!(role(&a, NEW), None, "still not in");
         a.remove_user(PERRY, FRIEND).unwrap();
         assert_eq!(a.email_link_at(FRIEND, None, T0).unwrap(), None);
         // Even with a working invite: removed people can't come back through one.
@@ -550,13 +651,36 @@ mod tests {
     }
 
     #[test]
+    fn strangers_get_at_most_forty_links_a_day_between_them() {
+        let a = accounts();
+        for i in 0..STRANGER_LINKS_PER_DAY {
+            assert!(
+                a.email_link_at(&format!("s{i}@example.com"), None, T0)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert_eq!(a.email_link_at("late@example.com", None, T0).unwrap(), None);
+        assert!(
+            a.email_link_at(FRIEND, None, T0).unwrap().is_some(),
+            "invited people aren't held up"
+        );
+        assert!(
+            a.email_link_at("late@example.com", None, T0 + DAY_S + 1)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn a_new_address_joins_through_an_invite_only_when_the_link_is_used() {
         let a = accounts();
         let code = invite(&a);
-        let t = a
+        let (t, kind) = a
             .email_link_at(NEW, Some(&code.to_uppercase()), T0)
             .unwrap()
             .expect("invite works");
+        assert_eq!(kind, LinkKind::Join);
         assert_eq!(
             role(&a, NEW),
             None,
@@ -581,12 +705,12 @@ mod tests {
     fn an_invite_used_up_meanwhile_stops_the_link() {
         let a = accounts();
         let code = invite(&a); // one use
-        let t1 = a.email_link_at(NEW, Some(&code), T0).unwrap().unwrap();
+        let t1 = a.email_link_at(NEW, Some(&code), T0).unwrap().unwrap().0;
         let t2 = a
             .email_link_at("other@example.com", Some(&code), T0)
             .unwrap()
             .unwrap();
-        a.redeem_email_link_at(&t2, T0 + 5).unwrap();
+        a.redeem_email_link_at(&t2.0, T0 + 5).unwrap();
         assert!(matches!(
             a.redeem_email_link_at(&t1, T0 + 6),
             Err(RedeemError::NotAllowed(_))
@@ -597,7 +721,7 @@ mod tests {
     #[test]
     fn someone_removed_after_the_link_went_out_stays_out() {
         let a = accounts();
-        let t = a.email_link_at(FRIEND, None, T0).unwrap().unwrap();
+        let t = a.email_link_at(FRIEND, None, T0).unwrap().unwrap().0;
         a.remove_user(PERRY, FRIEND).unwrap();
         assert!(matches!(
             a.redeem_email_link_at(&t, T0 + 5),
@@ -634,6 +758,7 @@ mod tests {
     #[test]
     fn the_email_carries_the_link_in_both_parts() {
         let m = sign_in_email(FRIEND, "https://climbid.app/signin#abc");
+        assert_eq!(m.subject, "Your ClimbID sign-in link");
         assert_eq!(m.to, FRIEND);
         assert!(m.text.contains("https://climbid.app/signin#abc"));
         assert!(m.html.contains(r#"href="https://climbid.app/signin#abc""#));
@@ -743,7 +868,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn strangers_get_the_same_answer_and_no_email() {
+    async fn strangers_get_the_same_answer_and_a_waitlist_email() {
         let (app, outbox) = app(true);
         let (s, _, body) = send(
             &app,
@@ -756,8 +881,24 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::ACCEPTED);
         assert_eq!(json(&body), serde_json::json!({ "sent": true }));
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(outbox.0.lock().unwrap().is_empty());
+        let mail = sent(&outbox, 1).await;
+        assert_eq!(mail[0].subject, "Confirm your email for ClimbID");
+        assert!(mail[0].text.contains("waiting list"));
+        let (s, h, body) = send(
+            &app,
+            post(
+                "/web/session/email",
+                Some(ORIGIN),
+                serde_json::json!({ "token": token_in(&mail[0]) }),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(h.get(header::SET_COOKIE).is_none(), "no session");
+        let v = json(&body);
+        assert_eq!(v["waitlisted"], true);
+        assert_eq!(v["email"], NEW);
+        assert_eq!(v["waitlist_token"].as_str().unwrap().len(), 64);
     }
 
     #[tokio::test]

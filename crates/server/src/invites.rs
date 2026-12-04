@@ -604,6 +604,7 @@ mod tests {
             sub: format!("sub-{email}"),
             email: Some(email.into()),
             email_verified: Some(true),
+            name: None,
         }
     }
 
