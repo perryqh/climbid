@@ -28,7 +28,7 @@ A climber photographs a wall or boulder. The web app (installable on a phone's h
 | `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (the identify API) |
 | `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
-| `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus a pinned copy of climbid-data's `pack-v1.sql`. Tests check against them |
+| `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus a pinned copy of climbid-data's `pack-v2.sql`. Tests check against them |
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
 
@@ -60,7 +60,7 @@ The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` f
 
 ## Contracts
 
-`contracts/identify-v1.yaml` and the field export schema and example are owned here; change them in the same PR as the code. `contracts/pack-v1.sql` is a byte-identical copy of climbid-data's `pack.db` schema: `scripts/check_contracts.sh` compares it with climbid-data's main, and `--update` refreshes it. Tests read only local files, so CI never depends on the network for them.
+`contracts/identify-v1.yaml` and the field export schema and example are owned here; change them in the same PR as the code. `contracts/pack-v2.sql` is a byte-identical copy of climbid-data's `pack.db` schema: `scripts/check_contracts.sh` compares it with climbid-data's main, and `--update` refreshes it. Tests read only local files, so CI never depends on the network for them.
 
 ## Checking sidecars
 
