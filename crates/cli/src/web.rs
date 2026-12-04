@@ -4485,4 +4485,119 @@ pub(crate) mod tests {
             vec![[0.5, 0.9], [0.5 + 0.05, 0.5], [0.5 + 0.1, 0.1]]
         );
     }
+
+    #[tokio::test]
+    async fn a_crag_admin_reviews_reports_for_their_crags_only() {
+        use climbid_engine_topo::pack::testing as pk;
+        let (d, _) = suggest_server_full(true, &[("wall", 7)], true);
+        crag_admin_of(&d.server, EAST, &[pk::PARK]);
+        crag_admin_of(&d.server, "new@example.com", &[]);
+        let east = signed_in(&d.app, EAST).await;
+        let new = signed_in(&d.app, "new@example.com").await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let perry = signed_in(&d.app, PERRY).await;
+        let file = |fs: Vec<(&'static str, &'static str)>| {
+            let mut all = vec![
+                ("request_id", "3f9c2a7e61b04d0c"),
+                ("status", "match"),
+                ("what", "wrong_lines"),
+            ];
+            all.extend(fs);
+            all
+        };
+        let mut ids = std::collections::BTreeMap::new();
+        for (what, fs) in [
+            ("their wall", file(vec![("area_uuid", pk::FLATIRON)])),
+            (
+                "another crag",
+                file(vec![
+                    ("area_uuid", pk::WEST_BLUFF),
+                    ("climbs", pk::PEDESTAL_CLIMB),
+                ]),
+            ),
+            (
+                "a climb on their crag",
+                file(vec![("climbs", pk::PEDESTAL_CLIMB)]),
+            ),
+            (
+                "taken at their wall",
+                file(vec![("lat", "43.41372"), ("lng", "-89.71205")]),
+            ),
+            ("nowhere known", file(vec![])),
+        ] {
+            let (s, _, body) =
+                send(&d.app, report_req(Some(&friend), Some(ORIGIN), None, &fs)).await;
+            assert_eq!(s, StatusCode::CREATED, "{what}: {body}");
+            ids.insert(what, json(&body)["id"].as_str().unwrap().to_string());
+        }
+        let listed = |body: &str| -> Vec<String> {
+            let mut v: Vec<String> = json(body)["reports"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap().to_string())
+                .collect();
+            v.sort();
+            v
+        };
+        let mut theirs: Vec<String> =
+            ["their wall", "a climb on their crag", "taken at their wall"]
+                .iter()
+                .map(|w| ids[w].clone())
+                .collect();
+        theirs.sort();
+        let (s, _, body) = send(&d.app, get("/web/reports", Some(&east))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(listed(&body), theirs);
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&perry))).await;
+        assert_eq!(listed(&body).len(), 5, "super admins see every report");
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&new))).await;
+        assert_eq!(listed(&body), Vec::<String>::new());
+
+        let resolve = |cookie: &str, id: &str| {
+            admin_req(
+                "PUT",
+                &format!("/web/reports/{id}"),
+                Some(cookie),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "resolved": true })),
+            )
+        };
+        // Outside their crags, or nowhere known: not theirs to close or look at.
+        for what in ["another crag", "nowhere known"] {
+            let (s, _, _) = send(&d.app, resolve(&east, &ids[what])).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{what}");
+            let (s, _, _) = send(
+                &d.app,
+                get(&format!("/web/reports/{}/photo", ids[what]), Some(&east)),
+            )
+            .await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{what}");
+        }
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&perry))).await;
+        assert_eq!(listed(&body).len(), 5, "still open");
+        // Their own they close; it has no photo.
+        let (s, _, _) = send(&d.app, resolve(&east, &ids["their wall"])).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = send(
+            &d.app,
+            get(
+                &format!("/web/reports/{}/photo", ids["their wall"]),
+                Some(&east),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _, _) = send(&d.app, resolve(&east, "0123456789abcdef")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // Perry closes the rest.
+        let (s, _, _) = send(&d.app, resolve(&perry, &ids["another crag"])).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (_, _, body) = send(&d.app, get("/web/reports?all=true", Some(&east))).await;
+        assert_eq!(
+            listed(&body),
+            theirs,
+            "resolved ones too, still only theirs"
+        );
+    }
 }

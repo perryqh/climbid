@@ -5,6 +5,8 @@
 //!   status, wall, climbs), where the phone was, what's wrong and a note.
 //! - `GET /web/reports` (editors): open reports, newest first; `?all=true` adds
 //!   resolved ones.
+//!   A crag admin gets the ones for walls in their crags only, and can resolve or
+//!   see the photo of only those.
 //! - `PUT /web/reports/{id}` `{"resolved": true}` (editors): mark one done or open again.
 //! - `GET /web/reports/{id}/photo` (editors): the photo, when the climber shared it.
 //!
@@ -12,6 +14,7 @@
 //! only when the climber ticks "send my photo too" (`share_photo=true`), and only
 //! on a server with a keep folder for opted-in photos.
 
+use crate::auth::Who;
 use crate::serve::{ApiError, MAX_PHOTO_BYTES, Server, number};
 use crate::web::{asset, not_found, page, web, web_editor, web_user};
 use anyhow::{Context, Result};
@@ -230,14 +233,26 @@ impl Reports {
 
     /// Newest first; resolved ones too when `all`.
     pub fn list(&self, all: bool) -> Result<Vec<Report>> {
+        self.select("WHERE ?1 OR resolved_unix IS NULL", rusqlite::params![all])
+    }
+
+    /// One report, resolved or not.
+    pub fn get(&self, id: &str) -> Result<Option<Report>> {
+        Ok(self
+            .select("WHERE id = ?1", rusqlite::params![id])?
+            .into_iter()
+            .next())
+    }
+
+    fn select(&self, filter: &str, args: impl rusqlite::Params) -> Result<Vec<Report>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT id, created_unix, reporter, request_id, what, note, status, area_uuid,
                     climbs, lat, lng, accuracy_m, has_photo, resolved_unix, resolved_by
-             FROM reports WHERE ?1 OR resolved_unix IS NULL
-             ORDER BY created_unix DESC, rowid DESC LIMIT 500",
-        )?;
-        let rows = stmt.query_map([all], |r| {
+             FROM reports {filter}
+             ORDER BY created_unix DESC, rowid DESC LIMIT 500"
+        ))?;
+        let rows = stmt.query_map(args, |r| {
             let climbs: String = r.get(8)?;
             let climbs: Vec<String> = serde_json::from_str(&climbs).unwrap_or_default();
             Ok(Report {
@@ -416,9 +431,11 @@ async fn list(
     let Some(reports) = store(&st) else {
         return Ok(not_found());
     };
-    editor(&st, &headers, false)?;
+    let who = editor(&st, &headers, false)?;
     let all = q.is_ok_and(|Query(q)| q.all);
     let mut out = reports.list(all).map_err(ApiError::internal)?;
+    // A crag admin sees the reports for their crags only.
+    out.retain(|r| in_crags(&st, &who, r));
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         for r in &mut out {
             r.area_name = r
@@ -435,13 +452,49 @@ async fn list(
 }
 
 /// Crag admins and super admins. Reads don't need our `Origin`; writes do.
-fn editor(st: &Server, headers: &HeaderMap, write: bool) -> Result<(), ApiError> {
+fn editor(st: &Server, headers: &HeaderMap, write: bool) -> Result<Who, ApiError> {
     if write {
-        web_editor(st, headers)?;
-    } else if !web_user(st, headers, false)?.can_edit() {
+        return web_editor(st, headers);
+    }
+    let who = web_user(st, headers, false)?;
+    if !who.can_edit() {
         return Err(ApiError::not_allowed());
     }
-    Ok(())
+    Ok(who)
+}
+
+/// Whether report `r` is for a wall in `who`'s crags: the wall identify named,
+/// else the area of a climb on it, else the formation nearest the phone. A
+/// report with none of these is for super admins (and all-crag admins) only.
+fn in_crags(st: &Server, who: &Who, r: &Report) -> bool {
+    let Some(crags) = who.crags() else {
+        return false;
+    };
+    let desk = st.desk.as_ref();
+    let climbs: Vec<&str> = r.climbs.iter().map(|c| c.climb_uuid.as_str()).collect();
+    let area = match desk {
+        Some(d) => d.area_for(
+            r.area_uuid.as_deref(),
+            &climbs,
+            r.lat.zip(r.lng).map(|(a, b)| [a, b]),
+        ),
+        None => r.area_uuid.clone(),
+    };
+    crags.allows(desk.and_then(|d| d.pack()), area.as_deref())
+}
+
+/// Report `id`, if it is for `who`'s crags.
+fn report_for(st: &Server, reports: &Reports, who: &Who, id: &str) -> Result<Report, ApiError> {
+    let r = reports
+        .get(id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("no such report"))?;
+    if !in_crags(st, who, &r) {
+        return Err(ApiError::forbidden(
+            "this report is for a wall outside your crags",
+        ));
+    }
+    Ok(r)
 }
 
 #[derive(Deserialize)]
@@ -461,6 +514,7 @@ async fn resolve(
     let who = web_editor(&st, &headers)?;
     let Json(Resolve { resolved }) =
         body.map_err(|_| ApiError::bad_request("send {\"resolved\": true | false}"))?;
+    report_for(&st, reports, &who, &id)?;
     if !reports
         .resolve(&id, &who.email, resolved)
         .map_err(ApiError::internal)?
@@ -478,7 +532,8 @@ async fn photo(
     let Some(reports) = store(&st) else {
         return Ok(not_found());
     };
-    editor(&st, &headers, false)?;
+    let who = editor(&st, &headers, false)?;
+    report_for(&st, reports, &who, &id)?;
     let bytes = reports
         .photo(&id)
         .map_err(ApiError::internal)?
