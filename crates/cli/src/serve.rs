@@ -329,6 +329,17 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
 }
 
 pub fn app(server: Arc<Server>) -> Router {
+    // Canonical lines from desk saves: a climb redrawn on the desk is redrawn on
+    // the wall's other reference photos too. Weak, so the desk doesn't keep the
+    // server alive.
+    if let Some(desk) = &server.desk {
+        let weak = Arc::downgrade(&server);
+        desk.set_on_edit(Arc::new(move |id, climbs| {
+            if let Some(st) = weak.upgrade() {
+                tokio::spawn(crate::suggest::spread(st, id, Some(climbs), false));
+            }
+        }));
+    }
     Router::new()
         .route(
             "/v1/health",

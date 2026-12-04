@@ -15,7 +15,7 @@
 //! served here call them. With no `--web-origin` they all answer 404.
 
 use crate::auth::{SignInError, Who};
-use crate::serve::{ApiError, IdentifyResponse, Server, SignInRequest, identify_as};
+use crate::serve::{ApiError, IdentifyResponse, Server, identify_as};
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Query, Request, State};
@@ -158,6 +158,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/me", get(me))
         .route("/web/identify", post(identify))
         .merge(crate::admin::routes())
+        .merge(crate::invites::routes())
         .merge(crate::reports::routes())
         .merge(crate::suggest::routes())
 }
@@ -426,11 +427,20 @@ fn cookie(w: &WebConfig, value: &str, max_age: u32) -> HeaderValue {
     .expect("cookie is ASCII")
 }
 
+/// `POST /web/session`: a Google ID token, and the code of an invite link when
+/// the sign-in comes from one (see `invites.rs`).
+#[derive(Deserialize)]
+struct WebSignIn {
+    id_token: String,
+    #[serde(default)]
+    invite: Option<String>,
+}
+
 async fn sign_in(
     State(st): State<Arc<Server>>,
     peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
-    body: Result<Json<SignInRequest>, JsonRejection>,
+    body: Result<Json<WebSignIn>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Some(w) = web(&st) else {
         return Ok(not_found());
@@ -448,7 +458,12 @@ async fn sign_in(
         .as_ref()
         .ok_or_else(|| ApiError::bad_request("sign-in is not set up on this server"))?;
     let result = match google.verify(&req.id_token).await {
-        Ok(claims) => accounts.sign_in(&claims),
+        Ok(claims) => {
+            if let Some(code) = req.invite.as_deref() {
+                crate::invites::join(accounts, &claims, code)?;
+            }
+            accounts.sign_in(&claims)
+        }
         Err(e) => Err(e),
     };
     let token = match result {
@@ -653,7 +668,7 @@ async fn save_capture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::auth::Accounts;
     use crate::auth::testing::{CLIENT_ID, id_token, verifier};
@@ -666,11 +681,11 @@ mod tests {
     use std::path::{Path, PathBuf};
     use tower::ServiceExt;
 
-    const ORIGIN: &str = "https://climbid.app";
-    const EVIL: &str = "https://evil.example";
-    const PERRY: &str = "perry@example.com"; // super admin (the first editor)
-    const CRAG: &str = "crag@example.com"; // crag admin: edits, can't manage people
-    const FRIEND: &str = "friend@example.com"; // regular: identify only
+    pub(crate) const ORIGIN: &str = "https://climbid.app";
+    pub(crate) const EVIL: &str = "https://evil.example";
+    pub(crate) const PERRY: &str = "perry@example.com"; // super admin (the first editor)
+    pub(crate) const CRAG: &str = "crag@example.com"; // crag admin: edits, can't manage people
+    pub(crate) const FRIEND: &str = "friend@example.com"; // regular: identify only
     const AREA: &str = "0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10";
 
     struct Opts {
@@ -724,7 +739,7 @@ mod tests {
         crate::serve::app(Arc::new(s))
     }
 
-    fn server() -> Router {
+    pub(crate) fn server() -> Router {
         build(Opts::default())
     }
 
@@ -743,7 +758,7 @@ mod tests {
         a
     }
 
-    async fn send(app: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+    pub(crate) async fn send(app: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
         let res = app.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let headers = res.headers().clone();
@@ -751,7 +766,7 @@ mod tests {
         (status, headers, String::from_utf8_lossy(&body).into())
     }
 
-    fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
+    pub(crate) fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
         let mut b = Request::get(path);
         if let Some(c) = cookie {
             b = b.header(header::COOKIE, c);
@@ -759,7 +774,7 @@ mod tests {
         b.body(Body::empty()).unwrap()
     }
 
-    fn sign_in_body(token: &str, origin: Option<&str>) -> Request<Body> {
+    pub(crate) fn sign_in_body(token: &str, origin: Option<&str>) -> Request<Body> {
         let mut b = Request::post("/web/session").header(header::CONTENT_TYPE, "application/json");
         if let Some(o) = origin {
             b = b.header(header::ORIGIN, o);
@@ -770,18 +785,18 @@ mod tests {
         .unwrap()
     }
 
-    fn sign_in_req(email: &str, origin: Option<&str>) -> Request<Body> {
+    pub(crate) fn sign_in_req(email: &str, origin: Option<&str>) -> Request<Body> {
         sign_in_body(&id_token(email, |_| {}), origin)
     }
 
     /// Signs `email` in from our origin and returns its `name=value` cookie.
-    async fn signed_in(app: &Router, email: &str) -> String {
+    pub(crate) async fn signed_in(app: &Router, email: &str) -> String {
         let (s, h, body) = send(app, sign_in_req(email, Some(ORIGIN))).await;
         assert_eq!(s, StatusCode::OK, "{body}");
         session_cookie(&h)
     }
 
-    fn session_cookie(h: &HeaderMap) -> String {
+    pub(crate) fn session_cookie(h: &HeaderMap) -> String {
         h[header::SET_COOKIE]
             .to_str()
             .unwrap()
@@ -808,7 +823,7 @@ mod tests {
         b.body(Body::from(body)).unwrap()
     }
 
-    fn json(body: &str) -> serde_json::Value {
+    pub(crate) fn json(body: &str) -> serde_json::Value {
         serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body}"))
     }
 
@@ -3083,7 +3098,7 @@ mod tests {
 
     // ---- People (super admins) ----
 
-    fn admin_req(
+    pub(crate) fn admin_req(
         method: &str,
         path: &str,
         cookie: Option<&str>,
@@ -4399,5 +4414,75 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK);
+    }
+
+    async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+        for _ in 0..1200 {
+            if ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn a_line_moved_on_the_desk_follows_onto_matching_photos_and_leaves_the_rest() {
+        // "wall" and "twin" show the same rock; "other" doesn't.
+        let (d, _) = suggest_server_over(true, &[("wall", 7), ("twin", 7), ("other", 99)]);
+        let crag = signed_in(&d.app, CRAG).await;
+        let refs = |d: &Desk| d.server.index.read().unwrap().references.len();
+        draw(
+            &d,
+            &crag,
+            "wall",
+            &[("Left Crack", 0.3), ("Right Face", 0.6)],
+        )
+        .await;
+        wait_until("wall in the index", || refs(&d) == 1).await;
+        // Drawing Left Crack on "twin" already redraws it on "wall" (simplified to two points).
+        draw(&d, &crag, "twin", &[("Left Crack", 0.3), ("Pine", 0.7)]).await;
+        wait_until("wall's Left Crack redrawn from twin", || {
+            saved_lines(&d, "wall")[0].1.len() == 2
+        })
+        .await;
+        draw(&d, &crag, "other", &[("Left Crack", 0.2)]).await;
+        wait_until("three references", || refs(&d) == 3).await;
+
+        // Move Left Crack on "wall"; Right Face is saved again unchanged.
+        draw(
+            &d,
+            &crag,
+            "wall",
+            &[("Left Crack", 0.5), ("Right Face", 0.6)],
+        )
+        .await;
+        wait_until("twin's Left Crack to follow", || {
+            saved_lines(&d, "twin")[0].1[0][0] > 0.45
+        })
+        .await;
+        let twin = saved_lines(&d, "twin");
+        let left = &twin[0].1;
+        assert!(
+            (left[0][0] - 0.5).abs() < 0.02 && (left[0][1] - 0.9).abs() < 0.02,
+            "{left:?}"
+        );
+        assert_eq!(
+            twin[1].1,
+            vec![[0.7, 0.9], [0.7 + 0.05, 0.5], [0.7 + 0.1, 0.1]],
+            "Pine untouched"
+        );
+        // The photo that doesn't match keeps its own line, and nothing is flagged.
+        assert_eq!(
+            saved_lines(&d, "other")[0].1,
+            vec![[0.2, 0.9], [0.2 + 0.05, 0.5], [0.2 + 0.1, 0.1]]
+        );
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&crag))).await;
+        assert_eq!(json(&body)["reports"], serde_json::json!([]));
+        // The edited photo keeps exactly what was drawn on it.
+        assert_eq!(
+            saved_lines(&d, "wall")[0].1,
+            vec![[0.5, 0.9], [0.5 + 0.05, 0.5], [0.5 + 0.1, 0.1]]
+        );
     }
 }

@@ -7,6 +7,8 @@
   :root { --bg: #161615; --fg: #ecebe8; --muted: #a3a29e; --card: #22221f; --line: #3a3935; --accent: #f97316; --accent-fg: #161615; --error: #f87171; }
 }
 * { box-sizing: border-box; }
+/* `display` on .tile, button and the like would otherwise beat the hidden attribute. */
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 .bar { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; color: var(--fg); text-decoration: none; }
@@ -57,6 +59,12 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .people .crags { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .people .crags .chip { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; background: none; color: inherit; font: inherit; cursor: pointer; }
 .people .crags input[type=search] { flex: 1 1 180px; min-width: 0; }
+.people .person span { display: block; }
+.links-form > * { grid-column: 1 / -1; }
+.links li.off { opacity: .65; }
+.link-made { display: grid; gap: 8px; margin: 0 0 14px; }
+.link-made label { color: var(--muted); font-size: 14px; }
+.link-made input { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); min-width: 0; width: 100%; }
 .climb { min-width: 0; overflow-wrap: anywhere; }
 .grade { color: var(--muted); }
 a.mp { font-size: 13px; color: var(--accent); white-space: nowrap; flex-basis: 100%; padding-left: 24px; }

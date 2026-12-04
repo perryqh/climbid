@@ -33,6 +33,11 @@ pub type SaveHook = Arc<dyn Fn(String, PathBuf, Sidecar) + Send + Sync>;
 /// reference from the live index.
 pub type RemoveHook = Arc<dyn Fn(String) + Send + Sync>;
 
+/// Called after a save on the desk itself changed lines, with the photo's id and
+/// the climbs whose lines changed. The server uses it to redraw those climbs on
+/// the wall's other reference photos (canonical lines).
+pub type EditHook = Arc<dyn Fn(String, Vec<String>) + Send + Sync>;
+
 /// Where earlier versions of each sidecar go, inside the annotations folder.
 pub const HISTORY_DIR: &str = ".history";
 
@@ -113,6 +118,8 @@ pub struct State {
     keep_history: bool,
     on_save: Option<SaveHook>,
     on_remove: Option<RemoveHook>,
+    /// Set once the server around this desk exists.
+    on_edit: Mutex<Option<EditHook>>,
     /// Deleted photos, by id: off the list and out of matching, kept for a restore.
     trash: RwLock<BTreeMap<String, (PhotoEntry, Trashed)>>,
     /// Display names by id, as saved in [`NAMES_FILE`].
@@ -164,6 +171,7 @@ impl State {
             names: RwLock::new(read_names(annotations)?),
             areas: RwLock::new(book),
             writes: Mutex::default(),
+            on_edit: Mutex::default(),
         })
     }
 
@@ -176,6 +184,11 @@ impl State {
     pub fn with_on_save(mut self, hook: SaveHook) -> Self {
         self.on_save = Some(hook);
         self
+    }
+
+    /// Sets (or replaces) the hook for lines changed by a desk save.
+    pub fn set_on_edit(&self, hook: EditHook) {
+        *self.on_edit.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
     pub fn with_on_remove(mut self, hook: RemoveHook) -> Self {
@@ -704,15 +717,25 @@ async fn put_annotation(
             ));
         }
     };
+    let before = st.read_sidecar(&id).ok().flatten();
     match st.save_sidecar(&id, sidecar) {
-        Ok(Ok((sidecar, issues))) => Ok((
-            StatusCode::OK,
-            Json(SaveOut {
-                saved: true,
-                issues,
-                sidecar: Some(sidecar),
-            }),
-        )),
+        Ok(Ok((sidecar, issues))) => {
+            let changed = changed_climbs(before.as_ref(), &sidecar);
+            let hook = st.on_edit.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(hook) = hook
+                && !changed.is_empty()
+            {
+                hook(id.clone(), changed);
+            }
+            Ok((
+                StatusCode::OK,
+                Json(SaveOut {
+                    saved: true,
+                    issues,
+                    sidecar: Some(sidecar),
+                }),
+            ))
+        }
         Ok(Err(issues)) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(SaveOut {
@@ -723,6 +746,24 @@ async fn put_annotation(
         )),
         Err(e) => Err(e),
     }
+}
+
+/// Climbs drawn (two points or more) in `after` whose line is new or moved since
+/// `before`. A name, note or start/end change alone doesn't count.
+fn changed_climbs(before: Option<&Sidecar>, after: &Sidecar) -> Vec<String> {
+    after
+        .lines
+        .iter()
+        .filter(|l| l.points.len() >= 2)
+        .filter(|l| {
+            !before.is_some_and(|b| {
+                b.lines.iter().any(|o| {
+                    o.climb_uuid == l.climb_uuid && o.points == l.points && o.hidden == l.hidden
+                })
+            })
+        })
+        .map(|l| l.climb_uuid.clone())
+        .collect()
 }
 
 impl State {

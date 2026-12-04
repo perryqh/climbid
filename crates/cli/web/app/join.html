@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join ClimbID</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#24382e">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/app.css">
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script src="/web/common.js" defer></script>
+<script src="/web/join.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/">ClimbID</a><span id="who"></span></header>
+<main>
+  <section id="join" hidden>
+    <h1>You're invited to ClimbID</h1>
+    <p>Photograph a climbing wall and ClimbID shows you its climbs. Sign in with Google to join.</p>
+    <div id="google-button"></div>
+    <p id="join-error" class="error" hidden></p>
+  </section>
+  <section id="already" hidden>
+    <h1>You're already in</h1>
+    <p>You're signed in to ClimbID, so you don't need this invite.</p>
+    <a class="button primary" href="/app">Open ClimbID</a>
+  </section>
+  <section id="broken" hidden>
+    <h1>This invite link is incomplete</h1>
+    <p>Part of the link seems to be missing. Open it again from the message it came in, or ask whoever sent it for a new one.</p>
+  </section>
+</main>
+</body>
+</html>

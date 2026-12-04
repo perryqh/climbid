@@ -171,7 +171,116 @@ async function load() {
   }
   const list = document.getElementById("people");
   list.replaceChildren(...data.users.map((u) => row(u, data.me)));
+  await loadLinks();
 }
+
+// ---- Invite links ----
+
+const ROLE_NAMES = Object.fromEntries(ROLES);
+const STATUS = { expired: "Expired", used_up: "Used up", turned_off: "Turned off" };
+
+function day(unix) {
+  return new Date(unix * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function linkSummary(l) {
+  const uses = l.max_uses ? `${l.uses} of ${l.max_uses} used` : `${l.uses} used`;
+  if (l.status !== "active") return `${STATUS[l.status]} · ${uses}`;
+  const left = l.expires_unix ? Math.ceil((l.expires_unix - Date.now() / 1000) / 86400) : null;
+  const ends = left === null ? "never expires" : left <= 1 ? "expires within a day" : `expires in ${left} days`;
+  return `${uses} · ${ends}`;
+}
+
+function linkRow(l) {
+  const li = document.createElement("li");
+  if (l.status !== "active") li.className = "off";
+  const who = document.createElement("div");
+  who.className = "person";
+  const name = document.createElement("strong");
+  name.textContent = `${l.note || `Link #${l.id}`} · ${ROLE_NAMES[l.role] || l.role}`;
+  const sub = document.createElement("span");
+  sub.className = "muted";
+  sub.textContent = `${linkSummary(l)} · made ${day(l.created_unix)}`;
+  who.append(name, sub);
+  if (l.joined.length) {
+    const joined = document.createElement("span");
+    joined.className = "muted joined";
+    joined.textContent = "Joined: " + l.joined.map((j) => j.email).join(", ");
+    who.append(joined);
+  }
+  li.append(who);
+  if (l.status === "active") {
+    const off = document.createElement("button");
+    off.className = "link";
+    off.textContent = "Turn off";
+    off.addEventListener("click", async () => {
+      if (!confirm("Turn this link off? Nobody else can join with it. People who already joined stay.")) return;
+      showError("");
+      try {
+        await climbid.call(`/web/admin/invites/${l.id}`, { method: "DELETE" });
+      } catch (e) {
+        showError(e.message);
+      }
+      await loadLinks();
+    });
+    li.append(off);
+  }
+  return li;
+}
+
+async function loadLinks() {
+  try {
+    const data = await climbid.call("/web/admin/invites");
+    document.getElementById("links").replaceChildren(...data.invites.map(linkRow));
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+const numberOrNull = (v) => (v === "" ? null : Number(v));
+
+document.getElementById("new-link").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showError("");
+  try {
+    const made = await climbid.call("/web/admin/invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        role: document.getElementById("link-role").value,
+        note: document.getElementById("link-note").value.trim() || null,
+        expires_in_days: numberOrNull(document.getElementById("link-days").value),
+        max_uses: numberOrNull(document.getElementById("link-uses").value),
+      }),
+    });
+    document.getElementById("link-url").value = `${location.origin}/join#${made.code}`;
+    document.getElementById("link-made").hidden = false;
+    document.getElementById("link-share").hidden = !navigator.share;
+    document.getElementById("link-note").value = "";
+  } catch (err) {
+    showError(err.message);
+  }
+  await loadLinks();
+});
+
+document.getElementById("link-copy").addEventListener("click", async () => {
+  const input = document.getElementById("link-url");
+  const button = document.getElementById("link-copy");
+  try {
+    await navigator.clipboard.writeText(input.value);
+  } catch (_) {
+    input.select(); // no clipboard access: leave it selected to copy by hand
+    return;
+  }
+  button.textContent = "Copied";
+  setTimeout(() => { button.textContent = "Copy"; }, 2000);
+});
+
+document.getElementById("link-share").addEventListener("click", () => {
+  const url = document.getElementById("link-url").value;
+  navigator.share({ title: "Join me on ClimbID", text: "Photograph a climbing wall and see its climbs.", url })
+    .catch(() => { /* closed the share sheet */ });
+});
 
 document.getElementById("invite").addEventListener("submit", async (e) => {
   e.preventDefault();
