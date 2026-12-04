@@ -17,6 +17,7 @@ mod desk;
 mod limit;
 mod reports;
 mod serve;
+mod suggest;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -472,7 +473,21 @@ fn main() -> anyhow::Result<()> {
                                 "capture at /capture for editors: photos to {}",
                                 store.dir().display()
                             );
-                            server.with_captures(store)?
+                            // Lines from everyone: editors' apply at once, others'
+                            // wait for review with their photo in the keep folder.
+                            let db = accounts_db.with_file_name("suggestions.db");
+                            let photos = keep_dir.as_ref().map(|k| k.join("suggestions"));
+                            let suggestions = suggest::Suggestions::open(&db, photos)?;
+                            println!(
+                                "suggested lines at /suggest/: {}{}",
+                                db.display(),
+                                if suggestions.keeps_photos() {
+                                    ""
+                                } else {
+                                    ", editors only (no --keep-dir)"
+                                }
+                            );
+                            server.with_captures(store)?.with_suggestions(suggestions)?
                         }
                         None => server,
                     }

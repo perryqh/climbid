@@ -66,6 +66,8 @@ pub struct Server {
     pub(crate) captures: Option<Arc<crate::capture::Store>>,
     /// "This is wrong" reports, when configured: needs the web pages.
     pub(crate) reports: Option<Arc<crate::reports::Reports>>,
+    /// Lines suggested from the identify page, when configured: needs captures.
+    pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -111,6 +113,7 @@ impl Server {
             desk: None,
             captures: None,
             reports: None,
+            suggestions: None,
         })
     }
 
@@ -152,6 +155,14 @@ impl Server {
     pub fn with_captures(mut self, store: crate::capture::Store) -> Result<Self> {
         anyhow::ensure!(self.desk.is_some(), "capture needs the desk");
         self.captures = Some(Arc::new(store));
+        Ok(self)
+    }
+
+    /// Turns on lines from everyone (`/suggest/`, `/web/suggestions`). Suggested
+    /// photos become captures, so this needs the capture store.
+    pub fn with_suggestions(mut self, s: crate::suggest::Suggestions) -> Result<Self> {
+        anyhow::ensure!(self.captures.is_some(), "suggestions need captures");
+        self.suggestions = Some(Arc::new(s));
         Ok(self)
     }
 

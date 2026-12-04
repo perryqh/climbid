@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const DESK_JS: &str = include_str!("../web/desk.js");
-const DESK_CSS: &str = include_str!("../web/desk.css");
+pub const INDEX_HTML: &str = include_str!("../web/index.html");
+pub const DESK_JS: &str = include_str!("../web/desk.js");
+pub const DESK_CSS: &str = include_str!("../web/desk.css");
 
 /// Called after each successful save with the photo's id, its file and the saved
 /// sidecar. The server uses it to swap the reference into the live index.
@@ -377,7 +377,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .with_state(state)
 }
 
-struct ApiError(StatusCode, String);
+pub struct ApiError(StatusCode, String);
 
 impl ApiError {
     fn not_found(m: String) -> Self {
@@ -517,8 +517,8 @@ async fn put_annotation(
     UrlPath(id): UrlPath<String>,
     body: String,
 ) -> Result<(StatusCode, Json<SaveOut>), ApiError> {
-    let entry = &st.entry(&id)?;
-    let mut sidecar = match Sidecar::from_json(&body) {
+    st.entry(&id)?;
+    let sidecar = match Sidecar::from_json(&body) {
         Ok(s) => s,
         Err(e) => {
             let issue = Issue {
@@ -536,46 +536,161 @@ async fn put_annotation(
             ));
         }
     };
-    let facts = st.facts(entry)?;
-    sidecar.photo.sha256 = Some(facts.sha256.clone());
-    sidecar.updated_at = folder::now_rfc3339();
-    let ctx = validate::Context {
-        file_stem: Some(&id),
-        photo: Some(&facts),
-        pack: st.pack.as_ref(),
-    };
-    let issues = validate::validate(&sidecar, &ctx);
-    if validate::has_errors(&issues) {
-        return Ok((
+    match st.save_sidecar(&id, sidecar) {
+        Ok(Ok((sidecar, issues))) => Ok((
+            StatusCode::OK,
+            Json(SaveOut {
+                saved: true,
+                issues,
+                sidecar: Some(sidecar),
+            }),
+        )),
+        Ok(Err(issues)) => Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(SaveOut {
                 saved: false,
                 issues,
                 sidecar: None,
             }),
-        ));
+        )),
+        Err(e) => Err(e),
     }
-    let path = folder::sidecar_path(&st.annotations, &id);
-    {
-        let _w = st.lock_writes();
+}
+
+impl State {
+    /// Checks and saves `sidecar` for photo `id`, as a desk save does: stamps the
+    /// photo's hash and the time, keeps the previous version, and tells the live
+    /// index. `Ok(Err(issues))`: refused, nothing written.
+    #[allow(clippy::type_complexity)]
+    fn save_sidecar(
+        &self,
+        id: &str,
+        mut sidecar: Sidecar,
+    ) -> Result<Result<(Sidecar, Vec<Issue>), Vec<Issue>>, ApiError> {
+        let entry = &self.entry(id)?;
+        let facts = self.facts(entry)?;
+        sidecar.photo.sha256 = Some(facts.sha256.clone());
+        sidecar.updated_at = folder::now_rfc3339();
+        let ctx = validate::Context {
+            file_stem: Some(id),
+            photo: Some(&facts),
+            pack: self.pack.as_ref(),
+        };
+        let issues = validate::validate(&sidecar, &ctx);
+        if validate::has_errors(&issues) {
+            return Ok(Err(issues));
+        }
+        let path = folder::sidecar_path(&self.annotations, id);
+        let _w = self.lock_writes();
         // Deleted while this save was being checked: don't bring its sidecar back.
-        st.entry(&id)?;
-        if st.keep_history {
-            keep_previous(&st.annotations, &id, &path).map_err(ApiError::internal)?;
+        self.entry(id)?;
+        if self.keep_history {
+            keep_previous(&self.annotations, id, &path).map_err(ApiError::internal)?;
         }
         folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
-        if let Some(hook) = &st.on_save {
-            hook(id.clone(), entry.path.clone(), sidecar.clone());
+        if let Some(hook) = &self.on_save {
+            hook(id.to_string(), entry.path.clone(), sidecar.clone());
+        }
+        Ok(Ok((sidecar, issues)))
+    }
+
+    /// Saves lines for a photo from outside the desk (an approved or admin
+    /// suggestion): the photo's own template with these `lines`. `Ok(Err(issues))`
+    /// when they don't pass the checks; nothing is written then.
+    pub fn save_lines(
+        &self,
+        id: &str,
+        lines: Vec<climbid_engine_topo::format::Line>,
+    ) -> Result<Result<Vec<Issue>, Vec<Issue>>, String> {
+        let entry = self.entry(id).map_err(|e| e.1)?;
+        let facts = self.facts(&entry).map_err(|e| e.1)?;
+        let mut sidecar = match self.read_sidecar(id) {
+            Ok(Some(s)) => s,
+            _ => folder::template(&entry, &facts),
+        };
+        sidecar.lines = lines;
+        match self.save_sidecar(id, sidecar) {
+            Ok(Ok((_, issues))) => Ok(Ok(issues)),
+            Ok(Err(issues)) => Ok(Err(issues)),
+            Err(e) => Err(e.1),
         }
     }
-    Ok((
-        StatusCode::OK,
-        Json(SaveOut {
-            saved: true,
-            issues,
-            sidecar: Some(sidecar),
-        }),
-    ))
+
+    /// Checks `lines` as a sidecar for a photo that isn't on the desk yet.
+    pub fn check_lines(
+        &self,
+        photo: climbid_engine_topo::format::Photo,
+        facts: &PhotoFacts,
+        lines: Vec<climbid_engine_topo::format::Line>,
+    ) -> Vec<Issue> {
+        let id = photo.id.clone();
+        let mut s = Sidecar::new(photo, folder::now_rfc3339());
+        s.lines = lines;
+        let ctx = validate::Context {
+            file_stem: Some(&id),
+            photo: Some(facts),
+            pack: self.pack.as_ref(),
+        };
+        validate::validate(&s, &ctx)
+    }
+
+    /// The climb lists for a photo that isn't on the desk: the climbs already on
+    /// it, then by formation, as `GET api/photos/{id}/climbs` gives them. With no
+    /// `area`, the formation nearest `gps` (within [`NEAREST_AREA_M`]) stands in.
+    pub fn climbs_for(
+        &self,
+        area: Option<&str>,
+        gps: Option<[f64; 2]>,
+        on_photo: &[String],
+    ) -> PhotoClimbs {
+        let Some(pack) = &self.pack else {
+            return PhotoClimbs {
+                area_name: None,
+                tagged: vec![],
+                areas: vec![],
+            };
+        };
+        let area = area
+            .filter(|a| pack.areas.contains_key(*a))
+            .map(str::to_string)
+            .or_else(|| nearest_area(pack, gps?));
+        let mut tagged: Vec<&Climb> = on_photo.iter().filter_map(|u| pack.climbs.get(u)).collect();
+        sort_left_to_right(&mut tagged);
+        let tagged: Vec<ClimbOut> = tagged.into_iter().map(ClimbOut::from).collect();
+        let areas = groups(pack, area.as_deref(), gps, on_photo, &tagged);
+        PhotoClimbs {
+            area_name: area
+                .as_deref()
+                .and_then(|a| pack.areas.get(a))
+                .map(|a| a.name.clone()),
+            tagged,
+            areas,
+        }
+    }
+
+    /// Climbs by name, as the desk's search gives them. Empty with no pack.
+    pub fn search(&self, q: &str) -> Vec<ClimbOut> {
+        self.pack
+            .as_ref()
+            .map(|p| p.search(q, 30).into_iter().map(ClimbOut::from).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// How far from a photo a formation can be and still be offered as its own.
+pub const NEAREST_AREA_M: f64 = 400.0;
+
+/// The formation holding climbs whose position is nearest `gps`, within [`NEAREST_AREA_M`].
+fn nearest_area(pack: &Pack, gps: [f64; 2]) -> Option<String> {
+    pack.areas
+        .values()
+        .filter_map(|a| {
+            let d = climbid_engine_topo::pack::metres(gps, [a.lat?, a.lng?]);
+            (d <= NEAREST_AREA_M).then_some((a, d))
+        })
+        .filter(|(a, _)| pack.climbs.values().any(|c| c.area_uuid == a.uuid))
+        .min_by(|x, y| x.1.total_cmp(&y.1).then(x.0.uuid.cmp(&y.0.uuid)))
+        .map(|(a, _)| a.uuid.clone())
 }
 
 /// Copies the current sidecar (if any) to `.history/<id>.<UTC time>.json`.
@@ -768,7 +883,7 @@ async fn restore_photo(
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
-struct ClimbOut {
+pub struct ClimbOut {
     uuid: String,
     name: String,
     grade: Option<String>,
@@ -790,7 +905,7 @@ impl From<&Climb> for ClimbOut {
 const NEIGHBOURS: usize = 8;
 
 #[derive(Serialize)]
-struct PhotoClimbs {
+pub struct PhotoClimbs {
     area_name: Option<String>,
     /// Climbs Edit Mode tagged on this photo, left to right where OpenBeta knows the order.
     tagged: Vec<ClimbOut>,
@@ -801,7 +916,7 @@ struct PhotoClimbs {
 }
 
 #[derive(Serialize, Debug)]
-struct AreaClimbs {
+pub struct AreaClimbs {
     uuid: String,
     name: String,
     /// Why it is listed: "photo", "used" (holds a tagged or drawn climb) or "nearby".
@@ -856,15 +971,6 @@ fn area_groups(
     entry: &PhotoEntry,
     tagged: &[ClimbOut],
 ) -> Vec<AreaClimbs> {
-    let mut order: Vec<(String, &'static str, Option<f64>)> = Vec::new();
-    let mut push = |uuid: &str, reason, d| {
-        if pack.areas.contains_key(uuid) && !order.iter().any(|(u, _, _)| u == uuid) {
-            order.push((uuid.to_string(), reason, d));
-        }
-    };
-    if let Some(a) = &entry.area {
-        push(&a.uuid, "photo", None);
-    }
     // Formations of climbs already tagged or drawn on this photo.
     let drawn: Vec<String> = st
         .read_sidecar(&entry.id)
@@ -872,14 +978,45 @@ fn area_groups(
         .flatten()
         .map(|s| s.lines.into_iter().map(|l| l.climb_uuid).collect())
         .unwrap_or_default();
-    for uuid in tagged.iter().map(|c| &c.uuid).chain(&drawn) {
+    let gps = if entry.area.is_some() {
+        st.facts(entry).ok().and_then(|f| f.gps)
+    } else {
+        None
+    };
+    groups(
+        pack,
+        entry.area.as_ref().map(|a| a.uuid.as_str()),
+        gps,
+        &drawn,
+        tagged,
+    )
+}
+
+/// The climb groups: the photo's `area`, formations of the `drawn` and `tagged`
+/// climbs, then `area`'s nearest neighbours (from `gps` when known).
+fn groups(
+    pack: &Pack,
+    area: Option<&str>,
+    gps: Option<[f64; 2]>,
+    drawn: &[String],
+    tagged: &[ClimbOut],
+) -> Vec<AreaClimbs> {
+    let mut order: Vec<(String, &'static str, Option<f64>)> = Vec::new();
+    let mut push = |uuid: &str, reason, d| {
+        if pack.areas.contains_key(uuid) && !order.iter().any(|(u, _, _)| u == uuid) {
+            order.push((uuid.to_string(), reason, d));
+        }
+    };
+    if let Some(a) = area {
+        push(a, "photo", None);
+    }
+    for uuid in tagged.iter().map(|c| &c.uuid).chain(drawn) {
         if let Some(c) = pack.climbs.get(uuid) {
             push(&c.area_uuid, "used", None);
         }
     }
-    if let Some(a) = &entry.area {
-        let gps = st.facts(entry).ok().and_then(|f| f.gps);
-        for (n, d) in pack.neighbours(&a.uuid, gps, NEIGHBOURS) {
+    if let Some(a) = area {
+        for (n, d) in pack.neighbours(a, gps, NEIGHBOURS) {
             push(&n.uuid, "nearby", d);
         }
     }

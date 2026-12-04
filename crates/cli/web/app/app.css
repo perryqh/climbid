@@ -77,3 +77,6 @@ h2 { font-size: 19px; margin: 12px 0 2px; }
 .reports p { margin: 4px 0; }
 .reports blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--line); }
 .report-photo img { max-width: 100%; border-radius: 8px; margin: 6px 0; }
+.lines-open { display: inline-block; margin: 8px 8px 8px 0; }
+.suggestion .photo-wrap { max-width: 640px; }
+.suggestion .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

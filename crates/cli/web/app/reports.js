@@ -82,8 +82,74 @@ async function load() {
   }
 }
 
+// ---- Suggested lines ----
+
+const ANSWER = { match: "after a match", no_match: "after no match", no_coverage: "where there were no reference photos" };
+
+async function decide(id, what) {
+  showError("");
+  try {
+    await climbid.call(`/web/suggestions/${encodeURIComponent(id)}/${what}`, { method: "POST" });
+  } catch (e) {
+    showError(e.message);
+  }
+  await loadSuggestions();
+}
+
+function suggestionRow(s) {
+  const li = el("li", { className: `suggestion${s.state === "pending" ? "" : " resolved"}` });
+  const when = new Date(s.created_unix * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const n = s.lines.length;
+  li.append(el("strong", { textContent: `${n} line${n === 1 ? "" : "s"}${s.area_name ? ` near ${s.area_name}` : ""}` }));
+  li.append(el("span", { className: "muted", textContent: ` · ${when} · ${s.suggester}` }));
+  li.append(el("p", { className: "muted", textContent: `Drawn ${ANSWER[s.answer] || s.answer} · request ${s.request_id}` }));
+  if (s.state === "pending") {
+    const img = el("img", { alt: "The climber's photo", loading: "lazy", src: `/web/suggestions/${encodeURIComponent(s.id)}/photo` });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 1 1");
+    svg.setAttribute("preserveAspectRatio", "none");
+    // drawAnswer (store.js) draws an identify answer; these lines are the same shape.
+    const list = el("ol", { className: "climbs" });
+    drawAnswer({
+      area_name: s.area_name,
+      climbs: s.lines.map((l) => {
+        const dashed = l.points.slice(1).map(() => false);
+        for (const [a, b] of l.hidden || []) for (let i = a; i < b; i++) dashed[i] = true;
+        return { climb_uuid: l.climb_uuid, name: l.climb_name, tier: "solid", line: { points: l.points, dashed } };
+      }),
+    }, svg, list);
+    li.append(el("div", { className: "photo-wrap" }, img, svg), list);
+    const ok = el("button", { type: "button", className: "button primary", textContent: "Approve" });
+    ok.addEventListener("click", () => decide(s.id, "approve"));
+    const no = el("button", { type: "button", className: "button", textContent: "Reject and delete photo" });
+    no.addEventListener("click", () => {
+      if (confirm("Reject these lines? The climber's photo is deleted.")) decide(s.id, "reject");
+    });
+    li.append(el("div", { className: "actions" }, ok, no));
+  } else {
+    const verb = s.state === "approved" ? "Approved" : "Rejected";
+    const extra = s.state === "approved" ? `, reference photo ${s.id}` : ", photo deleted";
+    li.append(el("p", { className: "muted", textContent: `${verb} by ${s.decided_by || "someone"}${extra}` }));
+  }
+  return li;
+}
+
+async function loadSuggestions() {
+  const all = document.getElementById("show-decided").checked;
+  try {
+    const { suggestions } = await climbid.call(`/web/suggestions${all ? "?all=true" : ""}`);
+    document.getElementById("suggestions").replaceChildren(...suggestions.map(suggestionRow));
+    document.getElementById("no-suggestions").hidden = suggestions.length > 0;
+  } catch (e) {
+    // A server without suggestions turned on answers 404: say nothing.
+    if (e.status !== 404) showError(e.message);
+    document.getElementById("no-suggestions").hidden = false;
+  }
+}
+
 (async () => {
   if (!(await climbid.requireSignIn({ editor: true }))) return;
   document.getElementById("show-all").addEventListener("change", load);
-  await load();
+  document.getElementById("show-decided").addEventListener("change", loadSuggestions);
+  await Promise.all([loadSuggestions(), load()]);
 })();

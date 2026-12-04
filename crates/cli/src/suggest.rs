@@ -1,0 +1,874 @@
+//! Lines from everyone: after any identify answer (a match or not), a climber can
+//! draw or fix the lines on the photo they just took, in a cut-down desk at
+//! `/suggest/` that shows only that photo.
+//!
+//! - Crag admins and super admins: the photo becomes a reference photo with those
+//!   lines straight away, like a capture plus a desk save. Identify uses it within
+//!   seconds.
+//! - Everyone else: it waits as a suggestion until a crag admin or super admin
+//!   approves it (then the same happens) or rejects it (then the photo is deleted).
+//!
+//! Privacy: lines on a photo are no use without the photo, so a suggestion always
+//! keeps it. The page asks first, and the server refuses a suggestion without
+//! `consent=true` before it looks at the photo. Pending photos sit in the keep
+//! folder (`<keep-dir>/suggestions/`); a server without one takes suggestions
+//! from editors only. A rejected suggestion's photo is deleted.
+//!
+//! Routes:
+//! - `GET /suggest/` (anyone signed in): the page. It reads the photo and the answer
+//!   from the phone's identify history, so nothing is uploaded until Send.
+//! - `GET /suggest/api/climbs?q=` and `GET /suggest/api/near?area=&lat=&lng=&on=`
+//!   (anyone signed in): the climb lists the editor offers.
+//! - `POST /web/suggestions` (anyone signed in): photo, lines and consent.
+//! - `GET /web/suggestions` (editors): pending ones; `?all=true` adds decided ones.
+//! - `GET /web/suggestions/{id}/photo` (editors): a pending suggestion's photo.
+//! - `POST /web/suggestions/{id}/approve` and `/reject` (editors).
+
+use crate::capture::{NewCapture, SaveError, Saved, Target, now_millis};
+use crate::serve::{ApiError, MAX_PHOTO_BYTES, Server, number};
+use crate::web::{asset, not_found, web, web_editor, web_user};
+use anyhow::{Context, Result};
+use axum::extract::multipart::{Multipart, MultipartRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use climbid_engine_topo::folder;
+use climbid_engine_topo::format::{Line, Photo, Role};
+use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::validate::{self, Issue};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// The desk page, marked so its script runs the one-photo suggest mode.
+static SUGGEST_HTML: LazyLock<&'static str> = LazyLock::new(|| {
+    let html = crate::desk::INDEX_HTML
+        .replace("<body>", "<body data-mode=\"suggest\">")
+        .replace(
+            "<title>climbid-engine desk</title>",
+            "<title>Add or fix lines · ClimbID</title>",
+        );
+    Box::leak(html.into_boxed_str())
+});
+
+/// At most this many lines in one suggestion, and points in one line.
+const MAX_LINES: usize = 60;
+const MAX_POINTS: usize = 200;
+
+pub fn routes() -> Router<Arc<Server>> {
+    Router::new()
+        .route(
+            "/suggest",
+            get(|| async { Redirect::permanent("/suggest/") }),
+        )
+        .route("/suggest/", get(page))
+        .route(
+            "/suggest/desk.js",
+            get(|s| asset(s, "text/javascript", crate::desk::DESK_JS)),
+        )
+        .route(
+            "/suggest/desk.css",
+            get(|s| asset(s, "text/css", crate::desk::DESK_CSS)),
+        )
+        .route("/suggest/api/climbs", get(search_climbs))
+        .route("/suggest/api/near", get(near_climbs))
+        .route("/web/suggestions", post(create).get(list))
+        .route("/web/suggestions/{id}/photo", get(photo))
+        .route("/web/suggestions/{id}/approve", post(approve))
+        .route("/web/suggestions/{id}/reject", post(reject))
+}
+
+/// Pending suggestions in SQLite, and their photos as `<photos>/<id>.jpg`.
+pub struct Suggestions {
+    db: Mutex<Connection>,
+    /// None: no keep folder, so only editors' suggestions (applied at once) are taken.
+    photos: Option<PathBuf>,
+}
+
+/// One suggestion as the list shows it.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Suggestion {
+    /// Also the reference photo's id once approved.
+    pub id: String,
+    pub created_unix: i64,
+    pub suggester: String,
+    pub request_id: String,
+    /// What identify answered: match, no_match or no_coverage.
+    pub answer: String,
+    pub area_uuid: Option<String>,
+    /// Filled from the pack when the server has one.
+    pub area_name: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub lines: Vec<Line>,
+    /// pending, approved or rejected.
+    pub state: String,
+    pub decided_unix: Option<i64>,
+    pub decided_by: Option<String>,
+}
+
+/// What's kept to apply a suggestion later.
+struct Pending {
+    capture: NewCapture,
+    lines: Vec<Line>,
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
+impl Suggestions {
+    pub fn open(db: &std::path::Path, photos: Option<PathBuf>) -> Result<Self> {
+        let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS suggestions (
+               id           TEXT PRIMARY KEY,
+               created_unix INTEGER NOT NULL,
+               suggester    TEXT NOT NULL,
+               request_id   TEXT NOT NULL,
+               answer       TEXT NOT NULL,
+               area_uuid    TEXT,
+               capture      TEXT NOT NULL,
+               width        INTEGER NOT NULL,
+               height       INTEGER NOT NULL,
+               lines        TEXT NOT NULL,
+               state        TEXT NOT NULL,
+               decided_unix INTEGER,
+               decided_by   TEXT
+             );",
+        )?;
+        Ok(Self {
+            db: Mutex::new(conn),
+            photos,
+        })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn keeps_photos(&self) -> bool {
+        self.photos.is_some()
+    }
+
+    fn photo_path(&self, id: &str) -> Option<PathBuf> {
+        self.photos.as_ref().map(|d| d.join(format!("{id}.jpg")))
+    }
+
+    /// Stores a pending suggestion and its photo. False when one with this id is
+    /// already there (a retry), which changes nothing.
+    fn add(&self, s: &Suggestion, capture: &NewCapture, photo: &[u8]) -> Result<bool> {
+        let path = self
+            .photo_path(&s.id)
+            .context("no folder for suggestion photos")?;
+        let conn = self.conn();
+        let have: Option<String> = conn
+            .query_row("SELECT id FROM suggestions WHERE id = ?1", [&s.id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if have.is_some() {
+            return Ok(false);
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let tmp = path.with_extension("jpg.tmp");
+        std::fs::write(&tmp, photo)?;
+        std::fs::rename(&tmp, &path)?;
+        conn.execute(
+            "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
+                                      capture, width, height, lines, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending')",
+            params![
+                s.id,
+                s.created_unix,
+                s.suggester,
+                s.request_id,
+                s.answer,
+                s.area_uuid,
+                serde_json::to_string(capture)?,
+                s.width,
+                s.height,
+                serde_json::to_string(&s.lines)?,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Newest first; decided ones too when `all`.
+    pub fn list(&self, all: bool) -> Result<Vec<Suggestion>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
+                    lines, state, decided_unix, decided_by
+             FROM suggestions WHERE ?1 OR state = 'pending'
+             ORDER BY created_unix DESC, rowid DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([all], |r| {
+            let lines: String = r.get(8)?;
+            Ok(Suggestion {
+                id: r.get(0)?,
+                created_unix: r.get(1)?,
+                suggester: r.get(2)?,
+                request_id: r.get(3)?,
+                answer: r.get(4)?,
+                area_uuid: r.get(5)?,
+                area_name: None,
+                width: r.get(6)?,
+                height: r.get(7)?,
+                lines: serde_json::from_str(&lines).unwrap_or_default(),
+                state: r.get(9)?,
+                decided_unix: r.get(10)?,
+                decided_by: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A pending suggestion's capture details and lines.
+    fn pending(&self, id: &str) -> Result<Option<Pending>> {
+        let row: Option<(String, String)> = self
+            .conn()
+            .query_row(
+                "SELECT capture, lines FROM suggestions WHERE id = ?1 AND state = 'pending'",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((capture, lines)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Pending {
+            capture: serde_json::from_str(&capture)?,
+            lines: serde_json::from_str(&lines)?,
+        }))
+    }
+
+    /// The photo of a pending suggestion.
+    pub fn photo(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let pending: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM suggestions WHERE id = ?1 AND state = 'pending'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let (Some(_), Some(path)) = (pending, self.photo_path(id)) else {
+            return Ok(None);
+        };
+        match std::fs::read(path) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Records the decision and deletes the pending photo: an approved one now
+    /// lives with the reference photos, a rejected one isn't kept at all.
+    fn decide(&self, id: &str, by: &str, state: &str) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE suggestions SET state = ?2, decided_unix = ?3, decided_by = ?4
+             WHERE id = ?1 AND state = 'pending'",
+            params![id, state, now_unix(), by],
+        )?;
+        if n == 1
+            && let Some(path) = self.photo_path(id)
+        {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("deleting {}", path.display())),
+            }
+        }
+        Ok(n == 1)
+    }
+}
+
+fn store(st: &Server) -> Option<&Suggestions> {
+    web(st)?;
+    st.desk.as_ref()?;
+    st.captures.as_ref()?;
+    st.suggestions.as_deref()
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn page(s: State<Arc<Server>>, headers: HeaderMap) -> Response {
+    if store(&s).is_none() {
+        return not_found();
+    }
+    // Signed out: the sign-in page, as for the desk.
+    if web_user(&s, &headers, false).is_err() {
+        return Redirect::to(crate::web::APP_HOME).into_response();
+    }
+    crate::web::page(s, &SUGGEST_HTML).await
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn search_climbs(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    Query(q): Query<SearchQuery>,
+) -> Result<Response, ApiError> {
+    if store(&st).is_none() {
+        return Ok(not_found());
+    }
+    web_user(&st, &headers, false)?;
+    let desk = st.desk.as_ref().expect("store() checked");
+    Ok(no_store(Json(desk.search(&q.q)).into_response()))
+}
+
+#[derive(Deserialize)]
+struct NearQuery {
+    area: Option<String>,
+    lat: Option<f64>,
+    lng: Option<f64>,
+    /// Climbs already on the photo, comma separated.
+    #[serde(default)]
+    on: String,
+}
+
+async fn near_climbs(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    Query(q): Query<NearQuery>,
+) -> Result<Response, ApiError> {
+    if store(&st).is_none() {
+        return Ok(not_found());
+    }
+    web_user(&st, &headers, false)?;
+    let desk = st.desk.as_ref().expect("store() checked");
+    let on: Vec<String> =
+        q.on.split(',')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .take(MAX_LINES)
+            .map(str::to_string)
+            .collect();
+    let gps = q
+        .lat
+        .zip(q.lng)
+        .filter(|(a, b)| (-90.0..=90.0).contains(a) && (-180.0..=180.0).contains(b))
+        .map(|(a, b)| [a, b]);
+    let out = desk.climbs_for(q.area.as_deref(), gps, &on);
+    Ok(no_store(Json(out).into_response()))
+}
+
+#[derive(Serialize)]
+struct Created {
+    id: String,
+    /// applied (an editor's: a reference photo now) or pending (waits for review).
+    state: &'static str,
+    issues: Vec<Issue>,
+}
+
+/// What the page sends besides the photo.
+#[derive(Default)]
+struct Form {
+    capture: NewCapture,
+    captured_at: Option<i64>,
+    request_id: String,
+    answer: String,
+    area_uuid: Option<String>,
+    lines: Option<Vec<Line>>,
+    consent: bool,
+}
+
+async fn create(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    mp: Result<Multipart, MultipartRejection>,
+) -> Result<Response, ApiError> {
+    let Some(suggestions) = store(&st) else {
+        return Ok(not_found());
+    };
+    let who = web_user(&st, &headers, true)?;
+    // Shares the account's identify bucket, so a loop can't fill the disk.
+    let key: [u8; 32] = Sha256::digest(format!("google:{}", who.sub).as_bytes()).into();
+    st.take(key, Instant::now())
+        .map_err(ApiError::rate_limited)?;
+    if !who.can_edit() && !suggestions.keeps_photos() {
+        return Err(ApiError::forbidden(
+            "this server can't keep photos, so it takes lines from crag admins only",
+        ));
+    }
+    let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let mut f = Form::default();
+    let mut photo: Option<Vec<u8>> = None;
+    while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "photo" {
+            let bytes = field.bytes().await.map_err(ApiError::multipart)?;
+            if bytes.len() > MAX_PHOTO_BYTES {
+                return Err(ApiError::too_large());
+            }
+            photo = Some(bytes.to_vec());
+            continue;
+        }
+        let text = field.text().await.map_err(ApiError::multipart)?;
+        let t = text.trim();
+        match name.as_str() {
+            // Only an explicit "true" lets the server keep the photo.
+            "consent" => f.consent = t == "true",
+            "client_id" => f.capture.client_id = t.to_string(),
+            "captured_at_millis" => {
+                f.captured_at = Some(t.parse().map_err(|_| {
+                    ApiError::bad_request("captured_at_millis is not a whole number")
+                })?);
+            }
+            "request_id" => f.request_id = t.to_string(),
+            "answer" => f.answer = t.to_string(),
+            "area_uuid" if !t.is_empty() => f.area_uuid = Some(t.to_string()),
+            "lat" => f.capture.lat = Some(number("lat", t, -90.0, 90.0)?),
+            "lng" => f.capture.lng = Some(number("lng", t, -180.0, 180.0)?),
+            "accuracy_m" => f.capture.accuracy_m = Some(number("accuracy_m", t, 0.0, 1e7)?),
+            "heading_deg" => f.capture.heading_deg = Some(number("heading_deg", t, 0.0, 360.0)?),
+            "lines" => {
+                f.lines = Some(
+                    serde_json::from_str(t)
+                        .map_err(|e| ApiError::bad_request(format!("lines: {e}")))?,
+                );
+            }
+            _ => {} // Unknown fields are ignored, so the page can send more later.
+        }
+    }
+    if !f.consent {
+        // Nothing is kept, or even looked at, without the climber's yes.
+        return Err(ApiError::bad_request(
+            "a suggestion keeps the photo, so it needs consent=true",
+        ));
+    }
+    let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
+    let lines = f.lines.take().unwrap_or_default();
+    if lines.len() > MAX_LINES || lines.iter().any(|l| l.points.len() > MAX_POINTS) {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_LINES} lines of {MAX_POINTS} points"
+        )));
+    }
+    if !token_ok(&f.request_id, 64) {
+        return Err(ApiError::bad_request("request_id is missing or malformed"));
+    }
+    if !matches!(f.answer.as_str(), "match" | "no_match" | "no_coverage") {
+        return Err(ApiError::bad_request(
+            "answer must be match, no_match or no_coverage",
+        ));
+    }
+    if f.area_uuid
+        .as_deref()
+        .is_some_and(|a| !validate::is_uuid(a))
+    {
+        return Err(ApiError::bad_request("area_uuid is not a UUID"));
+    }
+    f.capture.captured_at_millis = f
+        .captured_at
+        .ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
+    f.capture.shot_type = Some("wide".into());
+    f.capture.targets = targets(&st, f.area_uuid.as_deref(), &lines);
+    f.capture
+        .check(now_millis())
+        .map_err(ApiError::bad_request)?;
+    let facts = photo
+        .starts_with(&[0xFF, 0xD8, 0xFF])
+        .then(|| PhotoFacts::from_bytes(&photo).ok())
+        .flatten()
+        .ok_or_else(|| ApiError::bad_request("the photo must be a readable JPEG"))?;
+    climbid_engine_topo::photo::check_pixels(facts.raw_width, facts.raw_height)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let id = f.capture.id();
+    let desk = st.desk.clone().expect("store() checked");
+
+    // Check the lines before anything is written.
+    let sidecar_photo = Photo {
+        id: id.clone(),
+        sha256: Some(facts.sha256.clone()),
+        width: facts.width,
+        height: facts.height,
+        captured_at: Some(folder::rfc3339(
+            f.capture.captured_at_millis.div_euclid(1000),
+        )),
+        gps: facts
+            .gps
+            .or(f.capture.lat.zip(f.capture.lng).map(|(a, b)| [a, b])),
+        area_uuid: f.area_uuid.clone(),
+        role: Role::Reference,
+    };
+    let issues = desk.check_lines(sidecar_photo, &facts, lines.clone());
+    if validate::has_errors(&issues) {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(Created {
+                id,
+                state: "refused",
+                issues,
+            }),
+        )
+            .into_response());
+    }
+
+    if who.can_edit() {
+        let issues = apply(&st, f.capture, photo, lines).await?;
+        eprintln!("suggest {id}: applied by an editor");
+        return Ok((
+            StatusCode::CREATED,
+            Json(Created {
+                id,
+                state: "applied",
+                issues,
+            }),
+        )
+            .into_response());
+    }
+    let s = Suggestion {
+        id: id.clone(),
+        created_unix: now_unix(),
+        suggester: who.email.clone(),
+        request_id: f.request_id,
+        answer: f.answer,
+        area_uuid: f.area_uuid,
+        area_name: None,
+        width: facts.width,
+        height: facts.height,
+        lines,
+        state: "pending".into(),
+        decided_unix: None,
+        decided_by: None,
+    };
+    let created = suggestions
+        .add(&s, &f.capture, &photo)
+        .map_err(ApiError::internal)?;
+    eprintln!("suggest {id}: pending review (new: {created})");
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(Created {
+            id,
+            state: "pending",
+            issues,
+        }),
+    )
+        .into_response())
+}
+
+/// Ids, uuids and codes: short, and nothing that could be a path or markup.
+fn token_ok(s: &str, max: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
+/// The capture's tags: its wall and the climbs drawn on it, so the desk lists
+/// them like any capture's.
+fn targets(st: &Server, area: Option<&str>, lines: &[Line]) -> Vec<Target> {
+    let pack = st.desk.as_ref().and_then(|d| d.pack());
+    let mut out = Vec::new();
+    if let Some(a) = area {
+        let name = pack
+            .and_then(|p| p.areas.get(a))
+            .map_or_else(|| a.to_string(), |x| x.name.clone());
+        out.push(Target {
+            uuid: a.to_string(),
+            kind: "area".into(),
+            name,
+        });
+    }
+    for l in lines {
+        if out.len() >= crate::capture::MAX_TARGETS || l.climb_uuid.len() > 64 {
+            continue;
+        }
+        if out.iter().any(|t| t.uuid == l.climb_uuid) {
+            continue;
+        }
+        let name = pack
+            .and_then(|p| p.climbs.get(&l.climb_uuid))
+            .map_or_else(|| l.climb_name.clone(), |c| c.name.clone());
+        out.push(Target {
+            uuid: l.climb_uuid.clone(),
+            kind: "climb".into(),
+            name: name.chars().take(200).collect(),
+        });
+    }
+    out
+}
+
+/// Makes the photo a reference photo with these lines: saved like a capture, then
+/// its sidecar like a desk save, which swaps it into the live index.
+async fn apply(
+    st: &Server,
+    capture: NewCapture,
+    photo: Vec<u8>,
+    lines: Vec<Line>,
+) -> Result<Vec<Issue>, ApiError> {
+    let (Some(store), Some(desk)) = (st.captures.clone(), st.desk.clone()) else {
+        return Err(ApiError::not_found("suggestions are off"));
+    };
+    let id = capture.id();
+    let saved = tokio::task::spawn_blocking(move || store.save(&capture, &photo))
+        .await
+        .map_err(ApiError::internal)?;
+    match saved {
+        Ok(Saved::Created(entry)) => desk.add_photo(entry),
+        Ok(Saved::Again(entry)) => {
+            if !desk.has_photo(&id) {
+                desk.add_photo(entry);
+            }
+        }
+        Err(SaveError::Conflict) => {
+            return Err(ApiError::conflict(format!(
+                "{id} is already a different photo"
+            )));
+        }
+        Err(SaveError::Internal(e)) => return Err(ApiError::internal(e)),
+    }
+    if !desk.has_photo(&id) {
+        return Err(ApiError::conflict(format!(
+            "{id} was deleted on the desk; restore it there"
+        )));
+    }
+    let d = desk.clone();
+    let saved = tokio::task::spawn_blocking(move || d.save_lines(&id, lines))
+        .await
+        .map_err(ApiError::internal)?;
+    match saved {
+        Ok(Ok(issues)) => Ok(issues),
+        Ok(Err(issues)) => Err(ApiError::bad_request(
+            issues
+                .iter()
+                .map(|i| format!("{}: {}", i.at, i.message))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )),
+        Err(e) => Err(ApiError::internal(e)),
+    }
+}
+
+/// Crag admins and super admins. Reads don't need our `Origin`; writes do.
+fn editor(st: &Server, headers: &HeaderMap, write: bool) -> Result<String, ApiError> {
+    if write {
+        return Ok(web_editor(st, headers)?.email);
+    }
+    let who = web_user(st, headers, false)?;
+    if who.can_edit() {
+        Ok(who.email)
+    } else {
+        Err(ApiError::not_allowed())
+    }
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Serialize)]
+struct ListOut {
+    suggestions: Vec<Suggestion>,
+}
+
+async fn list(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    q: Result<Query<ListQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Some(suggestions) = store(&st) else {
+        return Ok(not_found());
+    };
+    editor(&st, &headers, false)?;
+    let all = q.is_ok_and(|Query(q)| q.all);
+    let mut out = suggestions.list(all).map_err(ApiError::internal)?;
+    if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
+        for s in &mut out {
+            s.area_name = s
+                .area_uuid
+                .as_deref()
+                .and_then(|a| pack.areas.get(a))
+                .map(|a| a.name.clone());
+        }
+    }
+    Ok(no_store(Json(ListOut { suggestions: out }).into_response()))
+}
+
+async fn photo(
+    State(st): State<Arc<Server>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(suggestions) = store(&st) else {
+        return Ok(not_found());
+    };
+    editor(&st, &headers, false)?;
+    let bytes = suggestions
+        .photo(&id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("no pending suggestion with a photo"))?;
+    let mut r = bytes.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(r)
+}
+
+#[derive(Serialize)]
+struct Decided {
+    id: String,
+    state: &'static str,
+}
+
+async fn approve(
+    State(st): State<Arc<Server>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(suggestions) = store(&st) else {
+        return Ok(not_found());
+    };
+    let by = editor(&st, &headers, true)?;
+    let pending = suggestions
+        .pending(&id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("no pending suggestion"))?;
+    let photo = suggestions
+        .photo(&id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("the suggestion's photo is missing"))?;
+    apply(&st, pending.capture, photo, pending.lines).await?;
+    suggestions
+        .decide(&id, &by, "approved")
+        .map_err(ApiError::internal)?;
+    eprintln!("suggest {id}: approved");
+    Ok(Json(Decided {
+        id,
+        state: "approved",
+    })
+    .into_response())
+}
+
+async fn reject(
+    State(st): State<Arc<Server>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(suggestions) = store(&st) else {
+        return Ok(not_found());
+    };
+    let by = editor(&st, &headers, true)?;
+    if !suggestions
+        .decide(&id, &by, "rejected")
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::not_found("no pending suggestion"));
+    }
+    eprintln!("suggest {id}: rejected, photo deleted");
+    Ok(Json(Decided {
+        id,
+        state: "rejected",
+    })
+    .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn suggestion(id: &str) -> Suggestion {
+        Suggestion {
+            id: id.into(),
+            created_unix: now_unix(),
+            suggester: "friend@example.com".into(),
+            request_id: "3f9c2a7e61b04d0c".into(),
+            answer: "no_match".into(),
+            area_uuid: None,
+            area_name: None,
+            width: 64,
+            height: 48,
+            lines: vec![],
+            state: "pending".into(),
+            decided_unix: None,
+            decided_by: None,
+        }
+    }
+
+    fn capture() -> NewCapture {
+        NewCapture {
+            client_id: "k3x9q2m7".into(),
+            captured_at_millis: 1_764_806_400_000,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stores_lists_and_deletes_the_photo_once_decided() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("p");
+        let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
+        assert!(
+            s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap()
+        );
+        assert!(
+            !s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap()
+        );
+        assert!(
+            s.add(&suggestion("b"), &capture(), b"\xFF\xD8\xFFb")
+                .unwrap()
+        );
+        assert_eq!(s.list(false).unwrap().len(), 2);
+        assert_eq!(
+            s.photo("a").unwrap().as_deref(),
+            Some(&b"\xFF\xD8\xFFa"[..])
+        );
+        assert!(s.pending("a").unwrap().is_some());
+
+        assert!(s.decide("a", "crag@example.com", "rejected").unwrap());
+        assert!(!s.decide("a", "crag@example.com", "approved").unwrap());
+        assert!(!photos.join("a.jpg").exists());
+        assert_eq!(s.photo("a").unwrap(), None);
+        assert!(s.pending("a").unwrap().is_none());
+        let open: Vec<_> = s.list(false).unwrap().into_iter().map(|x| x.id).collect();
+        assert_eq!(open, vec!["b".to_string()]);
+        let all = s.list(true).unwrap();
+        let a = all.iter().find(|x| x.id == "a").unwrap();
+        assert_eq!(a.state, "rejected");
+        assert_eq!(a.decided_by.as_deref(), Some("crag@example.com"));
+    }
+
+    #[test]
+    fn without_a_keep_folder_nothing_pending_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Suggestions::open(&dir.path().join("s.db"), None).unwrap();
+        assert!(!s.keeps_photos());
+        assert!(s.add(&suggestion("a"), &capture(), b"x").is_err());
+        assert!(s.list(true).unwrap().is_empty());
+    }
+}

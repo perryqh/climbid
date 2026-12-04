@@ -10,11 +10,17 @@
 <link rel="apple-touch-icon" href="/web/icon-192.png">
 <link rel="stylesheet" href="/web/app.css">
 <script src="/web/common.js" defer></script>
+<script src="/web/store.js" defer></script>
 <script src="/web/reports.js" defer></script>
 </head>
 <body>
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
+  <h1>Suggested lines</h1>
+  <p class="muted">Lines climbers drew on their own photos after Identify. Approve one and the photo becomes a reference photo with those lines; Identify uses it within seconds, and you can tidy it on the <a href="/desk/">desk</a>. Reject one and its photo is deleted.</p>
+  <label class="choice"><input id="show-decided" type="checkbox"> Show approved and rejected too</label>
+  <ul id="suggestions" class="reports"></ul>
+  <p id="no-suggestions" class="muted" hidden>No suggestions waiting.</p>
   <h1>Reports</h1>
   <p class="muted">Climbers' "This is wrong" flags on identify answers. Fix the reference photo or its lines on the <a href="/desk/">desk</a>, then mark the report resolved.</p>
   <label class="choice"><input id="show-all" type="checkbox"> Show resolved reports too</label>
