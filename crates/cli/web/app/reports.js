@@ -8,7 +8,11 @@ const WHAT = {
   wrong_lines: "Lines in the wrong place",
   missing_climbs: "Climbs missing or misnamed",
   other: "Something else",
+  line_set_aside: "Old line set aside",
+  line_kept: "Old line kept, couldn't be redrawn",
 };
+// Filed by ClimbID itself when a corrected line couldn't follow onto another photo.
+const FROM_CLIMBID = new Set(["line_set_aside", "line_kept"]);
 const STATUS = { match: "matched", no_match: "no match", no_coverage: "no coverage" };
 
 function showError(msg) {
@@ -44,9 +48,13 @@ function row(r) {
   li.append(el("span", { className: "muted", textContent: ` · ${when} · ${r.reporter}` }));
   const wall = r.area_name || r.area_uuid || "no wall";
   const climbs = r.climbs.map((c) => c.name || c.climb_uuid).join(", ");
-  li.append(el("p", { textContent: `Answer: ${STATUS[r.status] || r.status}, ${wall}${climbs ? ` (${climbs})` : ""}` }));
+  const auto = FROM_CLIMBID.has(r.what);
+  if (!auto) li.append(el("p", { textContent: `Answer: ${STATUS[r.status] || r.status}, ${wall}${climbs ? ` (${climbs})` : ""}` }));
   if (r.note) li.append(el("blockquote", { textContent: r.note }));
-  const meta = [`request ${r.request_id}`];
+  if (auto) {
+    li.append(el("a", { href: `/desk/?photo=${encodeURIComponent(r.request_id)}`, textContent: "Open that photo on the desk" }), " ");
+  }
+  const meta = [auto ? `photo ${r.request_id}` : `request ${r.request_id}`];
   if (r.lat != null) {
     const acc = r.accuracy_m != null ? ` ±${Math.round(r.accuracy_m)} m` : "";
     meta.push(`at ${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}${acc}`);

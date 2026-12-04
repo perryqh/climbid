@@ -970,5 +970,10 @@ if (SUGGEST) {
   $('consent-send').onclick = () => { if ($('consent-tick').checked) sendSuggestion(); };
   startSuggest();
 } else {
-  loadPhotos().then(() => { if (photos.length) openPhoto(photos[0].id); });
+  // ?photo=<id> opens that photo (the Reports page links here).
+  const want = new URLSearchParams(location.search).get('photo');
+  loadPhotos().then(() => {
+    const first = photos.find((p) => p.id === want) || photos[0];
+    if (first) openPhoto(first.id);
+  });
 }

@@ -34,6 +34,14 @@ const REPORTS_JS: &str = include_str!("../web/app/reports.js");
 
 /// What the climber says is wrong.
 pub const WHAT: &[&str] = &["wrong_wall", "wrong_lines", "missing_climbs", "other"];
+
+/// Reports ClimbID files itself, never taken from a climber: a newer approved
+/// line couldn't be carried onto this reference photo, so its old line was set
+/// aside (or, being the photo's only line, kept).
+pub const LINE_SET_ASIDE: &str = "line_set_aside";
+pub const LINE_KEPT: &str = "line_kept";
+/// Who files them.
+pub const CLIMBID: &str = "ClimbID";
 const MAX_NOTE_CHARS: usize = 1000;
 const MAX_CLIMBS: usize = 60;
 

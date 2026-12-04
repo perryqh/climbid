@@ -66,6 +66,8 @@ pub struct Server {
     pub(crate) captures: Option<Arc<crate::capture::Store>>,
     /// "This is wrong" reports, when configured: needs the web pages.
     pub(crate) reports: Option<Arc<crate::reports::Reports>>,
+    /// Where reference features are cached, when the desk is on.
+    pub(crate) cache: Option<PathBuf>,
     /// Lines suggested from the identify page, when configured: needs captures.
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
 }
@@ -114,6 +116,7 @@ impl Server {
             captures: None,
             reports: None,
             suggestions: None,
+            cache: None,
         })
     }
 
@@ -133,6 +136,7 @@ impl Server {
             self.web.is_some(),
             "the desk needs the web pages (--web-origin)"
         );
+        self.cache = Some(cache.clone());
         let (on_save, on_remove) = index_updater(self.index.clone(), self.slots.clone(), cache);
         self.desk = Some(Arc::new(
             desk.with_history()
