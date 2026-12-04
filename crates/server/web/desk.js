@@ -818,7 +818,18 @@ function wire() {
 
 // ---------- suggest mode ----------
 
-let suggestEntry = null;   // the identify history entry: { id, at, blob, resp, lat, lng, ... }
+let suggestEntry = null;
+let suggestStart = new Map(); // climb uuid -> shape of Identify's line when the page opened
+
+/** What makes a line's position: its points and hidden stretches. */
+function lineShape(l) { return JSON.stringify([l.points, l.hidden || []]); }
+
+/** Climbs the climber drew or moved; Identify's untouched guesses aren't among them. */
+function editedClimbs() {
+  return lines()
+    .filter((l) => l.points.length >= 2 && suggestStart.get(l.climb_uuid) !== lineShape(l))
+    .map((l) => l.climb_uuid);
+}   // the identify history entry: { id, at, blob, resp, lat, lng, ... }
 let suggestMe = null;      // { email, role, editor }
 
 /** The identify history entry `id`, from the identify pages' IndexedDB. */
@@ -943,6 +954,8 @@ async function startSuggest() {
       },
     };
     cur.sidecar.lines = linesFromAnswer(resp);
+    // Identify's guesses as they started, to tell which lines the climber changed.
+    suggestStart = new Map(cur.sidecar.lines.map((l) => [l.climb_uuid, lineShape(l)]));
     sel = { line: -1, point: -1, mask: -1 };
     undoStack = []; redoStack = []; setDirty(false);
     img.width = W; img.height = H;
@@ -988,6 +1001,8 @@ async function sendSuggestion() {
   if (resp.area_uuid) form.append('area_uuid', resp.area_uuid);
   for (const k of ['lat', 'lng', 'accuracy_m', 'heading_deg']) if (e[k] != null) form.append(k, String(e[k]));
   form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2)));
+  // Only these become the lines that count; the rest stay Identify's guesses.
+  form.append('edited', editedClimbs().join(','));
   form.append('photo', e.blob, 'photo.jpg');
   $('save').disabled = true;
   hint('Sending…');

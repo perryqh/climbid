@@ -106,6 +106,10 @@ pub struct Suggestion {
     pub width: u32,
     pub height: u32,
     pub lines: Vec<Line>,
+    /// Climbs whose lines the climber drew or changed. The others are Identify's
+    /// own guesses, kept on the photo but never spread as canonical. None: a
+    /// suggestion from before this was recorded, where every line counts.
+    pub edited: Option<Vec<String>>,
     /// pending, approved or rejected.
     pub state: String,
     pub decided_unix: Option<i64>,
@@ -119,6 +123,7 @@ pub struct Suggestion {
 struct Pending {
     capture: NewCapture,
     lines: Vec<Line>,
+    edited: Option<Vec<String>>,
 }
 
 fn now_unix() -> i64 {
@@ -148,6 +153,13 @@ impl Suggestions {
                decided_by   TEXT
              );",
         )?;
+        // Added later: which lines the climber drew or changed (JSON list).
+        let has_edited = conn
+            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'edited'")?
+            .exists([])?;
+        if !has_edited {
+            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN edited TEXT;")?;
+        }
         Ok(Self {
             db: Mutex::new(conn),
             photos,
@@ -189,8 +201,8 @@ impl Suggestions {
         std::fs::rename(&tmp, &path)?;
         conn.execute(
             "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
-                                      capture, width, height, lines, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending')",
+                                      capture, width, height, lines, state, edited)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11)",
             params![
                 s.id,
                 s.created_unix,
@@ -202,6 +214,7 @@ impl Suggestions {
                 s.width,
                 s.height,
                 serde_json::to_string(&s.lines)?,
+                s.edited.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
         Ok(true)
@@ -212,13 +225,14 @@ impl Suggestions {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
-                    lines, state, decided_unix, decided_by, capture
+                    lines, state, decided_unix, decided_by, capture, edited
              FROM suggestions WHERE ?1 OR state = 'pending'
              ORDER BY created_unix DESC, rowid DESC LIMIT 200",
         )?;
         let rows = stmt.query_map([all], |r| {
             let lines: String = r.get(8)?;
             let capture: String = r.get(12)?;
+            let edited: Option<String> = r.get(13)?;
             let gps = serde_json::from_str::<NewCapture>(&capture)
                 .ok()
                 .and_then(|c| c.lat.zip(c.lng))
@@ -235,6 +249,7 @@ impl Suggestions {
                 width: r.get(6)?,
                 height: r.get(7)?,
                 lines: serde_json::from_str(&lines).unwrap_or_default(),
+                edited: edited.and_then(|e| serde_json::from_str(&e).ok()),
                 state: r.get(9)?,
                 decided_unix: r.get(10)?,
                 decided_by: r.get(11)?,
@@ -245,20 +260,21 @@ impl Suggestions {
 
     /// A pending suggestion's capture details and lines.
     fn pending(&self, id: &str) -> Result<Option<Pending>> {
-        let row: Option<(String, String)> = self
+        let row: Option<(String, String, Option<String>)> = self
             .conn()
             .query_row(
-                "SELECT capture, lines FROM suggestions WHERE id = ?1 AND state = 'pending'",
+                "SELECT capture, lines, edited FROM suggestions WHERE id = ?1 AND state = 'pending'",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((capture, lines)) = row else {
+        let Some((capture, lines, edited)) = row else {
             return Ok(None);
         };
         Ok(Some(Pending {
             capture: serde_json::from_str(&capture)?,
             lines: serde_json::from_str(&lines)?,
+            edited: edited.map(|e| serde_json::from_str(&e)).transpose()?,
         }))
     }
 
@@ -399,6 +415,8 @@ struct Form {
     answer: String,
     area_uuid: Option<String>,
     lines: Option<Vec<Line>>,
+    /// Climbs the climber drew or changed, comma separated. Absent: all of them.
+    edited: Option<Vec<String>>,
     consent: bool,
 }
 
@@ -451,6 +469,15 @@ async fn create(
             "lng" => f.capture.lng = Some(number("lng", t, -180.0, 180.0)?),
             "accuracy_m" => f.capture.accuracy_m = Some(number("accuracy_m", t, 0.0, 1e7)?),
             "heading_deg" => f.capture.heading_deg = Some(number("heading_deg", t, 0.0, 360.0)?),
+            "edited" => {
+                f.edited = Some(
+                    t.split(',')
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                );
+            }
             "lines" => {
                 f.lines = Some(
                     serde_json::from_str(t)
@@ -468,6 +495,12 @@ async fn create(
     }
     let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
     let lines = f.lines.take().unwrap_or_default();
+    // Only climbs that are on the photo count as edited.
+    let edited: Option<Vec<String>> = f.edited.take().map(|e| {
+        e.into_iter()
+            .filter(|c| lines.iter().any(|l| &l.climb_uuid == c))
+            .collect()
+    });
     if lines.len() > MAX_LINES || lines.iter().any(|l| l.points.len() > MAX_POINTS) {
         return Err(ApiError::bad_request(format!(
             "at most {MAX_LINES} lines of {MAX_POINTS} points"
@@ -549,7 +582,7 @@ async fn create(
     }
     if theirs {
         let issues = apply(&st, f.capture, photo, lines).await?;
-        tokio::spawn(spread(st.clone(), id.clone(), None, true));
+        spread_edited(&st, &id, edited);
         eprintln!("suggest {id}: applied by an editor");
         return Ok((
             StatusCode::CREATED,
@@ -572,6 +605,7 @@ async fn create(
         width: facts.width,
         height: facts.height,
         lines,
+        edited,
         state: "pending".into(),
         decided_unix: None,
         decided_by: None,
@@ -636,6 +670,16 @@ fn targets(st: &Server, area: Option<&str>, lines: &[Line]) -> Vec<Target> {
         });
     }
     out
+}
+
+/// Spreads the climbs the climber drew or changed, and only those: the rest are
+/// Identify's guesses, which can be off, and must not overwrite other photos.
+/// `None` (a suggestion from before edits were recorded) spreads every line.
+fn spread_edited(st: &Arc<Server>, id: &str, edited: Option<Vec<String>>) {
+    if edited.as_ref().is_some_and(Vec::is_empty) {
+        return;
+    }
+    tokio::spawn(spread(st.clone(), id.to_string(), edited, true));
 }
 
 /// Makes the photo a reference photo with these lines: saved like a capture, then
@@ -1044,7 +1088,7 @@ async fn approve(
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("the suggestion's photo is missing"))?;
     apply(&st, pending.capture, photo, pending.lines).await?;
-    tokio::spawn(spread(st.clone(), id.clone(), None, true));
+    spread_edited(&st, &id, pending.edited);
     suggestions
         .decide(&id, &by, "approved")
         .map_err(ApiError::internal)?;
@@ -1096,6 +1140,7 @@ mod tests {
             width: 64,
             height: 48,
             lines: vec![],
+            edited: Some(vec![]),
             state: "pending".into(),
             decided_unix: None,
             decided_by: None,
