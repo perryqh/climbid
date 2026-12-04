@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 RAW=https://raw.githubusercontent.com/perryqh
 # pinned copy -> source on GitHub
 PAIRS=(
-  "contracts/pack-v1.sql                              climbid-data/main/schema/pack-v1.sql"
+  "contracts/pack-v2.sql                              climbid-data/main/schema/pack-v2.sql"
 )
 
 update=false

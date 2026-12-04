@@ -14,7 +14,7 @@ The test for any piece of code: if someone could use it to rebuild photo wall id
 
 Contracts:
 
-- `pack.db`: written by climbid-data, read here. Format: `climbid-data/docs/pack-format.md`; tables pinned here as `contracts/pack-v1.sql`, a byte-identical copy. `crates/topo/src/pack.rs` refuses a `schema_version` it doesn't know. `scripts/check_contracts.sh` reports a copy that differs from climbid-data's main, and `--update` refreshes it.
+- `pack.db`: written by climbid-data, read here. Format: `climbid-data/docs/pack-format.md`; tables pinned here as `contracts/pack-v2.sql`, a byte-identical copy. `crates/topo/src/pack.rs` refuses a `schema_version` it doesn't know. `scripts/check_contracts.sh` reports a copy that differs from climbid-data's main, and `--update` refreshes it.
 - Identify API v1: `contracts/identify-v1.yaml`. Owned here now (it used to live in the app repo). Tests check the server against it.
 - Field export `inventory.json`: written by the web capture page and the old app, read by `crates/topo/src/folder.rs`. Format: `docs/field-export.md`; schema and example in `contracts/`. Owned here now.
 

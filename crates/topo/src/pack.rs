@@ -1,7 +1,7 @@
 //! Climb lookup in a climbid-data `pack.db` (read only).
 //!
 //! The pack format is climbid-data's `docs/pack-format.md`. Its tables are pinned
-//! here as `contracts/pack-v1.sql`; the tests run this module's queries against a
+//! here as `contracts/pack-v2.sql`; the tests run this module's queries against a
 //! database made from that file.
 
 use anyhow::{Context, Result, bail};
@@ -36,7 +36,9 @@ pub struct Pack {
 }
 
 /// climbid-data schema versions whose `area` and `climb` tables this module reads.
-pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1];
+/// Version 2 only dropped tables this module never read (trails, approaches),
+/// so packs of either version work.
+pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1, 2];
 
 impl Pack {
     pub fn open(path: &Path) -> Result<Self> {
@@ -322,7 +324,7 @@ mod tests {
     use super::testing::*;
     use super::*;
 
-    const PINNED: &str = include_str!("../../../contracts/pack-v1.sql");
+    const PINNED: &str = include_str!("../../../contracts/pack-v2.sql");
 
     /// A database made from the pinned climbid-data schema, with one area and climb.
     fn contract_db(version: Option<&str>) -> Connection {
@@ -347,8 +349,10 @@ mod tests {
 
     #[test]
     fn reads_a_pack_made_from_the_pinned_schema() {
-        let c = contract_db(Some("1"));
+        let c = contract_db(Some("2"));
         check_schema_version(&c, None).unwrap();
+        // A version 1 pack (the one deployed before the trails were dropped) still opens.
+        check_schema_version(&contract_db(Some("1")), None).unwrap();
         let p = Pack::from_connection(&c).unwrap();
         assert_eq!(p.climbs["c"].grade.as_deref(), Some("5.7"));
         assert_eq!(p.areas["a"].lat, Some(43.4));
@@ -367,10 +371,10 @@ mod tests {
 
     #[test]
     fn rejects_an_unsupported_schema_version() {
-        let err = check_schema_version(&contract_db(Some("2")), None).unwrap_err();
+        let err = check_schema_version(&contract_db(Some("3")), None).unwrap_err();
         assert!(
             err.to_string()
-                .contains("schema_version 2 is not supported"),
+                .contains("schema_version 3 is not supported"),
             "{err}"
         );
     }
@@ -384,11 +388,11 @@ mod tests {
             .unwrap();
         std::fs::write(
             dir.path().join("devils_lake_manifest.json"),
-            r#"{"schema_version": 2}"#,
+            r#"{"schema_version": 3}"#,
         )
         .unwrap();
         let err = format!("{:#}", Pack::open(&db).unwrap_err());
-        assert!(err.contains("schema_version 2 is not supported"), "{err}");
+        assert!(err.contains("schema_version 3 is not supported"), "{err}");
 
         std::fs::write(
             dir.path().join("devils_lake_manifest.json"),
