@@ -90,7 +90,9 @@ async function open(browser, viewport = { width: 1440, height: 900 }) {
 }
 
 const listNames = (page) => page.$$eval('nav#photos > .photo', (bs) => bs.map((b) => b.firstChild.textContent));
-const current = (page) => page.$eval('nav#photos .photo.current', (b) => b.firstChild.textContent);
+/** Waits for the photo named `name` to be the open one: opening fetches first. */
+const opened = (page, name) => page.waitForFunction(
+  (n) => document.querySelector('nav#photos .photo.current')?.firstChild.textContent === n, name);
 
 const tests = {
   async 'a name shows in the list and the header, and clearing it goes back to the area'(browser) {
@@ -137,15 +139,14 @@ const tests = {
     await page.click('#delete-photo');
     await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 1);
     assert.deepEqual(await listNames(page), ['p2.jpg']);
-    await page.waitForFunction(() => document.querySelector('nav#photos .photo.current'));
-    assert.equal(await current(page), 'p2.jpg');
+    await opened(page, 'p2.jpg');
     assert.match(await page.textContent('#trash summary'), /Deleted photos \(1\)/);
     await page.click('#trash summary');
     assert.match(await page.textContent('#trash .trashed'), /Pine Wall.*1 line.*deleted 2026-12-04 by perry@example\.com/);
     await page.click('#trash .trashed button');
     await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
     assert.equal(await page.$('#trash'), null, 'no trash list when nothing is deleted');
-    assert.equal(await current(page), 'Pine Wall', 'the restored photo opens');
+    await opened(page, 'Pine Wall'); // the restored photo opens
     assert.deepEqual(server.writes, [['delete', 'p1'], ['restore', 'p1']]);
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -174,7 +175,7 @@ const tests = {
     await page.click('#trash summary');
     await page.click('#trash .trashed button');
     await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
-    assert.equal(await current(page), 'Pine Wall');
+    await opened(page, 'Pine Wall');
     assert.deepEqual(errors, []);
     await ctx.close();
   },
