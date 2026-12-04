@@ -21,7 +21,7 @@ use axum::{Json, Router};
 use climbid_engine_project::identify::{Candidate, Identification, Index, identify};
 use climbid_engine_project::matcher::{Extracted, Kind};
 use climbid_engine_project::transfer::{Params, Tier};
-use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -683,6 +683,8 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
     }
     let facts = PhotoFacts::from_bytes(photo)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    check_pixels(facts.raw_width, facts.raw_height)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let query = Extracted::from_bytes(photo, Kind::Xfeat)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
     let index = st.index.read().unwrap_or_else(|e| e.into_inner());
@@ -1079,6 +1081,22 @@ pub(crate) mod tests {
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
         assert_fits("Error", &v);
         assert_eq!(v["error"]["code"], "too_large");
+    }
+
+    #[tokio::test]
+    async fn refuses_photos_claiming_too_many_pixels() {
+        let app = app(server(None));
+        let big = climbid_engine_topo::photo::testing::claim_size(&jpeg(7), 20_000, 30_000);
+        assert!(big.len() < MAX_PHOTO_BYTES);
+        let (status, _, v) = post(&app, Some(KEY), Some(&big), &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "bad_request");
+        let m = v["error"]["message"].as_str().unwrap();
+        assert!(
+            m.contains("20000 x 30000") && m.contains("megapixel"),
+            "{m}"
+        );
     }
 
     #[tokio::test]

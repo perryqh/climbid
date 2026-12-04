@@ -460,11 +460,13 @@ async fn save_capture(
         captured_at.ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
     c.check(now_millis()).map_err(ApiError::bad_request)?;
     let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
-    if !photo.starts_with(&[0xFF, 0xD8, 0xFF])
-        || climbid_engine_topo::photo::PhotoFacts::from_bytes(&photo).is_err()
-    {
-        return Err(ApiError::bad_request("the photo must be a readable JPEG"));
-    }
+    let facts = photo
+        .starts_with(&[0xFF, 0xD8, 0xFF])
+        .then(|| climbid_engine_topo::photo::PhotoFacts::from_bytes(&photo).ok())
+        .flatten()
+        .ok_or_else(|| ApiError::bad_request("the photo must be a readable JPEG"))?;
+    climbid_engine_topo::photo::check_pixels(facts.raw_width, facts.raw_height)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let id = c.id();
     let saved = tokio::task::spawn_blocking(move || store.save(&c, &photo))
         .await
@@ -1904,6 +1906,15 @@ mod tests {
             (
                 "jpeg header only",
                 Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0]),
+                capture_fields(now),
+            ),
+            (
+                "over the pixel limit",
+                Some(climbid_engine_topo::photo::testing::claim_size(
+                    &jpeg(21),
+                    20_000,
+                    30_000,
+                )),
                 capture_fields(now),
             ),
             (
