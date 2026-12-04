@@ -19,11 +19,24 @@
 <body data-page="home">
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
-  <section id="signed-out" hidden>
-    <h1>Sign in</h1>
-    <p>ClimbID is invite-only for now. Sign in with the Google account you were invited with, or open the invite link a friend sent you.</p>
-    <div id="google-button"></div>
-    <p id="sign-in-error" class="error" hidden></p>
+  <section id="signed-out" class="auth" hidden>
+    <!-- Sign-in options stack in .auth-options, one per row at the same width,
+         so a second way in slots under Google's button with an "or" between. -->
+    <div class="auth-card">
+      <div class="auth-top">
+        <svg class="mountain" viewBox="0 0 100 60" aria-hidden="true"><path d="M0 60 30 15l12 14 18-27 40 58z" fill="#e8c4a0"/></svg>
+        <span class="auth-logo" aria-hidden="true"></span>
+        <h1>Sign in to ClimbID</h1>
+        <p>Point your phone at the rock. See every climb.</p>
+      </div>
+      <div class="auth-body">
+        <div class="auth-options">
+          <div id="google-button"></div>
+        </div>
+        <p id="sign-in-error" class="error" role="alert" hidden></p>
+        <p class="auth-note">ClimbID is invite-only for now. Use the Google account you were invited with, or open the invite link a friend sent you.</p>
+      </div>
+    </div>
   </section>
   <section id="signed-in" hidden>
     <!-- Identify right here: one tap from opening the app to the camera. -->

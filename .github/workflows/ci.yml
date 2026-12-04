@@ -65,5 +65,7 @@ jobs:
         run: node crates/server/web/tests/suggest_page.cjs
       - name: Invite links (people page and /join) tests
         run: node crates/server/web/tests/invite_links.cjs
+      - name: Sign-in page (/app signed out and /join) tests
+        run: node crates/server/web/tests/sign_in_page.cjs
       - name: Identify upload and scan
         run: node crates/server/web/tests/identify_upload.cjs

@@ -38,6 +38,26 @@ const climbid = {
     if (who) who.textContent = me.email;
     return me;
   },
+
+  /**
+   * Google's "Sign in with Google" button, drawn into #google-button. `text` is
+   * Google's wording ("signin_with" or "signup_with"). As wide as the sign-in
+   * card, inside Google's 200-400px range, so it lines up with any option below.
+   */
+  async googleButton(onCredential, text = "signin_with") {
+    const { google_client_id } = await this.call("/web/config");
+    // Google's script loads async; wait for it.
+    while (!(window.google && google.accounts && google.accounts.id)) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const slot = document.getElementById("google-button");
+    const width = Math.round(Math.max(200, Math.min(400, slot.clientWidth || 320)));
+    google.accounts.id.initialize({ client_id: google_client_id, callback: onCredential });
+    google.accounts.id.renderButton(slot, {
+      type: "standard", theme: "outline", size: "large", shape: "rectangular",
+      text, logo_alignment: "left", width,
+    });
+  },
 };
 
 // Installed or not, the service worker keeps the pages for when there's no signal.
