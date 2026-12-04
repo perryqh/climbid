@@ -40,7 +40,7 @@ async function onCredential(resp) {
     });
     await show();
   } catch (e) {
-    err.textContent = e.status === 403 ? "That account isn't invited yet." : `Couldn't sign in: ${e.message}`;
+    err.textContent = e.status === 403 ? "That account isn't invited yet. Ask a friend who uses ClimbID for an invite link." : `Couldn't sign in: ${e.message}`;
     err.hidden = false;
   }
 }

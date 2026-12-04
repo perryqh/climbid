@@ -61,3 +61,5 @@ jobs:
         run: node crates/cli/web/tests/desk_photos.cjs
       - name: Suggest page (one photo, consent before sending) tests
         run: node crates/cli/web/tests/suggest_page.cjs
+      - name: Invite links (people page and /join) tests
+        run: node crates/cli/web/tests/invite_links.cjs

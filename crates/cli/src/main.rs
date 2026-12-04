@@ -14,6 +14,7 @@ mod auth;
 mod capture;
 mod check;
 mod desk;
+mod invites;
 mod limit;
 mod reports;
 mod serve;
