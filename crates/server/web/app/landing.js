@@ -353,7 +353,8 @@
     [[330, 209], [329.7, 154], [370.8, 92.3], [379, 69]],
   ]);
   const SEAM = (y) => lerp(417, 435, (414 - y) / (414 - 96));
-  const LIP = (x) => (x < 440 ? lerp(40, 93, (x - 292) / (440 - 292)) : 116);
+  // The tops of the two lines: where a climber has finished.
+  const LIP = (x) => (x <= 379 ? 69 : lerp(69, 96, Math.min(1, (x - 379) / 56)));
 
   // Climb from standing at the foot of the route to both hands on the lip.
   // One cycle: hang on straight arms, step one foot up and shift onto it, bring
