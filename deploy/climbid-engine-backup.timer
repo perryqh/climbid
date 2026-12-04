@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly copy of reference inventory and annotations (climbid-engine)
+Description=Nightly copy of the databases and reference inventory (climbid-engine)
 
 [Timer]
 OnCalendar=*-*-* 09:30:00 UTC

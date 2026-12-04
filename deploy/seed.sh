@@ -2,6 +2,11 @@
 # Copies reference photos and annotations from this machine up to the Droplet.
 #   deploy/seed.sh <droplet-ip> <photos-folder> <annotations-folder> [--force]
 #
+# The annotations go up as a folder of sidecars (the older layout), which the
+# server imports into its annotations.db on the next start, only while that
+# database is still empty. To seed from a local annotations.db, export it first:
+#   cargo run -- annotations export annotations.db /tmp/seed-annotations
+#
 # For a new Droplet. Once the web desk and capture are in use, the Droplet holds
 # the master copy, so this refuses if the Droplet already has photos unless you
 # pass --force. Even then it only adds and updates files; it never deletes
@@ -27,4 +32,5 @@ rsync -a \
   "$PHOTOS"/ "root@$HOST:$SRV/photos/"
 rsync -a --include='*.json' --exclude='*' "$ANNOTATIONS"/ "root@$HOST:$SRV/annotations/"
 $SSH "chown -R climbid-engine:climbid-engine $SRV/photos $SRV/annotations && systemctl restart climbid-engine"
-echo "Seeded; the server is reloading its index."
+echo "Seeded; the server is reloading its index. If its annotations.db already had"
+echo "annotations, the folder was not imported: see journalctl -u climbid-engine."

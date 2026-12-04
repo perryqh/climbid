@@ -129,7 +129,10 @@ impl Store {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         // Backups and the CLI read it while the server runs.
         conn.busy_timeout(Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
         Self::init(conn, path.to_path_buf(), false)
     }
 
@@ -165,8 +168,12 @@ impl Store {
                 source.display()
             );
         }
-        conn.execute_batch(SCHEMA)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        // Already current: open without writing, so readers (backups, tests)
+        // never wait on the server for a lock.
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(SCHEMA)?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             source,
@@ -537,6 +544,26 @@ impl Store {
     }
 }
 
+/// Writes a consistent copy of any SQLite database `src` to `dest` (which must
+/// not exist yet), safe while a server is writing to it. For nightly backups
+/// and for copying the server's databases off the Droplet.
+pub fn snapshot(src: &Path, dest: &Path) -> Result<()> {
+    anyhow::ensure!(src.is_file(), "no database at {}", src.display());
+    anyhow::ensure!(!dest.exists(), "{} already exists", dest.display());
+    let conn = Connection::open_with_flags(
+        src,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", src.display()))?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    let dest_text = dest
+        .to_str()
+        .with_context(|| format!("{} isn't valid UTF-8", dest.display()))?;
+    conn.execute("VACUUM INTO ?1", [dest_text])
+        .with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
+    Ok(())
+}
+
 fn put_sidecar_tx(tx: &Transaction<'_>, id: &str, json: &str, keep_history: bool) -> Result<()> {
     let now = crate::folder::now_rfc3339();
     if keep_history {
@@ -899,6 +926,28 @@ mod tests {
             .unwrap();
         let e = Store::open(&path).err().unwrap().to_string();
         assert!(e.contains("schema version"), "{e}");
+    }
+
+    #[test]
+    fn a_snapshot_is_a_full_copy_taken_while_the_database_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("annotations.db");
+        let live = Store::open(&src).unwrap();
+        live.put_sidecar("p", A, true).unwrap();
+        live.put_sidecar("p", B, true).unwrap();
+        live.set_name("p", Some("Left")).unwrap();
+        let copy = dir.path().join("copy.db");
+        snapshot(&src, &copy).unwrap();
+        // Writes after the snapshot aren't in it.
+        live.set_name("p", Some("Right")).unwrap();
+        let c = Store::open(&copy).unwrap();
+        assert_eq!(c.sidecar_json("p").unwrap().as_deref(), Some(B));
+        assert_eq!(c.history("p").unwrap().len(), 1);
+        assert_eq!(c.names().unwrap()["p"], "Left");
+        // Never over an existing file, and never from a missing one.
+        assert!(snapshot(&src, &copy).is_err());
+        assert!(snapshot(&dir.path().join("none.db"), &dir.path().join("x.db")).is_err());
+        assert!(!dir.path().join("none.db").exists(), "nothing created");
     }
 
     #[test]
