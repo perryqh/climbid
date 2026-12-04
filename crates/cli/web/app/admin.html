@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People · ClimbID</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#24382e">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/common.js" defer></script>
+<script src="/web/admin.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
+<main>
+  <h1>People</h1>
+  <p class="muted">Regular: identify climbs. Crag admin: also add reference photos and draw lines. Super admin: also manage people.</p>
+  <form id="invite" class="field invite">
+    <label for="new-email">Invite someone</label>
+    <input id="new-email" type="email" placeholder="Google account email" autocomplete="off" required>
+    <select id="new-role" aria-label="Role">
+      <option value="regular">Regular</option>
+      <option value="crag_admin">Crag admin</option>
+      <option value="super_admin">Super admin</option>
+    </select>
+    <button type="submit" class="button primary">Invite</button>
+  </form>
+  <p id="error" class="error" hidden></p>
+  <ul id="people" class="people"></ul>
+</main>
+</body>
+</html>

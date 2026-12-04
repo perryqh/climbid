@@ -46,3 +46,11 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .queue li { padding: 6px 0; font-size: 14px; }
 .chip.open { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 #near .matches { flex-basis: 100%; }
+.invite { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding-top: 12px; }
+.invite label { grid-column: 1 / -1; color: var(--muted); font-size: 14px; }
+.invite input, select { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); min-width: 0; }
+.invite .button.primary { grid-column: 1 / -1; }
+.people { list-style: none; padding: 0; margin: 8px 0; }
+.people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.people .person { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.people .person strong { display: block; font-weight: 600; }

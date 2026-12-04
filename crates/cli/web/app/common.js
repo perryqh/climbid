@@ -2,7 +2,7 @@
 "use strict";
 
 const climbid = {
-  /** The signed-in user ({email, editor}), or null. */
+  /** The signed-in user ({email, role, editor}), or null. role: super_admin, crag_admin or regular. */
   async me() {
     try {
       const r = await fetch("/web/me", { credentials: "same-origin" });
@@ -28,9 +28,9 @@ const climbid = {
   },
 
   /** On pages that need sign-in: sends strangers to the sign-in page. */
-  async requireSignIn({ editor = false } = {}) {
+  async requireSignIn({ editor = false, superAdmin = false } = {}) {
     const me = await this.me();
-    if (!me || (editor && !me.editor)) {
+    if (!me || (editor && !me.editor) || (superAdmin && me.role !== "super_admin")) {
       location.href = "/app";
       return null;
     }

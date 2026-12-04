@@ -1,16 +1,24 @@
 //! Sign in with Google: verify a Google ID token, and keep the sessions it opens.
 //!
 //! The app gets an ID token from Google (audience: our web OAuth client ID) and
-//! trades it at `POST /v1/session` for a session token of ours. Only emails on the
-//! allowlist may sign in. Session tokens are random; only their SHA-256 is stored.
-//! A session ends when it goes unused for [`SESSION_MAX_IDLE`], when its email
-//! leaves the allowlist, or when it is revoked (`climbid-engine sessions revoke`).
+//! trades it at `POST /v1/session` for a session token of ours. Only people in the
+//! `users` table may sign in, and each has a [`Role`]. Session tokens are random;
+//! only their SHA-256 is stored. A session ends when it goes unused for
+//! [`SESSION_MAX_IDLE`], when its person is removed, or when it is revoked
+//! (`climbid-engine sessions revoke`).
+//!
+//! The `users` table is the list of who is invited and what they may do. Super
+//! admins change it on the web (`/admin`); `climbid-engine users` changes it on
+//! the server. The `--allowed-emails` and `--editors` files only add people who
+//! aren't in it yet, so a role changed or a person removed on the web stays that
+//! way across restarts. While nobody is a super admin, the editors in the files
+//! become super admins: that is how the first one is made.
 
 use anyhow::{Context, Result};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
@@ -161,16 +169,118 @@ impl GoogleVerifier {
     }
 }
 
-/// Invited accounts and their sessions, in SQLite.
+/// What a signed-in person may do. Each role may do everything the ones below it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Identify climbs.
+    Regular,
+    /// Also change the reference set: add reference photos (capture) and draw
+    /// route lines (desk). Global for now, not limited to some crags.
+    CragAdmin,
+    /// Also invite and remove people and give anyone any role.
+    SuperAdmin,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::SuperAdmin, Role::CragAdmin, Role::Regular];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Regular => "regular",
+            Role::CragAdmin => "crag_admin",
+            Role::SuperAdmin => "super_admin",
+        }
+    }
+
+    /// May change the reference set (desk, capture).
+    pub fn can_edit(self) -> bool {
+        self >= Role::CragAdmin
+    }
+}
+
+impl std::str::FromStr for Role {
+    type Err = String;
+    /// Takes `super_admin` or `super-admin`, in any case.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim().to_lowercase().replace('-', "_");
+        Role::ALL
+            .into_iter()
+            .find(|r| r.as_str() == s)
+            .ok_or_else(|| format!("unknown role {s:?}: use super_admin, crag_admin or regular"))
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A removed person keeps a row with this role, so the config files don't add
+/// them back on the next restart. Never a [`Role`].
+const REMOVED: &str = "removed";
+
+/// Why a change to the people list was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UsersError {
+    /// Not something that looks like an email address.
+    BadEmail,
+    /// The change would leave nobody who can give out roles.
+    LastSuperAdmin,
+    /// Nobody with that email is invited.
+    NotFound,
+    Internal(String),
+}
+
+impl std::fmt::Display for UsersError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UsersError::BadEmail => f.write_str("that doesn't look like an email address"),
+            UsersError::LastSuperAdmin => f.write_str(
+                "that would leave nobody who is a super admin; make someone else one first",
+            ),
+            UsersError::NotFound => f.write_str("nobody with that email is invited"),
+            UsersError::Internal(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for UsersError {}
+
+impl From<rusqlite::Error> for UsersError {
+    fn from(e: rusqlite::Error) -> Self {
+        UsersError::Internal(e.to_string())
+    }
+}
+
+/// One invited person, for the admin page and `climbid-engine users list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct User {
+    pub email: String,
+    pub role: Role,
+    /// When the role was last set, and by whom: an email, `config` or `cli`.
+    pub updated_unix: i64,
+    pub updated_by: String,
+    /// Most recent use of any of their live sessions; None if never signed in.
+    pub last_used_unix: Option<i64>,
+}
+
+/// What [`Accounts::open`] did with the config files.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Seeded {
+    /// People added from the files.
+    pub added: usize,
+    /// Editors made super admins because there were none.
+    pub first_super_admins: Vec<String>,
+}
+
+/// Invited people, their roles and their sessions, in SQLite.
 pub struct Accounts {
     db: Mutex<Connection>,
-    /// Lower-cased emails allowed to sign in.
-    allowed: HashSet<String>,
-    /// Lower-cased emails that may also change the reference set (desk, capture).
-    /// Each must be invited too.
-    editors: HashSet<String>,
     /// Seconds a session may go unused.
     max_idle_s: i64,
+    seeded: Seeded,
 }
 
 /// One account's sessions, for `climbid-engine sessions list`.
@@ -186,7 +296,18 @@ pub struct SessionSummary {
 pub struct Who {
     pub sub: String,
     pub email: String,
-    pub editor: bool,
+    pub role: Role,
+}
+
+impl Who {
+    /// May change the reference set (desk, capture).
+    pub fn can_edit(&self) -> bool {
+        self.role.can_edit()
+    }
+
+    pub fn is_super_admin(&self) -> bool {
+        self.role == Role::SuperAdmin
+    }
 }
 
 fn email_set(emails: &[String]) -> HashSet<String> {
@@ -197,7 +318,26 @@ fn email_set(emails: &[String]) -> HashSet<String> {
         .collect()
 }
 
+/// Lower-cased and trimmed, if it looks like an email address.
+pub fn normalize_email(email: &str) -> Option<String> {
+    let e = email.trim().to_lowercase();
+    let (local, domain) = e.split_once('@')?;
+    let ok = !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains('@')
+        && e.len() <= 254
+        && !e
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '/');
+    ok.then_some(e)
+}
+
 impl Accounts {
+    /// Opens the database, then adds the people in the config files who aren't in
+    /// it yet: `allowed_emails` as regular, `editor_emails` (each must be in
+    /// `allowed_emails` too) as crag admins, or as super admins while there are none.
     pub fn open(db: &Path, allowed_emails: &[String], editor_emails: &[String]) -> Result<Self> {
         let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
         // `sessions revoke` writes from another process while the server runs.
@@ -210,20 +350,27 @@ impl Accounts {
                 created_unix INTEGER NOT NULL,
                 last_used_unix INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(google_sub);",
+            CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(google_sub);
+            CREATE INDEX IF NOT EXISTS sessions_email ON sessions(email);
+            CREATE TABLE IF NOT EXISTS users (
+                email TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                updated_unix INTEGER NOT NULL,
+                updated_by TEXT NOT NULL
+            );",
         )?;
         migrate_last_used(&conn)?;
-        let allowed = email_set(allowed_emails);
-        let editors = email_set(editor_emails)
-            .into_iter()
-            .filter(|e| allowed.contains(e))
-            .collect();
+        let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
             db: Mutex::new(conn),
-            allowed,
-            editors,
             max_idle_s: SESSION_MAX_IDLE.as_secs() as i64,
+            seeded,
         })
+    }
+
+    /// What opening did with the config files.
+    pub fn seeded(&self) -> &Seeded {
+        &self.seeded
     }
 
     /// Ends sessions unused for `max_idle` instead of [`SESSION_MAX_IDLE`].
@@ -232,12 +379,13 @@ impl Accounts {
         self
     }
 
-    pub fn allowed_count(&self) -> usize {
-        self.allowed.len()
-    }
-
-    pub fn editor_count(&self) -> usize {
-        self.editors.len()
+    /// How many invited people have each role.
+    pub fn role_counts(&self) -> Result<Vec<(Role, usize)>> {
+        let users = self.users()?;
+        Ok(Role::ALL
+            .into_iter()
+            .map(|r| (r, users.iter().filter(|u| u.role == r).count()))
+            .collect())
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -257,11 +405,14 @@ impl Accounts {
             .filter(|_| c.email_verified == Some(true))
             .map(str::to_lowercase)
             .ok_or(SignInError::NotAllowed)?;
-        if !self.allowed.contains(&email) {
-            return Err(SignInError::NotAllowed);
-        }
         let token = random_token().map_err(|e| SignInError::Internal(e.to_string()))?;
         let conn = self.conn();
+        if role_of(&conn, &email)
+            .map_err(|e| SignInError::Internal(e.to_string()))?
+            .is_none()
+        {
+            return Err(SignInError::NotAllowed);
+        }
         // Sign-ins are rare, so this is where expired sessions are cleared out.
         conn.execute(
             "DELETE FROM sessions WHERE last_used_unix < ?1",
@@ -282,9 +433,9 @@ impl Accounts {
         self.who(token).map(|w| w.sub)
     }
 
-    /// The account behind a session token and whether it may edit, while its email
-    /// is still invited and the session has been used within the idle limit.
-    /// Using a session keeps it alive.
+    /// The account behind a session token and its role, read fresh on every call
+    /// so a role change counts at once, while its email is still invited and the
+    /// session has been used within the idle limit. Using a session keeps it alive.
     pub fn who(&self, token: &str) -> Option<Who> {
         self.who_at(token, now_unix())
     }
@@ -292,11 +443,12 @@ impl Accounts {
     fn who_at(&self, token: &str, now: i64) -> Option<Who> {
         let key = sha_hex(token);
         let conn = self.conn();
-        let (sub, email, last_used): (String, String, i64) = conn
+        let (sub, email, last_used, role): (String, String, i64, Option<String>) = conn
             .query_row(
-                "SELECT google_sub, email, last_used_unix FROM sessions WHERE token_sha256 = ?1",
+                "SELECT s.google_sub, s.email, s.last_used_unix, u.role FROM sessions s \
+                 LEFT JOIN users u ON u.email = s.email WHERE s.token_sha256 = ?1",
                 params![key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .ok()
@@ -313,13 +465,85 @@ impl Accounts {
             );
         }
         drop(conn);
-        Some((sub, email))
-            .filter(|(_, email)| self.allowed.contains(email))
-            .map(|(sub, email)| Who {
-                sub,
-                editor: self.editors.contains(&email),
+        let role = role.and_then(|r| r.parse::<Role>().ok())?;
+        Some(Who { sub, email, role })
+    }
+
+    /// Everyone invited, super admins first, then by email.
+    pub fn users(&self) -> Result<Vec<User>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT u.email, u.role, u.updated_unix, u.updated_by, \
+               (SELECT MAX(last_used_unix) FROM sessions s \
+                WHERE s.email = u.email AND s.last_used_unix >= ?1) \
+             FROM users u WHERE u.role != ?2 ORDER BY u.email",
+        )?;
+        let rows = stmt.query_map(
+            params![now_unix().saturating_sub(self.max_idle_s), REMOVED],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (email, role, updated_unix, updated_by, last_used_unix) = row?;
+            let Ok(role) = role.parse::<Role>() else {
+                continue; // a role from a newer version: leave it alone
+            };
+            out.push(User {
                 email,
-            })
+                role,
+                updated_unix,
+                updated_by,
+                last_used_unix,
+            });
+        }
+        out.sort_by(|a, b| b.role.cmp(&a.role).then_with(|| a.email.cmp(&b.email)));
+        Ok(out)
+    }
+
+    /// Invites `email` with `role`, or changes the role of someone invited.
+    /// `by` is who did it (an email, or `cli`). Refuses to leave no super admin.
+    /// Returns the email as stored.
+    pub fn set_role(&self, by: &str, email: &str, role: Role) -> Result<String, UsersError> {
+        let email = normalize_email(email).ok_or(UsersError::BadEmail)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if role != Role::SuperAdmin {
+            refuse_last_super_admin(&tx, &email)?;
+        }
+        tx.execute(
+            "INSERT INTO users (email, role, updated_unix, updated_by) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, updated_by = ?4",
+            params![email, role.as_str(), now_unix(), by],
+        )?;
+        tx.commit()?;
+        Ok(email)
+    }
+
+    /// Removes `email`: they can't sign in, and every session of theirs ends.
+    /// Refuses to remove the last super admin.
+    pub fn remove_user(&self, by: &str, email: &str) -> Result<String, UsersError> {
+        let email = normalize_email(email).ok_or(UsersError::BadEmail)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if role_of(&tx, &email)?.is_none() {
+            return Err(UsersError::NotFound);
+        }
+        refuse_last_super_admin(&tx, &email)?;
+        tx.execute(
+            "UPDATE users SET role = ?2, updated_unix = ?3, updated_by = ?4 WHERE email = ?1",
+            params![email, REMOVED, now_unix(), by],
+        )?;
+        tx.execute("DELETE FROM sessions WHERE email = ?1", params![email])?;
+        tx.commit()?;
+        Ok(email)
     }
 
     pub fn sign_out(&self, token: &str) {
@@ -367,6 +591,83 @@ impl Accounts {
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+/// The role of an invited email; None if not invited or removed.
+fn role_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<Role>> {
+    let r: Option<String> = conn
+        .query_row(
+            "SELECT role FROM users WHERE email = ?1",
+            params![email],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(r.and_then(|r| r.parse().ok()))
+}
+
+fn super_admin_count(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE role = ?1",
+        params![Role::SuperAdmin.as_str()],
+        |r| r.get(0),
+    )
+}
+
+/// Errs if `email` is the only super admin, so taking that away would leave none.
+fn refuse_last_super_admin(conn: &Connection, email: &str) -> Result<(), UsersError> {
+    if role_of(conn, email)? == Some(Role::SuperAdmin) && super_admin_count(conn)? <= 1 {
+        return Err(UsersError::LastSuperAdmin);
+    }
+    Ok(())
+}
+
+/// Adds the config files' people who have no row yet (a removed person keeps
+/// theirs, so stays removed). While there is no super admin, the editors become
+/// super admins, even if they already have a row.
+fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> Result<Seeded> {
+    let allowed = email_set(allowed);
+    let mut editors: Vec<String> = email_set(editors)
+        .into_iter()
+        .filter(|e| allowed.contains(e))
+        .collect();
+    editors.sort();
+    let mut allowed: Vec<String> = allowed.into_iter().collect();
+    allowed.sort();
+    let mut out = Seeded::default();
+    let tx = conn.unchecked_transaction()?;
+    let first = super_admin_count(&tx)? == 0;
+    for e in &editors {
+        if first {
+            let had: Option<String> = tx
+                .query_row("SELECT role FROM users WHERE email = ?1", params![e], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            tx.execute(
+                "INSERT INTO users (email, role, updated_unix, updated_by) \
+                 VALUES (?1, ?2, ?3, 'config') \
+                 ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, updated_by = 'config'",
+                params![e, Role::SuperAdmin.as_str(), now],
+            )?;
+            out.added += usize::from(had.is_none());
+            out.first_super_admins.push(e.clone());
+        } else {
+            out.added += tx.execute(
+                "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_by) \
+                 VALUES (?1, ?2, ?3, 'config')",
+                params![e, Role::CragAdmin.as_str(), now],
+            )?;
+        }
+    }
+    for e in &allowed {
+        out.added += tx.execute(
+            "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_by) \
+             VALUES (?1, ?2, ?3, 'config')",
+            params![e, Role::Regular.as_str(), now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(out)
 }
 
 /// Databases from before session expiry have no `last_used_unix`: add it, counting
@@ -619,20 +920,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_listed_invited_emails_are_editors() {
+    async fn the_first_editors_become_super_admins_and_the_rest_are_regular() {
         let v = verifier();
         let a = accounts();
         assert_eq!(
-            a.editor_count(),
-            1,
-            "an editor who isn't invited doesn't count"
+            a.seeded(),
+            &Seeded {
+                added: 2,
+                first_super_admins: vec!["perry@example.com".into()],
+            },
+            "an editor who isn't invited isn't added"
         );
         let perry = v
             .verify(&id_token("perry@example.com", |_| {}))
             .await
             .unwrap();
         let (t, _) = a.sign_in(&perry).unwrap();
-        assert!(a.who(&t).unwrap().editor);
+        let w = a.who(&t).unwrap();
+        assert_eq!(w.role, Role::SuperAdmin);
+        assert!(w.can_edit() && w.is_super_admin());
         let friend = v
             .verify(&id_token("friend@example.com", |_| {}))
             .await
@@ -640,7 +946,152 @@ mod tests {
         let (t, _) = a.sign_in(&friend).unwrap();
         let w = a.who(&t).unwrap();
         assert_eq!(w.email, "friend@example.com");
-        assert!(!w.editor);
+        assert_eq!(w.role, Role::Regular);
+        assert!(!w.can_edit() && !w.is_super_admin());
+    }
+
+    #[test]
+    fn once_there_is_a_super_admin_new_editors_are_crag_admins() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("accounts.db");
+        let invited = ["perry@example.com".into(), "friend@example.com".into()];
+        Accounts::open(&db, &invited, &["perry@example.com".into()]).unwrap();
+        let a = Accounts::open(&db, &invited, &["friend@example.com".into()]).unwrap();
+        // friend already had a row (regular): the file doesn't change it.
+        assert_eq!(a.seeded(), &Seeded::default());
+        let invited = [invited[0].clone(), "new@example.com".into()];
+        let a = Accounts::open(&db, &invited, &["new@example.com".into()]).unwrap();
+        assert_eq!(a.seeded().added, 1);
+        let roles: Vec<(String, Role)> = a
+            .users()
+            .unwrap()
+            .into_iter()
+            .map(|u| (u.email, u.role))
+            .collect();
+        assert_eq!(
+            roles,
+            vec![
+                ("perry@example.com".into(), Role::SuperAdmin),
+                ("new@example.com".into(), Role::CragAdmin),
+                ("friend@example.com".into(), Role::Regular),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_change_counts_at_once() {
+        let a = accounts();
+        let (t, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        assert_eq!(a.who(&t).unwrap().role, Role::Regular);
+        a.set_role("perry@example.com", "Friend@Example.com", Role::CragAdmin)
+            .unwrap();
+        assert_eq!(a.who(&t).unwrap().role, Role::CragAdmin);
+        let u = a
+            .users()
+            .unwrap()
+            .into_iter()
+            .find(|u| u.email == "friend@example.com")
+            .unwrap();
+        assert_eq!(u.updated_by, "perry@example.com");
+        assert!(u.last_used_unix.is_some());
+    }
+
+    #[test]
+    fn a_super_admin_can_invite_and_the_invited_can_sign_in() {
+        let a = accounts();
+        assert_eq!(
+            a.sign_in(&claims("n", "new@example.com")),
+            Err(SignInError::NotAllowed)
+        );
+        assert_eq!(
+            a.set_role("perry@example.com", " New@Example.com ", Role::Regular),
+            Ok("new@example.com".into())
+        );
+        let (t, _) = a.sign_in(&claims("n", "new@example.com")).unwrap();
+        assert_eq!(a.who(&t).unwrap().role, Role::Regular);
+        for bad in [
+            "",
+            "nobody",
+            "a@b",
+            "a b@example.com",
+            "@example.com",
+            "a@.com",
+        ] {
+            assert_eq!(
+                a.set_role("perry@example.com", bad, Role::Regular),
+                Err(UsersError::BadEmail),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_super_admin_stays_one() {
+        let a = accounts();
+        for role in [Role::CragAdmin, Role::Regular] {
+            assert_eq!(
+                a.set_role("perry@example.com", "perry@example.com", role),
+                Err(UsersError::LastSuperAdmin)
+            );
+        }
+        assert_eq!(
+            a.remove_user("perry@example.com", "perry@example.com"),
+            Err(UsersError::LastSuperAdmin)
+        );
+        // With a second super admin, either may step down.
+        a.set_role("perry@example.com", "friend@example.com", Role::SuperAdmin)
+            .unwrap();
+        a.set_role("friend@example.com", "perry@example.com", Role::CragAdmin)
+            .unwrap();
+        assert_eq!(
+            a.remove_user("friend@example.com", "friend@example.com"),
+            Err(UsersError::LastSuperAdmin)
+        );
+    }
+
+    #[test]
+    fn removing_someone_ends_their_sessions_and_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("accounts.db");
+        let invited = ["perry@example.com".into(), "friend@example.com".into()];
+        let editors = ["perry@example.com".into()];
+        let a = Accounts::open(&db, &invited, &editors).unwrap();
+        let (t1, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        let (t2, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        assert_eq!(
+            a.remove_user("perry@example.com", "friend@example.com"),
+            Ok("friend@example.com".into())
+        );
+        assert!(a.who(&t1).is_none() && a.who(&t2).is_none());
+        assert_eq!(
+            a.sign_in(&claims("f", "friend@example.com")),
+            Err(SignInError::NotAllowed)
+        );
+        assert_eq!(
+            a.remove_user("perry@example.com", "friend@example.com"),
+            Err(UsersError::NotFound)
+        );
+        assert_eq!(a.users().unwrap().len(), 1, "removed people aren't listed");
+        drop(a);
+        // Still in the config file, but the file doesn't bring them back.
+        let a = Accounts::open(&db, &invited, &editors).unwrap();
+        assert_eq!(
+            a.sign_in(&claims("f", "friend@example.com")),
+            Err(SignInError::NotAllowed)
+        );
+        // A super admin can invite them again.
+        a.set_role("perry@example.com", "friend@example.com", Role::Regular)
+            .unwrap();
+        assert!(a.sign_in(&claims("f", "friend@example.com")).is_ok());
+    }
+
+    #[test]
+    fn roles_parse_from_either_spelling() {
+        assert_eq!("super-admin".parse::<Role>(), Ok(Role::SuperAdmin));
+        assert_eq!("Crag_Admin".parse::<Role>(), Ok(Role::CragAdmin));
+        assert_eq!("regular".parse::<Role>(), Ok(Role::Regular));
+        assert!("admin".parse::<Role>().is_err());
+        assert!(Role::SuperAdmin > Role::CragAdmin && Role::CragAdmin > Role::Regular);
     }
 
     fn claims(sub: &str, email: &str) -> GoogleClaims {
@@ -786,23 +1237,16 @@ mod tests {
     }
 
     #[test]
-    fn removing_an_email_from_the_list_ends_its_sessions() {
+    fn people_stay_invited_when_the_config_files_change() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("accounts.db");
         let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
-        let claims = GoogleClaims {
-            sub: "s".into(),
-            email: Some("perry@example.com".into()),
-            email_verified: Some(true),
-        };
-        let (token, _) = a.sign_in(&claims).unwrap();
+        let (token, _) = a.sign_in(&claims("s", "perry@example.com")).unwrap();
         drop(a);
-        // Restarted with the same list: still signed in.
-        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
-        assert!(a.session(&token).is_some());
-        drop(a);
-        // Restarted without them: out.
+        // The database, not the file, says who is invited: removing someone is
+        // done at /admin or with `climbid-engine users remove`.
         let a = Accounts::open(&db, &["other@example.com".into()], &[]).unwrap();
-        assert!(a.session(&token).is_none());
+        assert!(a.session(&token).is_some());
+        assert_eq!(a.users().unwrap().len(), 2);
     }
 }

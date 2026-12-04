@@ -6,6 +6,7 @@ async function show() {
   document.getElementById("signed-out").hidden = !!me;
   document.getElementById("who").textContent = me ? me.email : "";
   document.querySelectorAll(".editor-only").forEach((el) => { el.hidden = !(me && me.editor); });
+  document.querySelectorAll(".super-admin-only").forEach((el) => { el.hidden = !(me && me.role === "super_admin"); });
   if (!me) await googleButton();
 }
 
