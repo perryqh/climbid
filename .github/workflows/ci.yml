@@ -28,3 +28,14 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --all-targets --locked
+
+  # contracts/ pins copies of the public contracts (identify API, field export,
+  # pack format). This fails when a copy drifts from its source on the public
+  # repos' main branches: run scripts/check_contracts.sh --update in a PR.
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned contracts match their sources
+        run: bash scripts/check_contracts.sh
