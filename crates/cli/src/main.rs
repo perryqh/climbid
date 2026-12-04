@@ -30,6 +30,8 @@ struct Cli {
     command: Command,
 }
 
+// Parsed once at startup, so the size of `Serve` doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Validate every sidecar (*.json) in a folder of annotations.
@@ -157,6 +159,12 @@ enum Command {
         /// a field export. Read alongside --photos. Ignored without the web app.
         #[arg(long)]
         captures: Option<PathBuf>,
+        /// Folder of imported field exports, one unzipped `field_export.zip` per
+        /// subfolder (see deploy/import-field-export.sh). Read after --photos and
+        /// --captures, so a photo already there wins. A subfolder that doesn't
+        /// read is skipped with a note.
+        #[arg(long)]
+        imports: Option<PathBuf>,
         /// SQLite file holding invited people, their roles and sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -346,6 +354,7 @@ fn main() -> anyhow::Result<()> {
             web_origin,
             pack,
             captures,
+            imports,
             accounts_db,
             session_max_idle_days,
             host,
@@ -362,7 +371,21 @@ fn main() -> anyhow::Result<()> {
             });
             // Create the captures folder first, so it's read with the photos.
             let captures = captures.as_deref().map(capture::Store::open).transpose()?;
-            let extra: Vec<&std::path::Path> = captures.iter().map(|c| c.dir()).collect();
+            let (import_dirs, notes) = imports
+                .as_deref()
+                .map(climbid_engine_topo::folder::import_folders)
+                .unwrap_or_default();
+            for n in &notes {
+                eprintln!("imports: {n}");
+            }
+            for d in &import_dirs {
+                println!("imports: reading {}", d.display());
+            }
+            let extra: Vec<&std::path::Path> = captures
+                .iter()
+                .map(|c| c.dir())
+                .chain(import_dirs.iter().map(PathBuf::as_path))
+                .collect();
             let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
             let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
                 .unwrap_or_default()

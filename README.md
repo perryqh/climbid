@@ -7,7 +7,7 @@ A climber photographs a wall or boulder. The web app (installable on a phone's h
 ## What lives here
 
 - **The web app**: landing page, sign-in, identify, capture and the desk, served by the same binary (`crates/cli/web`).
-- **Reference photos** captured on the web capture page (or the retired Android app's Edit Mode), with their GPS, heading, shot type and climb tags.
+- **Reference photos** captured on the web capture page (or imported from the retired Android app's Edit Mode exports), with their GPS, heading, shot type and climb tags.
 - **Desk annotation tool** for drawing each climb's line on reference photos.
 - **Index build:** global descriptors and local features for every reference photo.
 - **Matcher:** GPS prior, global shortlist, geometric verification, then projecting route lines onto the climber's photo.
@@ -157,7 +157,10 @@ deploy/deploy.sh <ip> api.climbid.app          # first install, or a manual upda
 deploy/seed.sh <ip> ~/Software/climbid-project/field/2026-12-02 ./annotations   # new Droplet only
 deploy/setup-deploy-key.sh <ip> api.climbid.app  # once: turns on deploy-on-merge
 deploy/pull.sh <ip> ~/Software/climbid-project/field/server ./annotations       # copy the master data back here
+deploy/import-field-export.sh <ip> field_export.zip   # put an Android Edit Mode export on the Droplet
 ```
+
+**Importing Android Edit Mode exports.** The retired Android app's Edit Mode only exported a `field_export.zip`; it never uploaded. `import-field-export.sh` copies an export, whole, into `/srv/climbid-engine/imports/android-<exported at>/` and restarts. The server reads each folder there after its photos and web captures (`serve --imports`), so photos it already has (same file name) stay as they are, and a folder that doesn't read is skipped with a note in the log rather than stopping the server. It says how many photos are new first (`--dry-run` stops there) and refuses an export it has imported before. The script's header has the `adb` line that gets the zip off the phone.
 
 `seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
 
