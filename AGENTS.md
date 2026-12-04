@@ -20,7 +20,7 @@ Contracts:
 
 ## Belongs in climbid-engine
 
-- The web app: pages, scripts, service worker, manifest (`crates/cli/web`).
+- The web app: pages, scripts, service worker, manifest (`crates/server/web`).
 - Reference photo store, web capture, and ingest of `field_export.zip`.
 - The desk tool for drawing each climb's line on reference photos.
 - Index build: global descriptors and local features.

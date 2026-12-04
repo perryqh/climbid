@@ -9,17 +9,9 @@
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
 //! - `climbid-engine users list|set|remove`: see and change who is invited, and their roles.
 
-mod admin;
-mod auth;
-mod capture;
 mod check;
-mod desk;
-mod invites;
-mod limit;
-mod reports;
-mod serve;
-mod suggest;
-mod web;
+
+use climbid_engine_server::{auth, capture, desk, reports, serve, suggest, web};
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -77,7 +69,7 @@ enum Command {
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
         /// Skip references farther than this from the photo's GPS, in metres.
-        #[arg(long, default_value_t = climbid_engine_project::identify::RADIUS_M)]
+        #[arg(long, default_value_t = climbid_engine_matcher::identify::RADIUS_M)]
         radius: f64,
         /// Use the photo's own sidecar as a reference too (by default a photo is held out
         /// from its own identification, so reference photos can be used as tests).
@@ -104,7 +96,7 @@ enum Command {
         /// Where features are cached between runs.
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
-        #[arg(long, default_value_t = climbid_engine_project::identify::RADIUS_M)]
+        #[arg(long, default_value_t = climbid_engine_matcher::identify::RADIUS_M)]
         radius: f64,
         /// Output folder.
         #[arg(long, default_value = "eval-identify")]
@@ -122,7 +114,7 @@ enum Command {
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
         /// Skip references farther than this from the photo's GPS, in metres.
-        #[arg(long, default_value_t = climbid_engine_project::identify::RADIUS_M)]
+        #[arg(long, default_value_t = climbid_engine_matcher::identify::RADIUS_M)]
         radius: f64,
         /// File of API keys, one per line (# comments allowed).
         #[arg(long)]
@@ -256,18 +248,18 @@ fn main() -> anyhow::Result<()> {
             out,
             matcher,
         } => {
-            use climbid_engine_project::matcher::Kind;
+            use climbid_engine_matcher::matcher::Kind;
             let kind = match matcher.as_str() {
                 "xfeat" => Kind::Xfeat,
                 "brief" => Kind::Brief,
                 other => anyhow::bail!("unknown matcher {other:?}; use xfeat or brief"),
             };
-            let params = climbid_engine_project::transfer::Params::default();
+            let params = climbid_engine_matcher::transfer::Params::default();
             let report =
-                climbid_engine_project::eval::run(&photos, &annotations, &out, &params, kind)?;
+                climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params, kind)?;
             print!(
                 "{}",
-                climbid_engine_project::eval::markdown(&report)
+                climbid_engine_matcher::eval::markdown(&report)
                     .split("\n## Pairs")
                     .next()
                     .unwrap_or("")
@@ -284,7 +276,7 @@ fn main() -> anyhow::Result<()> {
             include_self,
             out,
         } => {
-            use climbid_engine_project::identify;
+            use climbid_engine_matcher::identify;
             let index = identify::Index::build(&photos, &annotations, &cache)?;
             let stem = photo
                 .file_stem()
@@ -296,7 +288,7 @@ fn main() -> anyhow::Result<()> {
             } else {
                 vec![stem.as_str()]
             };
-            let params = climbid_engine_project::transfer::Params::default();
+            let params = climbid_engine_matcher::transfer::Params::default();
             let id = identify::run(&index, &photo, &exclude, radius, &out, &params)?;
             print!("{}", identify::summary(&id));
             println!(
@@ -315,14 +307,14 @@ fn main() -> anyhow::Result<()> {
             radius,
             out,
         } => {
-            use climbid_engine_project::eval_identify as ev;
+            use climbid_engine_matcher::eval_identify as ev;
             let labels: ev::Labels = match &labels {
                 Some(f) => serde_json::from_str(&std::fs::read_to_string(f)?)?,
                 None => ev::Labels::default(),
             };
             let index =
-                climbid_engine_project::identify::Index::build(&photos, &annotations, &cache)?;
-            let params = climbid_engine_project::transfer::Params::default();
+                climbid_engine_matcher::identify::Index::build(&photos, &annotations, &cache)?;
+            let params = climbid_engine_matcher::transfer::Params::default();
             let report = ev::run(
                 &index,
                 &photos,
@@ -403,7 +395,7 @@ fn main() -> anyhow::Result<()> {
             let mut indexed = open_photos()?;
             let deleted = desk::deleted_ids(&annotations)?;
             indexed.photos.retain(|id, _| !deleted.contains(id));
-            let index = climbid_engine_project::identify::Index::build_from(
+            let index = climbid_engine_matcher::identify::Index::build_from(
                 &indexed,
                 &annotations,
                 &cache,

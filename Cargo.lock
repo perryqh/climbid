@@ -410,9 +410,35 @@ name = "climbid-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "clap",
- "climbid-engine-project",
+ "climbid-engine-matcher",
+ "climbid-engine-server",
+ "climbid-engine-topo",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "climbid-engine-matcher"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "climbid-engine-topo",
+ "image",
+ "imageproc",
+ "nalgebra",
+ "serde",
+ "serde_json",
+ "tract-onnx",
+]
+
+[[package]]
+name = "climbid-engine-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "climbid-engine-matcher",
  "climbid-engine-topo",
  "getrandom 0.4.3",
  "http-body-util",
@@ -428,20 +454,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
-]
-
-[[package]]
-name = "climbid-engine-project"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "climbid-engine-topo",
- "image",
- "imageproc",
- "nalgebra",
- "serde",
- "serde_json",
- "tract-onnx",
 ]
 
 [[package]]

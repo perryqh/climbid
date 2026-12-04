@@ -2,7 +2,7 @@
 
 The Android app's Edit Mode (**Review → Export**) wrote `field_export.zip`.
 The web capture page (`/capture`) writes the same `inventory.json` format into
-the server's captures folder (`crates/cli/src/capture.rs`), and the desk reads
+the server's captures folder (`crates/server/src/capture.rs`), and the desk reads
 both (`crates/topo/src/folder.rs`). This page moved here from the app repo,
 which is being retired; this repo is now its source.
 

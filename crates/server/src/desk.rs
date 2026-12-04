@@ -1968,7 +1968,7 @@ mod tests {
         assert_eq!(list[0]["lines"], 1);
         assert!(!f.annotations.join(TRASH_DIR).join("flat_1.json").exists());
         // Names and the trash stay out of the sidecar folder's own *.json files.
-        let reports = crate::check::check_folder(&f.annotations, None, None).unwrap();
+        let reports = climbid_engine_topo::check::check_folder(&f.annotations, None, None).unwrap();
         let files: Vec<_> = reports.iter().map(|r| r.file.as_str()).collect();
         assert_eq!(files, ["flat_1.json"]);
     }

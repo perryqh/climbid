@@ -1202,7 +1202,7 @@ mod tests {
         )
         .unwrap();
         let s = Server::new(
-            climbid_engine_project::identify::Index { references: vec![] },
+            climbid_engine_matcher::identify::Index { references: vec![] },
             &["app-key".into()],
             None,
             150.0,

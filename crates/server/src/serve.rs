@@ -19,9 +19,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use climbid_engine_project::identify::{Candidate, Identification, Index, identify};
-use climbid_engine_project::matcher::{Extracted, Kind};
-use climbid_engine_project::transfer::{Params, Tier};
+use climbid_engine_matcher::identify::{Candidate, Identification, Index, identify};
+use climbid_engine_matcher::matcher::{Extracted, Kind};
+use climbid_engine_matcher::transfer::{Params, Tier};
 use climbid_engine_topo::pack::Pack;
 use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
 use serde::{Deserialize, Serialize};
@@ -250,7 +250,7 @@ pub(crate) fn index_updater(
             let id2 = id.clone();
             let loaded = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                climbid_engine_project::identify::Reference::load(&id2, &photo, sidecar, &cache)
+                climbid_engine_matcher::identify::Reference::load(&id2, &photo, sidecar, &cache)
             })
             .await;
             match loaded {
@@ -952,8 +952,8 @@ pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use climbid_engine_project::features::tests_support::texture;
-    use climbid_engine_project::identify::Reference;
+    use climbid_engine_matcher::features::tests_support::texture;
+    use climbid_engine_matcher::identify::Reference;
     use climbid_engine_topo::format::{Line, Sidecar};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -1158,7 +1158,7 @@ pub(crate) mod tests {
 
     #[test]
     fn not_sure_names_walls_without_lines() {
-        use climbid_engine_project::identify::{Candidate, Identification, Verdict};
+        use climbid_engine_matcher::identify::{Candidate, Identification, Verdict};
         let cand = |r: &str, area: Option<&str>, inliers| Candidate {
             reference: r.into(),
             distance_m: Some(20.0),

@@ -1,8 +1,8 @@
 // Browser tests for the desk on phones and tablets: layout in portrait and
 // landscape, and drawing a line with fingers. The server is faked with
-// Playwright routes, so this needs only the files in crates/cli/web.
+// Playwright routes, so this needs only the files in crates/server/web.
 //
-//   node crates/cli/web/tests/desk_touch.cjs
+//   node crates/server/web/tests/desk_touch.cjs
 //
 // Needs the `playwright` package and its Chromium (CI installs both).
 'use strict';

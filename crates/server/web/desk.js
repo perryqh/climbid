@@ -1,5 +1,5 @@
 // climbid-engine desk: pointer input and overlay drawing only.
-// Reading, checking and writing sidecars is done by the Rust server (crates/cli/src/desk.rs).
+// Reading, checking and writing sidecars is done by the Rust server (crates/server/src/desk.rs).
 'use strict';
 
 const $ = (id) => document.getElementById(id);

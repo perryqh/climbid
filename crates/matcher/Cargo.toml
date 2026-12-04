@@ -1,5 +1,5 @@
 [package]
-name = "climbid-engine-project"
+name = "climbid-engine-matcher"
 description = "Feature matching, homographies and route-line transfer between photos of the same rock"
 version.workspace = true
 edition.workspace = true

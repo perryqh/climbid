@@ -1,6 +1,6 @@
 //! Compares Rust XFeat output with the Python reference (`scripts/xfeat_reference.py`)
 //! on the same prepared gray tensor.
-//! `cargo run --release -p climbid-engine-project --example xfeat_parity -- <prefix>`
+//! `cargo run --release -p climbid-engine-matcher --example xfeat_parity -- <prefix>`
 //! reads `<prefix>.gray.f32` and `<prefix>.ref.json`.
 fn main() -> anyhow::Result<()> {
     let prefix = std::env::args().nth(1).expect("prefix");
@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
         .map(|c| f32::from_le_bytes(*c))
         .collect();
     let t = std::time::Instant::now();
-    let f = climbid_engine_project::xfeat::detect_on_gray(h, w, data)?;
+    let f = climbid_engine_matcher::xfeat::detect_on_gray(h, w, data)?;
     println!(
         "rust: {} keypoints in {:?}; python: {}",
         f.len(),
