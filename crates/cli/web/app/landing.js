@@ -11,3 +11,12 @@
   fit();
   narrow.addEventListener("change", fit);
 })();
+
+// Two hero scenes; each visit gets one at random. ?hero=gym or ?hero=duo picks one.
+(function () {
+  const art = document.querySelector(".hero-art");
+  if (!art) return;
+  const asked = new URLSearchParams(location.search).get("hero");
+  const duo = asked === "duo" || (asked !== "gym" && Math.random() < 0.5);
+  art.classList.toggle("duo-scene", duo);
+})();
