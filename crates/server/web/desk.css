@@ -57,6 +57,14 @@ aside input[type=text], aside input[type=search], aside select { font: inherit; 
 #lines li.selected { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 #lines .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 #lines .count { color: var(--quiet); font-size: 12px; }
+.origin { display: block; color: var(--quiet); font-size: 12px; margin-left: 16px; }
+.origin.newest, .origin.in_sync { color: var(--good); }
+.origin.kept, .origin.set_aside, .origin.behind { color: var(--warn); }
+#find-photos { list-style: none; padding: 0; margin: 0; }
+#find-photos li { padding: 4px; border-radius: 4px; cursor: pointer; }
+#find-photos li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+#find-photos li.current { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#find-photos .origin { margin-left: 0; }
 ul.climbs { list-style: none; padding: 0; margin: 0; }
 ul.climbs li { padding: 3px 6px; border-radius: 4px; cursor: pointer; display: flex; gap: 6px; }
 ul.climbs li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }

@@ -66,6 +66,46 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 ";
 
+/// Where each photo's line for a climb came from. Added after schema version 1
+/// without a version bump, so older builds still open the file (they ignore it).
+const ORIGINS: &str = "
+CREATE TABLE IF NOT EXISTS line_origins (
+    photo_id    TEXT NOT NULL,
+    climb_uuid  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    from_photo  TEXT,
+    by_email    TEXT,
+    approved_by TEXT,
+    at          TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    PRIMARY KEY (photo_id, climb_uuid)
+);
+CREATE INDEX IF NOT EXISTS line_origins_climb ON line_origins(climb_uuid);
+";
+
+/// Where one photo's line for one climb came from, as last recorded.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Origin {
+    pub photo_id: String,
+    pub climb_uuid: String,
+    /// `drawn` (on the desk), `suggested` (drawn or changed after Identify),
+    /// `identify` (Identify's guess, left as it was), `redrawn` (carried from
+    /// `from_photo`), `own` (couldn't be carried from `from_photo`, so it kept
+    /// its own line), `kept` (couldn't be carried, kept as the photo's only
+    /// line, flagged), `set_aside` (couldn't be carried, taken off the photo).
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_photo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
+    pub at: String,
+    /// Order of recording: higher is later. Set by [`Store::set_origins`].
+    #[serde(default)]
+    pub seq: i64,
+}
+
 /// A deleted photo's record: when and by whom, and its sidecar as it was.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Trashed {
@@ -174,6 +214,12 @@ impl Store {
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        let has_origins = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'line_origins'")?
+            .exists([])?;
+        if !has_origins && !read_only {
+            conn.execute_batch(ORIGINS)?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             source,
@@ -271,6 +317,80 @@ impl Store {
                 Ok(Version {
                     replaced_at: r.get(0)?,
                     json: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    // ---- Where lines came from ----
+
+    /// Records where these lines came from, replacing what was recorded for the
+    /// same photo and climb. Later calls get higher `seq`s.
+    pub fn set_origins(&self, rows: &[Origin]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.writable()?;
+        let tx = conn.transaction()?;
+        for o in rows {
+            tx.execute(
+                "INSERT INTO line_origins
+                   (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM line_origins))
+                 ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
+                   kind = excluded.kind, from_photo = excluded.from_photo,
+                   by_email = excluded.by_email, approved_by = excluded.approved_by,
+                   at = excluded.at, seq = excluded.seq",
+                params![
+                    o.photo_id,
+                    o.climb_uuid,
+                    o.kind,
+                    o.from_photo,
+                    o.by,
+                    o.approved_by,
+                    o.at
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// What's recorded for photo `id`'s lines.
+    pub fn origins_of_photo(&self, id: &str) -> Result<Vec<Origin>> {
+        self.origins("WHERE photo_id = ?1", id)
+    }
+
+    /// What's recorded for every photo's line for `climb`, newest first.
+    pub fn origins_of_climb(&self, climb: &str) -> Result<Vec<Origin>> {
+        self.origins("WHERE climb_uuid = ?1", climb)
+    }
+
+    fn origins(&self, filter: &str, key: &str) -> Result<Vec<Origin>> {
+        let conn = self.conn();
+        let has = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'line_origins'")?
+            .exists([])?;
+        if !has {
+            return Ok(vec![]);
+        }
+        let mut q = conn.prepare(&format!(
+            "SELECT photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq
+             FROM line_origins {filter} ORDER BY seq DESC"
+        ))?;
+        let rows = q
+            .query_map([key], |r| {
+                Ok(Origin {
+                    photo_id: r.get(0)?,
+                    climb_uuid: r.get(1)?,
+                    kind: r.get(2)?,
+                    from_photo: r.get(3)?,
+                    by: r.get(4)?,
+                    approved_by: r.get(5)?,
+                    at: r.get(6)?,
+                    seq: r.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -955,5 +1075,50 @@ mod tests {
         assert_eq!(stamp_rfc3339("20261204T183000Z"), "2026-12-04T18:30:00Z");
         assert_eq!(stamp_rfc3339("20261204T183000Z-3"), "2026-12-04T18:30:00Z");
         assert_eq!(stamp_rfc3339("whenever"), "whenever");
+    }
+
+    #[test]
+    fn line_origins_replace_per_photo_and_climb_and_come_back_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let s = Store::open(&path).unwrap();
+        let o = |photo: &str, climb: &str, kind: &str, from: Option<&str>| Origin {
+            photo_id: photo.into(),
+            climb_uuid: climb.into(),
+            kind: kind.into(),
+            from_photo: from.map(String::from),
+            by: Some("a@x".into()),
+            approved_by: None,
+            at: "2026-12-04T20:00:00Z".into(),
+            seq: 0,
+        };
+        s.set_origins(&[o("p", "c1", "drawn", None), o("p", "c2", "drawn", None)])
+            .unwrap();
+        s.set_origins(&[o("q", "c1", "drawn", None)]).unwrap();
+        s.set_origins(&[o("p", "c1", "redrawn", Some("q"))])
+            .unwrap();
+        let c1 = s.origins_of_climb("c1").unwrap();
+        assert_eq!(c1.len(), 2);
+        assert_eq!(
+            (c1[0].photo_id.as_str(), c1[0].kind.as_str()),
+            ("p", "redrawn")
+        );
+        assert_eq!(c1[0].from_photo.as_deref(), Some("q"));
+        assert!(c1[0].seq > c1[1].seq);
+        assert_eq!(s.origins_of_photo("p").unwrap().len(), 2);
+        drop(s);
+        // A file from before the table existed gets it on open; reopening keeps rows.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.origins_of_climb("c1").unwrap().len(), 2);
+        let old = dir.path().join("old.db");
+        {
+            let c = Connection::open(&old).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .unwrap();
+        }
+        let s = Store::open(&old).unwrap();
+        assert!(s.origins_of_climb("c1").unwrap().is_empty());
+        s.set_origins(&[o("p", "c1", "drawn", None)]).unwrap();
     }
 }

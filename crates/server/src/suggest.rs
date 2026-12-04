@@ -37,6 +37,7 @@ use axum::{Json, Router};
 use climbid_engine_topo::folder;
 use climbid_engine_topo::format::{Line, Photo, Role};
 use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::store::Origin;
 use climbid_engine_topo::validate::{self, Issue};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,7 @@ struct Pending {
     capture: NewCapture,
     lines: Vec<Line>,
     edited: Option<Vec<String>>,
+    suggester: String,
 }
 
 fn now_unix() -> i64 {
@@ -260,21 +262,23 @@ impl Suggestions {
 
     /// A pending suggestion's capture details and lines.
     fn pending(&self, id: &str) -> Result<Option<Pending>> {
-        let row: Option<(String, String, Option<String>)> = self
+        let row: Option<(String, String, Option<String>, String)> = self
             .conn()
             .query_row(
-                "SELECT capture, lines, edited FROM suggestions WHERE id = ?1 AND state = 'pending'",
+                "SELECT capture, lines, edited, suggester FROM suggestions
+                 WHERE id = ?1 AND state = 'pending'",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((capture, lines, edited)) = row else {
+        let Some((capture, lines, edited, suggester)) = row else {
             return Ok(None);
         };
         Ok(Some(Pending {
             capture: serde_json::from_str(&capture)?,
             lines: serde_json::from_str(&lines)?,
             edited: edited.map(|e| serde_json::from_str(&e)).transpose()?,
+            suggester,
         }))
     }
 
@@ -581,7 +585,9 @@ async fn create(
         ));
     }
     if theirs {
+        let record = origins(&id, &lines, edited.as_deref(), &who.email, None);
         let issues = apply(&st, f.capture, photo, lines).await?;
+        record_origins(&st, &record);
         spread_edited(&st, &id, edited);
         eprintln!("suggest {id}: applied by an editor");
         return Ok((
@@ -670,6 +676,43 @@ fn targets(st: &Server, area: Option<&str>, lines: &[Line]) -> Vec<Target> {
         });
     }
     out
+}
+
+/// Where the lines on a climber's photo came from: the ones they drew or
+/// changed are theirs, the rest Identify's guesses.
+fn origins(
+    id: &str,
+    lines: &[Line],
+    edited: Option<&[String]>,
+    by: &str,
+    approved_by: Option<&str>,
+) -> Vec<Origin> {
+    let at = folder::now_rfc3339();
+    lines
+        .iter()
+        .filter(|l| l.points.len() >= 2)
+        .map(|l| Origin {
+            photo_id: id.to_string(),
+            climb_uuid: l.climb_uuid.clone(),
+            kind: if edited.is_none_or(|e| e.contains(&l.climb_uuid)) {
+                "suggested"
+            } else {
+                "identify"
+            }
+            .into(),
+            from_photo: None,
+            by: Some(by.to_string()),
+            approved_by: approved_by.map(String::from),
+            at: at.clone(),
+            seq: 0,
+        })
+        .collect()
+}
+
+fn record_origins(st: &Server, rows: &[Origin]) {
+    if let Some(desk) = &st.desk {
+        desk.record_origins(rows);
+    }
 }
 
 /// Spreads the climbs the climber drew or changed, and only those: the rest are
@@ -829,7 +872,19 @@ fn spread_now(
         }
     }
     let mut out = Vec::new();
+    let mut origins: Vec<Origin> = Vec::new();
+    let origin = |photo: &str, climb: &str, kind: &str| Origin {
+        photo_id: photo.to_string(),
+        climb_uuid: climb.to_string(),
+        kind: kind.into(),
+        from_photo: Some(id.to_string()),
+        by: None,
+        approved_by: None,
+        at: folder::now_rfc3339(),
+        seq: 0,
+    };
     for (photo, carried) in plans {
+        let mut here: Vec<Origin> = Vec::new();
         // The sidecar as saved now, not as the index last read it.
         let Some(current) = desk.sidecar(&photo) else {
             continue;
@@ -849,8 +904,12 @@ fn spread_now(
                 // From the desk: a line that can't follow stays as it is, unflagged.
                 // Photos of one wall from far apart often don't match each other,
                 // and drawing on one shouldn't strip the others.
-                Some((_, Carried::Unplaced)) if !set_aside => lines.push(l),
+                Some((_, Carried::Unplaced)) if !set_aside => {
+                    here.push(origin(&photo, &l.climb_uuid, "own"));
+                    lines.push(l);
+                }
                 Some((_, Carried::Redrawn(new))) => {
+                    here.push(origin(&photo, &l.climb_uuid, "redrawn"));
                     out.push(Spread {
                         photo: photo.clone(),
                         climb: l.climb_uuid.clone(),
@@ -859,6 +918,7 @@ fn spread_now(
                     lines.push(new.clone());
                 }
                 Some((_, Carried::Unplaced)) if keep_unplaced => {
+                    here.push(origin(&photo, &l.climb_uuid, "kept"));
                     out.push(Spread {
                         photo: photo.clone(),
                         climb: l.climb_uuid.clone(),
@@ -866,11 +926,14 @@ fn spread_now(
                     });
                     lines.push(l);
                 }
-                Some((_, Carried::Unplaced)) => out.push(Spread {
-                    photo: photo.clone(),
-                    climb: l.climb_uuid.clone(),
-                    what: "set_aside",
-                }),
+                Some((_, Carried::Unplaced)) => {
+                    here.push(origin(&photo, &l.climb_uuid, "set_aside"));
+                    out.push(Spread {
+                        photo: photo.clone(),
+                        climb: l.climb_uuid.clone(),
+                        what: "set_aside",
+                    });
+                }
             }
         }
         if out.iter().any(|s| s.photo == photo && s.what != "kept") {
@@ -888,8 +951,10 @@ fn spread_now(
                 }
             }
         }
+        origins.append(&mut here);
         eprintln!("canonical lines from {id}: {photo} updated");
     }
+    desk.record_origins(&origins);
     // Tell the crag admins about every line that couldn't follow.
     if let Some(reports) = &st.reports {
         let pack = desk.pack();
@@ -1087,7 +1152,15 @@ async fn approve(
         .photo(&id)
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("the suggestion's photo is missing"))?;
+    let record = origins(
+        &id,
+        &pending.lines,
+        pending.edited.as_deref(),
+        &pending.suggester,
+        Some(&by),
+    );
     apply(&st, pending.capture, photo, pending.lines).await?;
+    record_origins(&st, &record);
     spread_edited(&st, &id, pending.edited);
     suggestions
         .decide(&id, &by, "approved")
