@@ -140,6 +140,36 @@ impl Folder {
     }
 }
 
+/// The field exports imported into `imports`, one subfolder each (an unzipped
+/// `field_export.zip`), in name order. A subfolder that doesn't read is left out
+/// with a note, so one bad import never stops the server. A missing `imports`
+/// folder has none.
+pub fn import_folders(imports: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let mut dirs: Vec<PathBuf> = match std::fs::read_dir(imports) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            // deploy/import-field-export.sh copies into `<name>.tmp` and renames.
+            .filter(|p| p.extension().is_none_or(|e| e != "tmp"))
+            .collect(),
+        Err(_) => return (vec![], vec![]),
+    };
+    dirs.sort();
+    let mut notes = vec![];
+    dirs.retain(|d| match Folder::open(d) {
+        Ok(_) if !d.join("inventory.json").is_file() => {
+            notes.push(format!("{}: no inventory.json, skipped", d.display()));
+            false
+        }
+        Ok(_) => true,
+        Err(e) => {
+            notes.push(format!("{}: {e:#}, skipped", d.display()));
+            false
+        }
+    });
+    (dirs, notes)
+}
+
 fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry>> {
     let text =
         std::fs::read_to_string(inv).with_context(|| format!("reading {}", inv.display()))?;
@@ -507,6 +537,45 @@ mod tests {
         // Half a fix is no fix.
         entry.capture = Some(capture(Some(43.4), None));
         assert_eq!(template(&entry, &facts(None)).photo.gps, None);
+    }
+
+    #[test]
+    fn import_folders_lists_good_exports_and_skips_the_rest() {
+        let imports = tempfile::tempdir().unwrap();
+        let text = include_str!("../../../contracts/examples/field-export-inventory.json");
+        for name in ["b-second", "a-first", "half.tmp"] {
+            let d = imports.path().join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("inventory.json"), text).unwrap();
+        }
+        let bad = imports.path().join("c-bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(
+            bad.join("inventory.json"),
+            r#"{"format": "other", "formatVersion": 1, "photos": []}"#,
+        )
+        .unwrap();
+        let loose = imports.path().join("d-loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        std::fs::write(loose.join("x.jpg"), crate::photo::testing::jpeg(8, 8, None)).unwrap();
+        std::fs::write(imports.path().join("stray.json"), "{}").unwrap();
+
+        let (dirs, notes) = import_folders(imports.path());
+        assert_eq!(
+            dirs,
+            [
+                imports.path().join("a-first"),
+                imports.path().join("b-second")
+            ]
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[0].contains("c-bad") && notes[1].contains("d-loose"),
+            "{notes:?}"
+        );
+
+        let (none, notes) = import_folders(&imports.path().join("not-there"));
+        assert!(none.is_empty() && notes.is_empty());
     }
 
     #[test]
