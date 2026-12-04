@@ -1887,6 +1887,22 @@ pub(crate) mod tests {
             .unwrap();
         let (s, _, _) = send(&app, req).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // Nor does a web session's token open the API as a bearer: it takes API keys only.
+        let (ct, body) = form(Some(&jpeg(7)), &[]);
+        let req = Request::post("/v1/identify")
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(body))
+            .unwrap();
+        let (s, _, _) = send(&app, req).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // The Android app's sign-in route is gone.
+        let req = Request::post("/v1/session")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"id_token":"x"}"#))
+            .unwrap();
+        let (s, _, _) = send(&app, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

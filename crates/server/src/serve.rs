@@ -9,22 +9,21 @@
 //! `keep_photo=true` (the climber opted in) and the server was started with
 //! `--keep-dir`. Request logs carry no GPS and no image data.
 
-use crate::auth::{Accounts, GoogleVerifier, SignInError};
-use crate::limit::{Limiter, client_ip};
+use crate::auth::{Accounts, GoogleVerifier};
+use crate::limit::Limiter;
 use anyhow::{Context, Result};
 use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use climbid_engine_matcher::identify::{Candidate, Identification, Index, identify};
 use climbid_engine_matcher::matcher::{Extracted, Kind};
 use climbid_engine_matcher::transfer::{Params, Tier};
 use climbid_engine_topo::pack::Pack;
 use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -189,7 +188,8 @@ impl Server {
     }
 
     /// Who the request is from, as a rate-limit bucket: the SHA-256 of a static API
-    /// key, or of the Google account behind a session token. None: not let in.
+    /// key. None: not let in. Sessions are the web app's, kept in its cookie, and
+    /// don't open the API.
     fn authorised(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
         let key = bearer(headers)?;
         let h: [u8; 32] = Sha256::digest(key.as_bytes()).into();
@@ -197,12 +197,7 @@ impl Server {
         let ok = self.key_hashes.iter().fold(false, |ok, k| {
             ok | (k.iter().zip(&h).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
         });
-        if ok {
-            return Some(h);
-        }
-        let (_, accounts) = self.sign_in.as_ref()?;
-        let sub = accounts.session(key)?;
-        Some(Sha256::digest(format!("google:{sub}").as_bytes()).into())
+        ok.then_some(h)
     }
 }
 
@@ -346,10 +341,6 @@ pub fn app(server: Arc<Server>) -> Router {
             get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
         )
         .route("/v1/identify", post(identify_handler))
-        .route(
-            "/v1/session",
-            post(sign_in_handler).delete(sign_out_handler),
-        )
         .merge(crate::web::routes())
         .merge(crate::web::desk_routes(&server))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -796,60 +787,6 @@ pub(crate) async fn identify_as(
         started.elapsed().as_millis()
     );
     Ok(Json(out))
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SignInRequest {
-    pub(crate) id_token: String,
-}
-
-#[derive(Serialize)]
-struct SignInResponse {
-    session_token: String,
-    email: String,
-}
-
-async fn sign_in_handler(
-    State(st): State<Arc<Server>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
-    body: Result<Json<SignInRequest>, JsonRejection>,
-) -> Result<Json<SignInResponse>, ApiError> {
-    st.take_sign_in(client_ip(&headers, peer.map(|p| p.0.0)), Instant::now())?;
-    let Json(req) = body.map_err(|_| ApiError::bad_request("send {\"id_token\": \"...\"}"))?;
-    let (google, accounts) = st
-        .sign_in
-        .as_ref()
-        .ok_or_else(|| ApiError::bad_request("sign-in is not set up on this server"))?;
-    let result = match google.verify(&req.id_token).await {
-        Ok(claims) => accounts.sign_in(&claims),
-        Err(e) => Err(e),
-    };
-    match result {
-        Ok((session_token, email)) => {
-            eprintln!("session: signed in");
-            Ok(Json(SignInResponse {
-                session_token,
-                email,
-            }))
-        }
-        Err(SignInError::InvalidToken(m)) => {
-            eprintln!("session: refused token: {m}");
-            Err(ApiError::unauthorized())
-        }
-        Err(SignInError::NotAllowed) => {
-            eprintln!("session: account not invited");
-            Err(ApiError::not_allowed())
-        }
-        Err(SignInError::Internal(m)) => Err(ApiError::internal(m)),
-    }
-}
-
-async fn sign_out_handler(State(st): State<Arc<Server>>, headers: HeaderMap) -> StatusCode {
-    if let (Some((_, accounts)), Some(token)) = (st.sign_in.as_ref(), bearer(&headers)) {
-        accounts.sign_out(token);
-    }
-    StatusCode::NO_CONTENT
 }
 
 /// Does the work for one request. `form` (and with it the photo) is dropped on return.
@@ -1515,151 +1452,6 @@ pub(crate) mod tests {
                 .unwrap()
                 > 3000
         );
-    }
-
-    fn signed_in_server() -> Router {
-        use crate::auth::testing::verifier;
-        let index = Index {
-            references: vec![reference("wall", 7, None)],
-        };
-        let accounts =
-            Accounts::open(Path::new(":memory:"), &["perry@example.com".into()], &[]).unwrap();
-        // No static keys: only sessions get in.
-        app(Arc::new(
-            Server::new(
-                index,
-                &[],
-                None,
-                150.0,
-                2,
-                None,
-                Some((verifier(), accounts)),
-            )
-            .unwrap(),
-        ))
-    }
-
-    async fn sign_in(app: &Router, id_token: &str) -> (StatusCode, serde_json::Value) {
-        let res = app
-            .clone()
-            .oneshot(
-                Request::post("/v1/session")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        serde_json::json!({"id_token": id_token}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status = res.status();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap())
-    }
-
-    #[tokio::test]
-    async fn google_sign_in_opens_a_session_that_identify_accepts() {
-        use crate::auth::testing::id_token;
-        let app = signed_in_server();
-        let (status, v) = sign_in(&app, &id_token("Perry@example.com", |_| {})).await;
-        assert_eq!(status, StatusCode::OK, "{v}");
-        assert_fits("Session", &v);
-        assert_eq!(v["email"], "perry@example.com");
-        let token = v["session_token"].as_str().unwrap().to_string();
-
-        let (status, _, v) = post(&app, Some(&token), Some(&jpeg(7)), &fields(&near())).await;
-        assert_eq!(status, StatusCode::OK, "{v}");
-        assert_eq!(v["status"], "match");
-
-        // Signing out ends it.
-        let res = app
-            .clone()
-            .oneshot(
-                Request::delete("/v1/session")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::NO_CONTENT);
-        let (status, _, _) = post(&app, Some(&token), Some(&jpeg(7)), &[]).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn sign_in_refuses_strangers_and_bad_tokens() {
-        use crate::auth::testing::id_token;
-        let app = signed_in_server();
-        let (status, v) = sign_in(&app, &id_token("stranger@example.com", |_| {})).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_fits("Error", &v);
-        assert_eq!(v["error"]["code"], "not_allowed");
-
-        let bad = id_token("perry@example.com", |c| c["aud"] = "another-app".into());
-        let (status, v) = sign_in(&app, &bad).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_fits("Error", &v);
-
-        let res = app
-            .clone()
-            .oneshot(
-                Request::post("/v1/session")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-
-        // A made-up bearer is not a session.
-        let (status, _, _) = post(&app, Some("made-up"), Some(&jpeg(7)), &[]).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-
-    /// A sign-in attempt as the local proxy forwards it, from client `ip`.
-    async fn sign_in_from(app: &Router, ip: &str, id_token: &str) -> (StatusCode, HeaderMap) {
-        let mut req = Request::post("/v1/session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("x-forwarded-for", ip)
-            .body(Body::from(
-                serde_json::json!({"id_token": id_token}).to_string(),
-            ))
-            .unwrap();
-        let proxy: SocketAddr = "127.0.0.1:40000".parse().unwrap();
-        req.extensions_mut().insert(ConnectInfo(proxy));
-        let res = app.clone().oneshot(req).await.unwrap();
-        let (status, headers) = (res.status(), res.headers().clone());
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        if status == StatusCode::SERVICE_UNAVAILABLE {
-            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_fits("Error", &v);
-            assert_eq!(v["error"]["code"], "busy");
-        }
-        (status, headers)
-    }
-
-    #[tokio::test]
-    async fn sign_in_attempts_are_limited_per_client_address() {
-        use crate::auth::testing::id_token;
-        let app = signed_in_server();
-        let junk = id_token("perry@example.com", |c| c["aud"] = "another-app".into());
-        for i in 0..SIGN_IN_BURST {
-            let (s, _) = sign_in_from(&app, "198.51.100.7", &junk).await;
-            assert_eq!(s, StatusCode::UNAUTHORIZED, "attempt {i}");
-        }
-        let (s, h) = sign_in_from(&app, "198.51.100.7", &junk).await;
-        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-        let wait: u32 = h[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
-        assert_eq!(wait, 3600 / SIGN_IN_PER_HOUR);
-        // Even a good token waits: the limit comes before any verification.
-        let good = id_token("perry@example.com", |_| {});
-        let (s, _) = sign_in_from(&app, "198.51.100.7", &good).await;
-        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-        // Another address has its own allowance.
-        let (s, _) = sign_in_from(&app, "203.0.113.20", &good).await;
-        assert_eq!(s, StatusCode::OK);
     }
 
     #[test]

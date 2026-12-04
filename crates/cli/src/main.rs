@@ -5,7 +5,7 @@
 //! - `climbid-engine eval-lines <photos>`: project each photo's lines onto the others and score them.
 //! - `climbid-engine identify <photo>`: find which reference photo a new photo shows and draw its lines.
 //! - `climbid-engine eval-identify <photos>`: measure false matches and answer rate.
-//! - `climbid-engine serve`: the identify API the app calls (`POST /v1/identify`).
+//! - `climbid-engine serve`: the web app at climbid.app and the identify API (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
 //! - `climbid-engine users list|set|remove`: see and change who is invited, and their roles.
 
@@ -102,8 +102,8 @@ enum Command {
         #[arg(long, default_value = "eval-identify")]
         out: PathBuf,
     },
-    /// Serve the identify API (POST /v1/identify) that the app calls. API keys come from
-    /// CLIMBID_ENGINE_API_KEYS (comma-separated) or --api-keys-file.
+    /// Serve the web app and the identify API (POST /v1/identify, for scripts). API keys
+    /// come from CLIMBID_ENGINE_API_KEYS (comma-separated) or --api-keys-file.
     Serve {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
@@ -127,7 +127,7 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         max_inflight: usize,
         /// Google OAuth web client ID that sign-in ID tokens must be issued for
-        /// (repeat for more than one). Turns on POST /v1/session.
+        /// (repeat for more than one). Turns on sign-in for the web app.
         #[arg(long)]
         google_client_id: Vec<String>,
         /// Emails to invite with Google sign-in, one per line (# comments allowed).
@@ -144,7 +144,7 @@ enum Command {
         /// more). Turns on the web pages; needs Google sign-in.
         #[arg(long)]
         web_origin: Vec<String>,
-        /// crag-pack pack.db for the web desk's climb list and ID checks. Skipped
+        /// climbid-data pack.db for the web desk's climb list and ID checks. Skipped
         /// with a note if the file doesn't exist.
         #[arg(long)]
         pack: Option<PathBuf>,
