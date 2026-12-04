@@ -158,3 +158,38 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
   .scan-marks .route { animation: none; stroke-dashoffset: 0; }
   .scan-pin { animation: none; }
 }
+
+/* ---- Sign-in and invite pages ---- */
+.auth { max-width: 440px; padding-top: 28px; }
+.auth-card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; overflow: hidden; }
+.auth-top { background: var(--pine); color: var(--pine-fg); padding: 24px 22px 22px; position: relative; overflow: hidden; }
+.auth-top .mountain { position: absolute; right: -12px; top: -8px; width: 170px; opacity: .18; }
+.auth-top h1 { margin: 14px 0 4px; font-size: 24px; position: relative; }
+.auth-top p { margin: 0; color: var(--pine-muted); position: relative; }
+/* The app icon, larger, as on the landing page. */
+.auth-logo { display: block; width: 56px; height: 56px; position: relative; border-radius: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.25);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3ece2'/%3E%3Cg transform='translate(16 16.3) scale(.48) translate(-54 -53)'%3E%3Cpath d='M54 84C54 84 30 62 30 46a24 24 0 0 1 48 0C78 62 54 84 54 84Z' fill='%2324382e'/%3E%3Cpath d='M38 58L48 36L54 42L60 30L70 58Z' fill='%23e8c4a0'/%3E%3Cpath d='M50 57C52 51 51 47 55 42S59 35 60 32' fill='none' stroke='%23c24e2f' stroke-width='3.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat; }
+.auth-body { padding: 22px; }
+.auth-body > p { margin: 0; }
+.auth-body > * + * { margin-top: 18px; }
+/* One sign-in option per row, all the same width; an .auth-or line goes between two. */
+.auth-options { display: grid; gap: 12px; }
+.auth-or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+/* color-scheme: light keeps Google's frame from turning into a white box in dark mode. */
+#google-button { min-height: 44px; display: flex; justify-content: center; color-scheme: light; }
+.auth-note { color: var(--muted); font-size: 14px; }
+.auth .error { background: color-mix(in srgb, var(--error) 8%, transparent); border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+/* Google's script first draws a stand-in button and styles it inline, which our
+   CSP blocks; then it swaps in its own frame. Until that frame arrives (slow
+   signal, or blocked), keep the stand-in looking like Google's button instead
+   of a page-sized "G". */
+#google-button [role=button] { display: flex; align-items: center; height: 40px; padding: 0 12px; gap: 10px; border: 1px solid #dadce0; border-radius: 4px; background: #fff; color: #1f1f1f; min-width: 240px; font: 500 14px/1 Roboto, system-ui, sans-serif; cursor: pointer; }
+#google-button [role=button] > div { display: flex; align-items: center; flex: 1; gap: 10px; }
+#google-button [role=button] > div:empty { display: none; }
+#google-button svg { width: 18px; height: 18px; flex: none; }
+/* The G's shape, which Google sets inline. */
+#google-button svg > g { clip-path: path('M44.72,20h-20.72v8h11.93l-.09.51c-.51,2.75-2.06,5.08-4.39,6.64-1.97,1.32-4.49,2.1-7.45,2.1-5.73,0-10.58-3.87-12.31-9.07-.44-1.32-.69-2.73-.69-4.18s.25-2.86.69-4.18c1.73-5.2,6.58-9.07,12.31-9.07,3.23,0,6.13,1.11,8.41,3.29l6.31-6.31c-3.81-3.55-8.79-5.73-14.72-5.73C15.4,2,7.96,6.93,4.34,14.12c-1.49,2.97-2.34,6.33-2.34,9.88s.85,6.91,2.34,9.88c3.62,7.19,11.06,12.12,19.66,12.12,5.94,0,10.92-1.97,14.56-5.33,4.16-3.83,6.56-9.47,6.56-16.17,0-1.56-.14-3.06-.4-4.5Z'); }
+#google-button [role=button] span { flex: 1; text-align: center; }
+#google-button #button-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-color-scheme: dark) { .auth-top { border-bottom: 1px solid var(--line); } }

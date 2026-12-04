@@ -7,17 +7,14 @@
 const code = location.hash.slice(1).trim().toLowerCase();
 
 function only(id) {
-  for (const s of ["join", "already", "broken"]) document.getElementById(s).hidden = s !== id;
+  for (const s of ["join", "already", "broken"]) {
+    document.getElementById(s).hidden = s !== id;
+    for (const el of document.querySelectorAll(`.${s}-only`)) el.hidden = s !== id;
+  }
 }
 
-async function googleButton() {
-  const { google_client_id } = await climbid.call("/web/config");
-  // Google's script loads async; wait for it.
-  while (!(window.google && google.accounts && google.accounts.id)) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  google.accounts.id.initialize({ client_id: google_client_id, callback: onCredential });
-  google.accounts.id.renderButton(document.getElementById("google-button"), { theme: "outline", size: "large", text: "signup_with" });
+function googleButton() {
+  return climbid.googleButton(onCredential, "signup_with");
 }
 
 async function onCredential(resp) {

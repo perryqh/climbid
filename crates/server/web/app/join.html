@@ -14,22 +14,34 @@
 </head>
 <body>
 <header class="bar"><a class="brand" href="/">ClimbID</a><span id="who"></span></header>
-<main>
-  <section id="join" hidden>
-    <h1>You're invited to ClimbID</h1>
-    <p>Photograph a climbing wall and ClimbID shows you its climbs. Sign in with Google to join.</p>
-    <div id="google-button"></div>
-    <p id="join-error" class="error" hidden></p>
-  </section>
-  <section id="already" hidden>
-    <h1>You're already in</h1>
-    <p>You're signed in to ClimbID, so you don't need this invite.</p>
-    <a class="button primary" href="/app">Open ClimbID</a>
-  </section>
-  <section id="broken" hidden>
-    <h1>This invite link is incomplete</h1>
-    <p>Part of the link seems to be missing. Open it again from the message it came in, or ask whoever sent it for a new one.</p>
-  </section>
+<main class="auth">
+  <div class="auth-card">
+    <div class="auth-top">
+      <svg class="mountain" viewBox="0 0 100 60" aria-hidden="true"><path d="M0 60 30 15l12 14 18-27 40 58z" fill="#e8c4a0"/></svg>
+      <span class="auth-logo" aria-hidden="true"></span>
+      <section id="join" hidden>
+        <h1>You're invited to ClimbID</h1>
+        <p>Photograph a climbing wall and ClimbID shows you its climbs.</p>
+      </section>
+      <section id="already" hidden>
+        <h1>You're already in</h1>
+        <p>You're signed in to ClimbID, so you don't need this invite.</p>
+      </section>
+      <section id="broken" hidden>
+        <h1>This invite link is incomplete</h1>
+        <p>Part of the link seems to be missing.</p>
+      </section>
+    </div>
+    <div class="auth-body">
+      <div class="join-only auth-options" hidden>
+        <div id="google-button"></div>
+      </div>
+      <p id="join-error" class="error" role="alert" hidden></p>
+      <p class="join-only auth-note" hidden>Once you've joined, sign in at climbid.app with the same Google account.</p>
+      <p class="already-only" hidden><a class="button primary" href="/app">Open ClimbID</a></p>
+      <p class="broken-only auth-note" hidden>Open it again from the message it came in, or ask whoever sent it for a new one.</p>
+    </div>
+  </div>
 </main>
 </body>
 </html>
