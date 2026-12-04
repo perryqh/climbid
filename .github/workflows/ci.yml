@@ -59,6 +59,8 @@ jobs:
         run: node crates/server/web/tests/desk_touch.cjs
       - name: Desk photo name, delete and restore tests
         run: node crates/server/web/tests/desk_photos.cjs
+      - name: Desk line origins and climb finder tests
+        run: node crates/server/web/tests/desk_origins.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests

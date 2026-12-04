@@ -3984,6 +3984,7 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
+        let fix = json(&body)["id"].as_str().unwrap().to_string();
 
         // "wall": Left Crack now follows the fix; Right Face is untouched.
         let mut wall = vec![];
@@ -4041,6 +4042,62 @@ pub(crate) mod tests {
                 ("lonely".into(), crate::reports::LINE_KEPT.into()),
                 ("other".into(), crate::reports::LINE_SET_ASIDE.into()),
             ]
+        );
+
+        // The desk says where each photo's Left Crack came from.
+        let mut statuses = vec![];
+        for _ in 0..300 {
+            let (s, _, body) =
+                send(&d.app, get("/desk/api/lines/local:left-crack", Some(&crag))).await;
+            assert_eq!(s, StatusCode::OK, "{body}");
+            let v = json(&body);
+            statuses = v["photos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["photo_id"].as_str().unwrap().to_string(),
+                        p["status"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect();
+            if statuses.len() == 4 {
+                let newest = &v["photos"][0];
+                assert_eq!(newest["kind"], "suggested");
+                assert_eq!(newest["by"], CRAG);
+                assert_eq!(v["photos"][1]["from_photo"], fix.as_str());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let want: Vec<(String, String)> = [
+            (fix.as_str(), "newest"),
+            ("wall", "in_sync"),
+            ("lonely", "kept"),
+            ("other", "set_aside"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(statuses, want);
+        // Right Face was drawn on "wall" itself, and nowhere else.
+        let (_, _, body) = send(&d.app, get("/desk/api/photos/wall/origins", Some(&crag))).await;
+        let right = json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["climb_uuid"] == "local:right-face")
+            .cloned()
+            .unwrap();
+        assert_eq!(right["status"], "newest");
+        assert_eq!(right["kind"], "drawn");
+        assert_eq!(right["by"], CRAG);
+        // Finding the climb by name: three photos still have its line.
+        let (_, _, body) = send(&d.app, get("/desk/api/lines?q=left", Some(&crag))).await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!([{"uuid": "local:left-crack", "name": "Left Crack", "photos": 3}])
         );
     }
 

@@ -15,6 +15,7 @@ const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!
 let photos = [];
 let trash = [];             // deleted photos, newest first
 let cur = null;            // { id, sidecar, saved }
+let origins = new Map();   // climb uuid -> where this photo's line came from (server's view, as saved)
 let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
 let maskMode = false;
@@ -90,6 +91,87 @@ async function openPhoto(id) {
   $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
   showIssues(a.json.issues, a.json.saved);
   renderPhotoList(); renderClimbs(); renderSide();
+  loadOrigins();
+}
+
+/** Where each saved line on this photo came from. Not in suggest mode: the photo isn't saved yet. */
+async function loadOrigins() {
+  origins = new Map();
+  if (SUGGEST || !cur) return;
+  const id = cur.id;
+  const r = await api('GET', `api/photos/${encodeURIComponent(id)}/origins`);
+  if (!cur || cur.id !== id || r.status !== 200 || !Array.isArray(r.json)) return;
+  origins = new Map(r.json.map((o) => [o.climb_uuid, o]));
+  renderSide();
+}
+
+function day(at) {
+  const d = new Date(at);
+  return isNaN(d) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/** A line's origin in words, e.g. "Redrawn from East face, Dec 4 · up to date". */
+function originText(o) {
+  const from = o.from_name || o.from_photo || 'another photo';
+  const when = o.at ? `, ${day(o.at)}` : '';
+  const who = o.by ? ` by ${o.by}` : '';
+  const newest = o.newest_name ? `; newest is on ${o.newest_name}` : '';
+  switch (o.status) {
+    case 'newest':
+      return o.kind === 'suggested'
+        ? `Newest line · fixed after Identify${who}${o.approved_by ? `, approved by ${o.approved_by}` : ''}${when}`
+        : `Newest line · drawn here${who}${when}`;
+    case 'in_sync': return `Redrawn from ${from}${when} · up to date`;
+    case 'behind': return `Redrawn from ${from}${when} · an older line${newest}`;
+    case 'own_line': return `Own line · couldn't be redrawn from ${from}${when}${newest}`;
+    case 'older': return `Drawn here${who}${when} · older${newest}`;
+    case 'guess': return `Identify's guess, not changed${when}${newest}`;
+    case 'kept': return `Couldn't be redrawn from ${from}${when}; kept as this photo's only line (flagged)`;
+    case 'set_aside': return `Set aside: couldn't be redrawn from ${from}${when}`;
+    default: return `Drawn before origins were recorded${newest}`;
+  }
+}
+
+function originEl(o) {
+  const s = document.createElement('small');
+  s.className = `origin ${o.status}`;
+  s.textContent = originText(o);
+  return s;
+}
+
+/** Climbs with lines on photos in the editor's crags, matching the finder's text. */
+async function findClimbs(q) {
+  const res = q ? (await api('GET', `api/lines?q=${encodeURIComponent(q)}`)).json || [] : [];
+  $('find-results').replaceChildren(...res.map((c) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span'); name.textContent = c.name;
+    const n = document.createElement('span'); n.className = 'grade';
+    n.textContent = `${c.photos} photo${c.photos === 1 ? '' : 's'}`;
+    li.append(name, n);
+    li.onclick = () => showClimbLines(c);
+    return li;
+  }));
+  if (!q) $('find-detail').hidden = true;
+}
+
+let findShown = null; // the climb shown in the finder
+
+/** Every photo with a line for the climb, newest first, each with where its line came from. */
+async function showClimbLines(c) {
+  findShown = c;
+  const r = await api('GET', `api/lines/${encodeURIComponent(c.uuid)}`);
+  if (findShown !== c) return;
+  $('find-name').textContent = c.name;
+  const photosOut = r.status === 200 ? r.json.photos : [];
+  $('find-photos').replaceChildren(...photosOut.map((o) => {
+    const li = document.createElement('li');
+    li.className = cur && cur.id === o.photo_id ? 'current' : '';
+    const name = document.createElement('span'); name.textContent = o.photo_name;
+    li.append(name, originEl(o));
+    li.onclick = () => openPhoto(o.photo_id);
+    return li;
+  }));
+  $('find-detail').hidden = false;
 }
 
 async function save() {
@@ -100,6 +182,8 @@ async function save() {
     cur.sidecar = r.json.sidecar; cur.saved = true; setDirty(false);
     showIssues(r.json.issues, true);
     await loadPhotos();
+    loadOrigins();
+    if (findShown) showClimbLines(findShown);
   } else {
     showIssues(r.json?.issues || [{ level: 'error', at: '(save)', message: r.json?.error || `HTTP ${r.status}` }]);
   }
@@ -713,6 +797,8 @@ function renderSide() {
     const count = document.createElement('span'); count.className = 'count';
     count.textContent = `${l.points.length} pts${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
     item.append(sw, name, count);
+    const o = origins.get(l.climb_uuid);
+    if (o) item.appendChild(originEl(o));
     item.onclick = () => { sel = { line: li, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); };
     ol.appendChild(item);
   });
@@ -804,6 +890,11 @@ function wire() {
     if (!slug) return;
     pickClimb({ uuid: `local:${slug}`, name });
     $('local-name').value = '';
+  };
+  let findTimer = null;
+  $('find-climb').oninput = (e) => {
+    clearTimeout(findTimer);
+    findTimer = setTimeout(() => findClimbs(e.target.value.trim()), 150);
   };
   let searchTimer = null;
   $('search').oninput = (e) => {
