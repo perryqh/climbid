@@ -1301,7 +1301,10 @@ pub(crate) mod tests {
         // both must agree on the loop's length.
         assert!(LANDING_CSS.contains("--loop: 20s;"));
         assert!(LANDING_JS.contains("const LOOP = 20;"));
-        assert!(LANDING_JS.contains(".route-a"), "reads the clock off a route line");
+        assert!(
+            LANDING_JS.contains(".route-a"),
+            "reads the clock off a route line"
+        );
     }
 
     #[test]
@@ -1319,7 +1322,13 @@ pub(crate) mod tests {
         }
         let d = |class: &str| {
             let rest = &LANDING_HTML[LANDING_HTML.find(class).unwrap()..];
-            rest.split(" d=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+            rest.split(" d=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_string()
         };
         assert_eq!(
             d("route route-a"),
@@ -1333,7 +1342,10 @@ pub(crate) mod tests {
         // Without script a still climber points at the wall; with script it's
         // replaced by the moving one, which holds that pose for reduced motion.
         assert!(LANDING_HTML.contains(r#"<g class="climbers"></g>"#));
-        let still = LANDING_HTML.split(r#"<g class="rig-still">"#).nth(1).expect("a still climber");
+        let still = LANDING_HTML
+            .split(r#"<g class="rig-still">"#)
+            .nth(1)
+            .expect("a still climber");
         assert!(still.starts_with("<ellipse") && still.contains("<circle"));
         assert!(LANDING_JS.contains(r#"art.querySelector(".rig-still")"#));
         assert!(LANDING_JS.contains("prefers-reduced-motion: reduce"));
@@ -1345,10 +1357,23 @@ pub(crate) mod tests {
     #[test]
     fn landing_climbers_forearms_are_not_popeyes() {
         // Each look's forearm is no thicker than its upper arm, and both stay slim.
-        let looks = LANDING_JS.split("const LOOKS = {").nth(1).unwrap().split("};").next().unwrap();
+        let looks = LANDING_JS
+            .split("const LOOKS = {")
+            .nth(1)
+            .unwrap()
+            .split("};")
+            .next()
+            .unwrap();
         let num = |entry: &str, key: &str| -> f64 {
-            let at = entry.find(&format!(" {key}: ")).unwrap_or_else(|| panic!("{key}"));
-            entry[at + key.len() + 3..].split([',', ' ']).next().unwrap().parse().unwrap()
+            let at = entry
+                .find(&format!(" {key}: "))
+                .unwrap_or_else(|| panic!("{key}"));
+            entry[at + key.len() + 3..]
+                .split([',', ' '])
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
         };
         let mut seen = 0;
         for entry in looks.split("},").filter(|e| e.contains("skin:")) {
