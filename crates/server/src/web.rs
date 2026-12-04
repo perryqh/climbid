@@ -1298,6 +1298,71 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn landing_climbers_keep_time_with_the_css_loop() {
+        // landing.js poses the climbers on the CSS animations' own clock, so
+        // both must agree on the loop's length.
+        assert!(LANDING_CSS.contains("--loop: 20s;"));
+        assert!(LANDING_JS.contains("const LOOP = 20;"));
+        assert!(LANDING_JS.contains(".route-a"), "reads the clock off a route line");
+    }
+
+    #[test]
+    fn landing_climbers_climb_the_drawn_lines() {
+        // Birch Tree Crack and The Stretcher: the holds follow the same curves
+        // the route lines draw.
+        for (class, js) in [
+            (
+                "route route-a",
+                "[[381, 399], [372.5, 367.3], [330.3, 264], [330, 209]],\n    [[330, 209], [329.7, 154], [370.8, 92.3], [379, 69]]",
+            ),
+            ("route route-b", "lerp(417, 435, (414 - y) / (414 - 96))"),
+        ] {
+            assert!(LANDING_JS.contains(js), "{class}: {js}");
+        }
+        let d = |class: &str| {
+            let rest = &LANDING_HTML[LANDING_HTML.find(class).unwrap()..];
+            rest.split(" d=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+        };
+        assert_eq!(
+            d("route route-a"),
+            "M381 399C372.5 367.3 330.3 264.0 330 209C329.7 154.0 370.8 92.3 379 69"
+        );
+        assert_eq!(d("route route-b"), "M417 414L435 96");
+    }
+
+    #[test]
+    fn landing_climbers_have_a_still_frame_and_obey_reduced_motion() {
+        // Without script a still climber points at the wall; with script it's
+        // replaced by the moving one, which holds that pose for reduced motion.
+        assert!(LANDING_HTML.contains(r#"<g class="climbers"></g>"#));
+        let still = LANDING_HTML.split(r#"<g class="rig-still">"#).nth(1).expect("a still climber");
+        assert!(still.starts_with("<ellipse") && still.contains("<circle"));
+        assert!(LANDING_JS.contains(r#"art.querySelector(".rig-still")"#));
+        assert!(LANDING_JS.contains("prefers-reduced-motion: reduce"));
+        // The CSP has no unsafe-inline, so the script sets attributes, never styles.
+        assert!(!LANDING_JS.contains(".style") && !LANDING_JS.contains("style="));
+        assert!(LANDING_HTML.contains(r#"<filter id="onRock""#));
+    }
+
+    #[test]
+    fn landing_climbers_forearms_are_not_popeyes() {
+        // Each look's forearm is no thicker than its upper arm, and both stay slim.
+        let looks = LANDING_JS.split("const LOOKS = {").nth(1).unwrap().split("};").next().unwrap();
+        let num = |entry: &str, key: &str| -> f64 {
+            let at = entry.find(&format!(" {key}: ")).unwrap_or_else(|| panic!("{key}"));
+            entry[at + key.len() + 3..].split([',', ' ']).next().unwrap().parse().unwrap()
+        };
+        let mut seen = 0;
+        for entry in looks.split("},").filter(|e| e.contains("skin:")) {
+            let (arm, fore) = (num(entry, "arm"), num(entry, "fore"));
+            assert!(fore <= arm, "forearm {fore} thicker than arm {arm}");
+            assert!(arm <= 8.0, "arm {arm}");
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
     fn app_pages_send_strangers_to_app_home_not_the_landing_page() {
         assert!(COMMON_JS.contains(&format!("location.href = \"{APP_HOME}\";")));
         assert!(!COMMON_JS.contains("location.href = \"/\""));
