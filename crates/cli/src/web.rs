@@ -16,13 +16,13 @@ use crate::auth::{SignInError, Who};
 use crate::serve::{ApiError, IdentifyResponse, Server, SignInRequest, identify_as};
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -368,7 +368,18 @@ async fn sign_in(
     Ok(r)
 }
 
-async fn sign_out(State(st): State<Arc<Server>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+struct SignOutQuery {
+    /// End every session of this account, on every device.
+    #[serde(default)]
+    everywhere: bool,
+}
+
+async fn sign_out(
+    State(st): State<Arc<Server>>,
+    Query(q): Query<SignOutQuery>,
+    headers: HeaderMap,
+) -> Response {
     let Some(w) = web(&st) else {
         return not_found();
     };
@@ -376,7 +387,14 @@ async fn sign_out(State(st): State<Arc<Server>>, headers: HeaderMap) -> Response
         return ApiError::not_allowed().into_response();
     }
     if let (Some((_, accounts)), Some(t)) = (st.sign_in.as_ref(), cookie_token(&headers)) {
-        accounts.sign_out(t);
+        if q.everywhere {
+            match accounts.sign_out_everywhere(t) {
+                Ok(n) => eprintln!("web: signed out everywhere ({n} session(s))"),
+                Err(e) => return ApiError::internal(e).into_response(),
+            }
+        } else {
+            accounts.sign_out(t);
+        }
     }
     let mut r = StatusCode::NO_CONTENT.into_response();
     r.headers_mut().insert(header::SET_COOKIE, cookie(w, "", 0));
@@ -1150,6 +1168,41 @@ mod tests {
             .unwrap();
         let (s, _, _) = send(&app, req).await;
         assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn sign_out_everywhere_ends_every_session_of_the_account() {
+        let app = server();
+        let c = signed_in(&app, PERRY).await;
+        let other_device = signed_in(&app, PERRY).await;
+        let friend = signed_in(&app, FRIEND).await;
+        let req = |cookie: &str, origin: &str| {
+            Request::delete("/web/session?everywhere=true")
+                .header(header::COOKIE, cookie)
+                .header(header::ORIGIN, origin)
+                .body(Body::empty())
+                .unwrap()
+        };
+        // Not from our origin: refused, nothing ends.
+        let (s, _, _) = send(&app, req(&c, EVIL)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, _) = send(&app, get("/web/me", Some(&other_device))).await;
+        assert_eq!(s, StatusCode::OK);
+
+        let (s, h, _) = send(&app, req(&c, ORIGIN)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(
+            h[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        for (what, cookie) in [("this device", &c), ("other device", &other_device)] {
+            let (s, _, _) = send(&app, get("/web/me", Some(cookie))).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "{what}");
+        }
+        let (s, _, _) = send(&app, get("/web/me", Some(&friend))).await;
+        assert_eq!(s, StatusCode::OK, "other accounts stay signed in");
     }
 
     #[tokio::test]

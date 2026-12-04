@@ -3,6 +3,8 @@
 //! The app gets an ID token from Google (audience: our web OAuth client ID) and
 //! trades it at `POST /v1/session` for a session token of ours. Only emails on the
 //! allowlist may sign in. Session tokens are random; only their SHA-256 is stored.
+//! A session ends when it goes unused for [`SESSION_MAX_IDLE`], when its email
+//! leaves the allowlist, or when it is revoked (`climbid-engine sessions revoke`).
 
 use anyhow::{Context, Result};
 use jsonwebtoken::jwk::JwkSet;
@@ -23,6 +25,10 @@ const JWKS_MAX_AGE: Duration = Duration::from_secs(3600);
 /// A token with a key id we don't have makes us refetch, but at most this often:
 /// otherwise anyone could make the server call Google on every request.
 const JWKS_MIN_REFETCH: Duration = Duration::from_secs(60);
+/// A session unused for this long ends; the app then signs in again.
+pub const SESSION_MAX_IDLE: Duration = Duration::from_secs(90 * 24 * 3600);
+/// A session's last use is written at most this often, not on every request.
+const TOUCH_EVERY_S: i64 = 3600;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GoogleClaims {
@@ -163,6 +169,16 @@ pub struct Accounts {
     /// Lower-cased emails that may also change the reference set (desk, capture).
     /// Each must be invited too.
     editors: HashSet<String>,
+    /// Seconds a session may go unused.
+    max_idle_s: i64,
+}
+
+/// One account's sessions, for `climbid-engine sessions list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub email: String,
+    pub sessions: u32,
+    pub last_used_unix: i64,
 }
 
 /// Who a session belongs to.
@@ -184,15 +200,19 @@ fn email_set(emails: &[String]) -> HashSet<String> {
 impl Accounts {
     pub fn open(db: &Path, allowed_emails: &[String], editor_emails: &[String]) -> Result<Self> {
         let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
+        // `sessions revoke` writes from another process while the server runs.
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                 token_sha256 TEXT PRIMARY KEY,
                 google_sub TEXT NOT NULL,
                 email TEXT NOT NULL,
-                created_unix INTEGER NOT NULL
+                created_unix INTEGER NOT NULL,
+                last_used_unix INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(google_sub);",
         )?;
+        migrate_last_used(&conn)?;
         let allowed = email_set(allowed_emails);
         let editors = email_set(editor_emails)
             .into_iter()
@@ -202,7 +222,14 @@ impl Accounts {
             db: Mutex::new(conn),
             allowed,
             editors,
+            max_idle_s: SESSION_MAX_IDLE.as_secs() as i64,
         })
+    }
+
+    /// Ends sessions unused for `max_idle` instead of [`SESSION_MAX_IDLE`].
+    pub fn with_max_idle(mut self, max_idle: Duration) -> Self {
+        self.max_idle_s = max_idle.as_secs().min(i64::MAX as u64) as i64;
+        self
     }
 
     pub fn allowed_count(&self) -> usize {
@@ -220,6 +247,10 @@ impl Accounts {
     /// Opens a session for a verified Google account, if it's invited.
     /// Returns the new session token and the account's email.
     pub fn sign_in(&self, c: &GoogleClaims) -> Result<(String, String), SignInError> {
+        self.sign_in_at(c, now_unix())
+    }
+
+    fn sign_in_at(&self, c: &GoogleClaims, now: i64) -> Result<(String, String), SignInError> {
         let email = c
             .email
             .as_deref()
@@ -230,16 +261,19 @@ impl Accounts {
             return Err(SignInError::NotAllowed);
         }
         let token = random_token().map_err(|e| SignInError::Internal(e.to_string()))?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        self.conn()
-            .execute(
-                "INSERT INTO sessions (token_sha256, google_sub, email, created_unix) VALUES (?1, ?2, ?3, ?4)",
-                params![sha_hex(&token), c.sub, email, now],
-            )
-            .map_err(|e| SignInError::Internal(e.to_string()))?;
+        let conn = self.conn();
+        // Sign-ins are rare, so this is where expired sessions are cleared out.
+        conn.execute(
+            "DELETE FROM sessions WHERE last_used_unix < ?1",
+            params![now.saturating_sub(self.max_idle_s)],
+        )
+        .map_err(|e| SignInError::Internal(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO sessions (token_sha256, google_sub, email, created_unix, last_used_unix) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![sha_hex(&token), c.sub, email, now],
+        )
+        .map_err(|e| SignInError::Internal(e.to_string()))?;
         Ok((token, email))
     }
 
@@ -249,19 +283,38 @@ impl Accounts {
     }
 
     /// The account behind a session token and whether it may edit, while its email
-    /// is still invited.
+    /// is still invited and the session has been used within the idle limit.
+    /// Using a session keeps it alive.
     pub fn who(&self, token: &str) -> Option<Who> {
-        let row: Option<(String, String)> = self
-            .conn()
+        self.who_at(token, now_unix())
+    }
+
+    fn who_at(&self, token: &str, now: i64) -> Option<Who> {
+        let key = sha_hex(token);
+        let conn = self.conn();
+        let (sub, email, last_used): (String, String, i64) = conn
             .query_row(
-                "SELECT google_sub, email FROM sessions WHERE token_sha256 = ?1",
-                params![sha_hex(token)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                "SELECT google_sub, email, last_used_unix FROM sessions WHERE token_sha256 = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .ok()
-            .flatten();
-        row.filter(|(_, email)| self.allowed.contains(email))
+            .flatten()?;
+        let idle = now.saturating_sub(last_used);
+        if idle > self.max_idle_s {
+            let _ = conn.execute("DELETE FROM sessions WHERE token_sha256 = ?1", params![key]);
+            return None;
+        }
+        if idle >= TOUCH_EVERY_S {
+            let _ = conn.execute(
+                "UPDATE sessions SET last_used_unix = ?2 WHERE token_sha256 = ?1",
+                params![key, now],
+            );
+        }
+        drop(conn);
+        Some((sub, email))
+            .filter(|(_, email)| self.allowed.contains(email))
             .map(|(sub, email)| Who {
                 sub,
                 editor: self.editors.contains(&email),
@@ -275,6 +328,71 @@ impl Accounts {
             params![sha_hex(token)],
         );
     }
+
+    /// Ends every session of the Google account behind `token`, on every device.
+    /// Returns how many ended.
+    pub fn sign_out_everywhere(&self, token: &str) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM sessions WHERE google_sub = \
+             (SELECT google_sub FROM sessions WHERE token_sha256 = ?1)",
+            params![sha_hex(token)],
+        )?)
+    }
+
+    /// Ends every session signed in with `email` (any case). Returns how many ended.
+    pub fn revoke_email(&self, email: &str) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM sessions WHERE email = ?1",
+            params![email.trim().to_lowercase()],
+        )?)
+    }
+
+    /// Live sessions per email, most recently used first. Expired ones are left out.
+    pub fn summaries(&self) -> Result<Vec<SessionSummary>> {
+        self.summaries_at(now_unix())
+    }
+
+    fn summaries_at(&self, now: i64) -> Result<Vec<SessionSummary>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT email, COUNT(*), MAX(last_used_unix) FROM sessions \
+             WHERE last_used_unix >= ?1 GROUP BY email ORDER BY 3 DESC, 1",
+        )?;
+        let rows = stmt.query_map(params![now.saturating_sub(self.max_idle_s)], |r| {
+            Ok(SessionSummary {
+                email: r.get(0)?,
+                sessions: r.get(1)?,
+                last_used_unix: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+/// Databases from before session expiry have no `last_used_unix`: add it, counting
+/// each session as last used when it was created.
+fn migrate_last_used(conn: &Connection) -> Result<()> {
+    let has: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'last_used_unix'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE sessions ADD COLUMN last_used_unix INTEGER NOT NULL DEFAULT 0;
+             UPDATE sessions SET last_used_unix = created_unix;
+             COMMIT;",
+        )?;
+    }
+    Ok(())
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 fn sha_hex(s: &str) -> String {
@@ -523,6 +641,148 @@ mod tests {
         let w = a.who(&t).unwrap();
         assert_eq!(w.email, "friend@example.com");
         assert!(!w.editor);
+    }
+
+    fn claims(sub: &str, email: &str) -> GoogleClaims {
+        GoogleClaims {
+            sub: sub.into(),
+            email: Some(email.into()),
+            email_verified: Some(true),
+        }
+    }
+
+    const DAY: i64 = 24 * 3600;
+    const T0: i64 = 1_800_000_000;
+
+    #[test]
+    fn a_session_unused_past_the_idle_limit_ends() {
+        let a = accounts();
+        let (t, _) = a.sign_in_at(&claims("s", "perry@example.com"), T0).unwrap();
+        let max = SESSION_MAX_IDLE.as_secs() as i64;
+        assert!(a.who_at(&t, T0 + max).is_some(), "still in at the limit");
+        // That use moved the clock on: a full idle period from there is fine too.
+        assert!(a.who_at(&t, T0 + 2 * max).is_some());
+        assert!(
+            a.who_at(&t, T0 + 3 * max + 1).is_none(),
+            "out after the limit"
+        );
+        // And the row is gone, not just refused.
+        assert!(a.who_at(&t, T0 + 2 * max).is_none());
+    }
+
+    #[test]
+    fn use_is_written_at_most_hourly() {
+        let a = accounts().with_max_idle(Duration::from_secs(2 * 3600));
+        let (t, _) = a.sign_in_at(&claims("s", "perry@example.com"), T0).unwrap();
+        let last_used = || -> i64 {
+            a.conn()
+                .query_row("SELECT last_used_unix FROM sessions", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert!(a.who_at(&t, T0 + 1800).is_some());
+        assert_eq!(last_used(), T0, "not written within the hour");
+        assert!(a.who_at(&t, T0 + 3600).is_some());
+        assert_eq!(last_used(), T0 + 3600);
+        // Used every hour, a two-hour limit never runs out.
+        for h in 2..10 {
+            assert!(a.who_at(&t, T0 + h * 3600).is_some(), "hour {h}");
+        }
+    }
+
+    #[test]
+    fn signing_in_clears_out_expired_sessions() {
+        let a = accounts().with_max_idle(Duration::from_secs(30 * DAY as u64));
+        a.sign_in_at(&claims("old", "friend@example.com"), T0)
+            .unwrap();
+        a.sign_in_at(&claims("s", "perry@example.com"), T0 + 31 * DAY)
+            .unwrap();
+        let rows: i64 = a
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn sign_out_everywhere_ends_only_that_accounts_sessions() {
+        let a = accounts();
+        let (phone, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        let (laptop, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        let (friend, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        assert_eq!(a.sign_out_everywhere(&phone).unwrap(), 2);
+        assert!(a.who(&phone).is_none() && a.who(&laptop).is_none());
+        assert!(a.who(&friend).is_some());
+        assert_eq!(a.sign_out_everywhere("unknown").unwrap(), 0);
+    }
+
+    #[test]
+    fn revoking_an_email_ends_its_sessions_in_any_case() {
+        let a = accounts();
+        let (t1, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        let (t2, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        let (friend, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        assert_eq!(a.revoke_email(" Perry@Example.COM ").unwrap(), 2);
+        assert!(a.who(&t1).is_none() && a.who(&t2).is_none());
+        assert!(a.who(&friend).is_some());
+        assert_eq!(a.revoke_email("nobody@example.com").unwrap(), 0);
+    }
+
+    #[test]
+    fn summaries_list_live_sessions_per_email() {
+        let a = accounts().with_max_idle(Duration::from_secs(30 * DAY as u64));
+        a.sign_in_at(&claims("p", "perry@example.com"), T0).unwrap();
+        a.sign_in_at(&claims("p", "perry@example.com"), T0 + 5 * DAY)
+            .unwrap();
+        a.sign_in_at(&claims("f", "friend@example.com"), T0 + 2 * DAY)
+            .unwrap();
+        let s = a.summaries_at(T0 + 31 * DAY).unwrap();
+        // Perry's first session (day 0) has expired by day 31; friend's (day 2) has not.
+        assert_eq!(
+            s,
+            vec![
+                SessionSummary {
+                    email: "perry@example.com".into(),
+                    sessions: 1,
+                    last_used_unix: T0 + 5 * DAY,
+                },
+                SessionSummary {
+                    email: "friend@example.com".into(),
+                    sessions: 1,
+                    last_used_unix: T0 + 2 * DAY,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_old_database_gains_last_used_from_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("accounts.db");
+        let token = "a".repeat(64);
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE sessions (
+                    token_sha256 TEXT PRIMARY KEY,
+                    google_sub TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    created_unix INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO sessions VALUES (?1, 's', 'perry@example.com', ?2)",
+                params![sha_hex(&token), T0],
+            )
+            .unwrap();
+        }
+        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
+        let max = SESSION_MAX_IDLE.as_secs() as i64;
+        assert!(a.who_at(&token, T0 + max).is_some());
+        drop(a);
+        // Opening again doesn't migrate twice.
+        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
+        assert!(a.who_at(&token, T0 + 2 * max + 1).is_none());
     }
 
     #[test]

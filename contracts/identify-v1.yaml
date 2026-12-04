@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 1.1.0
+  version: 1.1.1
   description: |
     Authentication: the app signs the climber in with Google, trades the Google
     ID token for a session token at `POST /v1/session`, and sends that token as
@@ -62,6 +62,14 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "403":
           description: A valid Google account that is not allowed to use the service (`not_allowed`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: Too many sign-in attempts from this network, or the service is busy. Retry after the number of seconds in `Retry-After`.
+          headers:
+            Retry-After:
+              schema: { type: integer }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -212,7 +220,7 @@ components:
     apiKey:
       type: http
       scheme: bearer
-      description: "`Authorization: Bearer <session_token>` from `POST /v1/session`, or a static API key during the switch-over. Session tokens do not expire on a timer; a 401 means sign in again."
+      description: "`Authorization: Bearer <session_token>` from `POST /v1/session`, or a static API key during the switch-over. A session ends after 90 days without use, or when the service ends it sooner (for example the climber signs out on every device); a 401 means sign in again."
   schemas:
     Session:
       type: object
