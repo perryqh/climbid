@@ -23,11 +23,16 @@ const IMAGE = Buffer.from(
 async function fakeServer(page) {
   const s = {
     photos: [
-      { id: 'p1', rel: 'p1.jpg', area: { name: 'Pine Wall' }, name: null, status: 'ok', lines: 1, captured_at: '2026-12-02T16:19:23Z' },
+      { id: 'p1', rel: 'p1.jpg', area: { uuid: 'a-pine', name: 'Pine Wall' }, area_from: 'tagged', name: null, status: 'ok', lines: 1, captured_at: '2026-12-02T16:19:23Z' },
       { id: 'p2', rel: 'p2.jpg', area: null, name: null, status: 'none', lines: 0, captured_at: '2026-12-02T16:25:00Z' },
     ],
     trash: [],
     writes: [],
+    // The walls in this editor's crags.
+    areas: [
+      { uuid: 'a-oak', name: 'Oak Wall', path: 'Bluff › Oak Wall' },
+      { uuid: 'a-pine', name: 'Pine Wall', path: 'Bluff › Pine Wall' },
+    ],
   };
   await page.route('http://desk.test/**', async (route) => {
     const req = route.request();
@@ -39,6 +44,7 @@ async function fakeServer(page) {
     if (p === '/desk.css') return file('desk.css', 'text/css');
     if (p === '/api/photos') return json(s.photos);
     if (p === '/api/trash') return json(s.trash);
+    if (p === '/api/areas') return json(s.areas);
     let mt = p.match(/^\/api\/photos\/([^/]+)(\/.*)?$/);
     if (mt) {
       const [, id, rest = ''] = mt;
@@ -54,6 +60,14 @@ async function fakeServer(page) {
         s.writes.push(['rename', id, name]);
         row.name = name;
         return json({ id, name });
+      }
+      if (rest === '/area' && m === 'PUT') {
+        const uuid = JSON.parse(req.postData()).area_uuid;
+        s.writes.push(['area', id, uuid]);
+        const a = s.areas.find((x) => x.uuid === uuid);
+        row.area = a ? { uuid: a.uuid, name: a.name } : { uuid: 'a-pine', name: 'Pine Wall' };
+        row.area_from = a ? 'desk' : 'tagged';
+        return json({ id, area: row.area, area_from: row.area_from });
       }
       if (rest === '' && m === 'DELETE') {
         s.writes.push(['delete', id]);
@@ -177,6 +191,53 @@ const tests = {
     await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
     await opened(page, 'Pine Wall');
     assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'the Wall box shows where the area came from, and picking a wall moves the photo'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
+    assert.match(await page.textContent('#photo-area-from'), /tagged when taken/);
+    assert.deepEqual(await page.$$eval('#desk-areas option', (o) => o.map((x) => x.value)), ['Bluff › Oak Wall', 'Bluff › Pine Wall']);
+    await page.fill('#photo-area', 'Bluff › Oak Wall');
+    await page.press('#photo-area', 'Enter');
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Oak Wall');
+    assert.match(await page.textContent('#photo-area-from'), /set here/);
+    assert.match(await page.textContent('#area-name'), /in Oak Wall/);
+    // Cleared: back to the area worked out for it.
+    await page.fill('#photo-area', '');
+    await page.press('#photo-area', 'Enter');
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Pine Wall');
+    assert.deepEqual(server.writes, [['area', 'p1', 'a-oak'], ['area', 'p1', null]]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'a wall that is not offered, or Escape, changes nothing'(browser) {
+    const { ctx, page, server } = await open(browser);
+    await page.fill('#photo-area', 'Somewhere Else');
+    await page.press('#photo-area', 'Enter');
+    await page.waitForFunction(() => /No wall called Somewhere Else/.test(document.getElementById('hint').textContent));
+    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
+    await page.fill('#photo-area', 'Bluff › Oak Wall');
+    await page.press('#photo-area', 'Escape');
+    await page.click('#fit');
+    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
+    assert.deepEqual(server.writes, []);
+    // A photo with no area says who can see it.
+    await page.click('nav#photos > .photo:nth-child(2)');
+    await opened(page, 'p2.jpg');
+    assert.match(await page.textContent('#photo-area-from'), /only super admins/);
+    await ctx.close();
+  },
+
+  async 'a refused wall change shows why and keeps the wall'(browser) {
+    const { ctx, page } = await open(browser);
+    await page.route('http://desk.test/api/photos/p1/area', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"p1 is in Oak Wall, which isn\'t one of your crags"}' }));
+    await page.fill('#photo-area', 'Bluff › Oak Wall');
+    await page.press('#photo-area', 'Enter');
+    await page.waitForFunction(() => /one of your crags/.test(document.getElementById('issues').textContent));
+    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
     await ctx.close();
   },
 

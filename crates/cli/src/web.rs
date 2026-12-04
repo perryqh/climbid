@@ -185,6 +185,8 @@ async fn desk_guard(State(st): State<Arc<Server>>, mut req: Request, next: Next)
     };
     match who {
         Ok(w) if w.can_edit() => {
+            let crags = w.crags().unwrap_or(crate::auth::Crags::Within(vec![]));
+            req.extensions_mut().insert(crate::desk::Scope(crags));
             req.extensions_mut().insert(crate::desk::Actor(w.email));
         }
         Ok(_) => return ApiError::not_allowed().into_response(),
@@ -387,14 +389,32 @@ struct MeOut {
     role: crate::auth::Role,
     /// May change the reference set: the pages show the capture and desk tiles.
     editor: bool,
+    /// A crag admin's crags, when they aren't given every crag. Empty: none yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crags: Option<Vec<climbid_engine_topo::folder::Tag>>,
 }
 
-impl From<Who> for MeOut {
-    fn from(w: Who) -> Self {
+impl MeOut {
+    fn new(st: &Server, w: Who) -> Self {
+        let pack = st.desk.as_ref().and_then(|d| d.pack());
+        let crags = match w.crags() {
+            Some(crate::auth::Crags::Within(v)) => Some(
+                v.iter()
+                    .map(|u| climbid_engine_topo::folder::Tag {
+                        uuid: u.clone(),
+                        name: pack
+                            .and_then(|p| p.areas.get(u))
+                            .map_or_else(|| u.clone(), |a| a.name.clone()),
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        };
         Self {
             editor: w.can_edit(),
             role: w.role,
             email: w.email,
+            crags,
         }
     }
 }
@@ -460,7 +480,7 @@ async fn sign_in(
     };
     let who = accounts.who(&token).ok_or_else(ApiError::unauthorized)?;
     eprintln!("web session: signed in");
-    let mut r = Json(MeOut::from(who)).into_response();
+    let mut r = Json(MeOut::new(&st, who)).into_response();
     r.headers_mut()
         .insert(header::SET_COOKIE, cookie(w, &token, COOKIE_MAX_AGE_S));
     Ok(r)
@@ -504,7 +524,7 @@ async fn me(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Respons
         return Ok(not_found());
     }
     let who = web_user(&st, &headers, false)?;
-    Ok(Json(MeOut::from(who)).into_response())
+    Ok(Json(MeOut::new(&st, who)).into_response())
 }
 
 async fn identify(
@@ -549,7 +569,7 @@ async fn save_capture(
     desk: Arc<crate::desk::State>,
 ) -> Result<(StatusCode, CaptureOut), ApiError> {
     use crate::capture::{NewCapture, SaveError, Saved, now_millis};
-    web_editor(st, headers)?;
+    let who = web_editor(st, headers)?;
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let mut c = NewCapture::default();
     let mut photo: Option<Vec<u8>> = None;
@@ -593,6 +613,28 @@ async fn save_capture(
     c.captured_at_millis =
         captured_at.ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
     c.check(now_millis()).map_err(ApiError::bad_request)?;
+    // A crag admin adds photos to their own crags only.
+    let area = desk.area_for(
+        c.targets
+            .iter()
+            .find(|t| t.kind == "area")
+            .map(|t| t.uuid.as_str()),
+        &c.targets
+            .iter()
+            .filter(|t| t.kind == "climb")
+            .map(|t| t.uuid.as_str())
+            .collect::<Vec<_>>(),
+        c.lat.zip(c.lng).map(|(a, b)| [a, b]),
+    );
+    if !who
+        .crags()
+        .is_some_and(|cr| cr.allows(desk.pack(), area.as_deref()))
+    {
+        return Err(ApiError::forbidden(
+            "this photo isn't tagged with a wall in your crags; tag one of yours, \
+             or ask a super admin to add this crag",
+        ));
+    }
     let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
     let facts = photo
         .starts_with(&[0xFF, 0xD8, 0xFF])
@@ -711,6 +753,8 @@ pub(crate) mod tests {
         .unwrap();
         a.set_role(PERRY, CRAG, crate::auth::Role::CragAdmin)
             .unwrap();
+        a.set_areas(PERRY, CRAG, &[crate::auth::ALL_CRAGS.into()])
+            .unwrap();
         a
     }
 
@@ -816,6 +860,7 @@ pub(crate) mod tests {
             "/web/icon-512.png",
             "/web/config",
             "/web/me",
+            "/web/admin/areas",
         ] {
             let (s, _, _) = send(&app, get(path, None)).await;
             assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
@@ -1998,6 +2043,17 @@ pub(crate) mod tests {
 
     /// As [`desk_server_with`], over these photos: (id, texture seed).
     fn desk_server_photos(with_desk: bool, with_captures: bool, files: &[(&str, u64)]) -> Desk {
+        desk_server_full(with_desk, with_captures, files, false)
+    }
+
+    /// As [`desk_server_photos`]; `pack`: the desk has the test pack (East Bluff
+    /// with its walls, and West Bluff).
+    fn desk_server_full(
+        with_desk: bool,
+        with_captures: bool,
+        files: &[(&str, u64)],
+        pack: bool,
+    ) -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         let annotations = dir.path().join("annotations");
@@ -2020,8 +2076,13 @@ pub(crate) mod tests {
         .unwrap();
         let captures = dir.path().join("captures");
         let cache = dir.path().join("cache");
+        let pack = pack.then(|| {
+            let p = dir.path().join("pack.db");
+            climbid_engine_topo::pack::testing::write(&p);
+            p
+        });
         let s = if with_desk {
-            let desk = crate::desk::State::load(&photos, &annotations, None).unwrap();
+            let desk = crate::desk::State::load(&photos, &annotations, pack.as_deref()).unwrap();
             s.with_desk(desk, cache.clone()).unwrap()
         } else {
             s
@@ -3462,6 +3523,10 @@ pub(crate) mod tests {
     }
 
     fn suggest_server_over(keep: bool, files: &[(&str, u64)]) -> (Desk, PathBuf) {
+        suggest_server_full(keep, files, false)
+    }
+
+    fn suggest_server_full(keep: bool, files: &[(&str, u64)], pack: bool) -> (Desk, PathBuf) {
         let Desk {
             _dir,
             server,
@@ -3470,7 +3535,7 @@ pub(crate) mod tests {
             annotations,
             captures,
             cache,
-        } = desk_server_photos(true, true, files);
+        } = desk_server_full(true, true, files, pack);
         let kept = _dir.path().join("kept").join("suggestions");
         let s = crate::suggest::Suggestions::open(
             &_dir.path().join("suggestions.db"),
@@ -3885,6 +3950,470 @@ pub(crate) mod tests {
                 ("other".into(), crate::reports::LINE_SET_ASIDE.into()),
             ]
         );
+    }
+
+    // ---- Crag admins' crags ----
+
+    const EAST: &str = "east@example.com"; // crag admin of East Bluff only
+
+    /// Invites `email` as a crag admin with these crags.
+    fn crag_admin_of(server: &Server, email: &str, areas: &[&str]) {
+        let (_, a) = server.sign_in.as_ref().unwrap();
+        a.set_role(PERRY, email, crate::auth::Role::CragAdmin)
+            .unwrap();
+        let areas: Vec<String> = areas.iter().map(|a| a.to_string()).collect();
+        a.set_areas(PERRY, email, &areas).unwrap();
+    }
+
+    /// A capture at `millis`, tagged with `area` and `climb`, taken at `at`.
+    fn capture_at(
+        millis: i64,
+        area: Option<&str>,
+        climb: Option<&str>,
+        at: Option<[f64; 2]>,
+    ) -> Vec<(&'static str, String)> {
+        let mut targets = vec![];
+        if let Some(a) = area {
+            targets.push(serde_json::json!({"uuid": a, "type": "area", "name": "A wall"}));
+        }
+        if let Some(c) = climb {
+            targets.push(serde_json::json!({"uuid": c, "type": "climb", "name": "A climb"}));
+        }
+        let mut fs = vec![
+            ("client_id", CLIENT.to_string()),
+            ("captured_at_millis", millis.to_string()),
+            ("targets", serde_json::Value::from(targets).to_string()),
+        ];
+        if let Some([lat, lng]) = at {
+            fs.push(("lat", lat.to_string()));
+            fs.push(("lng", lng.to_string()));
+        }
+        fs
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_adds_reference_photos_to_their_crags_only() {
+        use climbid_engine_topo::pack::testing as pk;
+        let d = desk_server_full(true, true, &[("wall", 7)], true);
+        crag_admin_of(&d.server, EAST, &[pk::PARK]);
+        crag_admin_of(&d.server, "new@example.com", &[]);
+        let east = signed_in(&d.app, EAST).await;
+        let new = signed_in(&d.app, "new@example.com").await;
+        let perry = signed_in(&d.app, PERRY).await;
+        let t = now_ms() - 60_000;
+        let pedestal = Some([43.41372, -89.71205]);
+        let far_away = Some([10.0, 10.0]);
+        type Case<'a> = (&'a str, &'a str, Vec<(&'static str, String)>, StatusCode);
+        let cases: Vec<Case> = vec![
+            (
+                "their wall",
+                &east,
+                capture_at(t, Some(pk::FLATIRON), None, None),
+                StatusCode::CREATED,
+            ),
+            (
+                "their crag itself",
+                &east,
+                capture_at(t + 1, Some(pk::PARK), None, None),
+                StatusCode::CREATED,
+            ),
+            (
+                "a climb on their crag",
+                &east,
+                capture_at(t + 2, None, Some(pk::PEDESTAL_CLIMB), None),
+                StatusCode::CREATED,
+            ),
+            (
+                "taken at their wall",
+                &east,
+                capture_at(t + 3, None, None, pedestal),
+                StatusCode::CREATED,
+            ),
+            (
+                "another crag",
+                &east,
+                capture_at(
+                    t + 4,
+                    Some(pk::WEST_BLUFF),
+                    Some(pk::PEDESTAL_CLIMB),
+                    pedestal,
+                ),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a climb on another crag",
+                &east,
+                capture_at(t + 5, None, Some(pk::WEST_CLIMB), None),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "nowhere known",
+                &east,
+                capture_at(t + 6, None, None, far_away),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no tags, no fix",
+                &east,
+                capture_at(t + 7, None, None, None),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no crags yet",
+                &new,
+                capture_at(t + 8, Some(pk::FLATIRON), None, None),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a super admin anywhere",
+                &perry,
+                capture_at(t + 9, Some(pk::WEST_BLUFF), None, None),
+                StatusCode::CREATED,
+            ),
+            (
+                "...even untagged",
+                &perry,
+                capture_at(t + 10, None, None, None),
+                StatusCode::CREATED,
+            ),
+        ];
+        for (what, cookie, fs, want) in &cases {
+            let (s, _, body) = send(
+                &d.app,
+                capture_req(Some(cookie), Some(ORIGIN), Some(&jpeg(21)), fs),
+            )
+            .await;
+            assert_eq!(s, *want, "{what}: {body}");
+            if *want == StatusCode::FORBIDDEN {
+                assert!(
+                    json(&body)["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("crags"),
+                    "{body}"
+                );
+            }
+        }
+        let id = |n: i64| format!("web_{}_{CLIENT}", t + n);
+        assert_eq!(
+            captured(&d),
+            [0, 1, 2, 3, 9, 10].map(id),
+            "refused ones aren't written"
+        );
+        // The desk lists East Bluff's photos to its admin, and everything to Perry.
+        assert_eq!(desk_photo_ids(&d, &east).await, [0, 1, 2, 3].map(id));
+        assert_eq!(desk_photo_ids(&d, &perry).await.len(), 7);
+        assert_eq!(desk_photo_ids(&d, &new).await, Vec::<String>::new());
+        // ...and won't open the others for them, even by id.
+        for other in ["wall".to_string(), id(9)] {
+            let (s, _, _) = send(
+                &d.app,
+                get(&format!("/desk/api/photos/{other}/annotation"), Some(&east)),
+            )
+            .await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{other}");
+        }
+        let (s, _, _) = send(
+            &d.app,
+            get(&format!("/desk/api/photos/{}/image", id(0)), Some(&east)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        // The pages are told whose crags they are.
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&east))).await;
+        assert_eq!(
+            json(&body)["crags"],
+            serde_json::json!([{"uuid": pk::PARK, "name": "East Bluff"}])
+        );
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&new))).await;
+        assert_eq!(json(&body)["crags"], serde_json::json!([]));
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&perry))).await;
+        assert!(json(&body).get("crags").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_moves_a_photos_wall_only_within_their_crags() {
+        use climbid_engine_topo::pack::testing as pk;
+        let d = desk_server_full(true, true, &[("wall", 7)], true);
+        crag_admin_of(&d.server, EAST, &[pk::PARK]);
+        let east = signed_in(&d.app, EAST).await;
+        let perry = signed_in(&d.app, PERRY).await;
+        let put = |cookie: &str, id: &str, area: &str| {
+            admin_req(
+                "PUT",
+                &format!("/desk/api/photos/{id}/area"),
+                Some(cookie),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "area_uuid": area })),
+            )
+        };
+        // "wall" has no area: Perry gives it one on East Bluff, and then it's theirs.
+        let (s, _, _) = send(&d.app, put(&east, "wall", pk::FLATIRON)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, body) = send(&d.app, put(&perry, "wall", pk::FLATIRON)).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(desk_photo_ids(&d, &east).await, ["wall"]);
+        let (s, _, body) = send(&d.app, put(&east, "wall", pk::PEDESTAL)).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        // Off to West Bluff: not theirs to give away.
+        let (s, _, _) = send(&d.app, put(&east, "wall", pk::WEST_BLUFF)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(desk_photo_ids(&d, &east).await, ["wall"]);
+        // A write still needs our origin.
+        let mut req = put(&east, "wall", pk::FLATIRON);
+        req.headers_mut()
+            .insert(header::ORIGIN, HeaderValue::from_static(EVIL));
+        assert_eq!(send(&d.app, req).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn super_admins_give_crag_admins_their_crags() {
+        use climbid_engine_topo::pack::testing as pk;
+        let d = desk_server_full(true, true, &[("wall", 7)], true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let path = format!("/web/admin/users/{CRAG}/crags");
+        let set = |cookie: &str, origin: &str, body: serde_json::Value| {
+            admin_req("PUT", &path, Some(cookie), Some(origin), Some(body))
+        };
+        let east = serde_json::json!({ "areas": [pk::PARK] });
+
+        // Super admins only, from our origin.
+        for (cookie, origin, want) in [
+            (crag.as_str(), ORIGIN, StatusCode::FORBIDDEN),
+            (friend.as_str(), ORIGIN, StatusCode::FORBIDDEN),
+            (perry.as_str(), EVIL, StatusCode::FORBIDDEN),
+        ] {
+            let (s, _, body) = send(&d.app, set(cookie, origin, east.clone())).await;
+            assert_eq!(s, want, "{body}");
+        }
+        assert_eq!(
+            send(
+                &d.app,
+                admin_req("PUT", &path, None, Some(ORIGIN), Some(east.clone()))
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        // Areas the pack doesn't have, a bad body, someone not invited.
+        let (s, _, body) = send(
+            &d.app,
+            set(
+                &perry,
+                ORIGIN,
+                serde_json::json!({ "areas": ["00000000-0000-4000-8000-00000000dead"] }),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        let (s, _, _) = send(
+            &d.app,
+            set(&perry, ORIGIN, serde_json::json!({ "areas": pk::PARK })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _, _) = send(
+            &d.app,
+            admin_req(
+                "PUT",
+                "/web/admin/users/nobody@example.com/crags",
+                Some(&perry),
+                Some(ORIGIN),
+                Some(east.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // The crag admin still has every crag.
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&crag))).await;
+        assert!(json(&body).get("crags").is_none(), "{body}");
+
+        // East Bluff: counts on their next request, and the people list shows it.
+        let (s, _, body) = send(&d.app, set(&perry, ORIGIN, east.clone())).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "email": CRAG, "areas": [pk::PARK] })
+        );
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&crag))).await;
+        assert_eq!(json(&body)["crags"][0]["name"], "East Bluff");
+        let (_, _, body) = send(&d.app, get("/web/admin/users", Some(&perry))).await;
+        let row = json(&body)["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["email"] == CRAG)
+            .cloned()
+            .unwrap();
+        assert_eq!(row["areas"], serde_json::json!([pk::PARK]));
+        let (s, _, _) = send(&d.app, get("/desk/api/photos/wall/annotation", Some(&crag))).await;
+        assert_eq!(
+            s,
+            StatusCode::FORBIDDEN,
+            "wall has no area, so isn't East Bluff's"
+        );
+        // Back to every crag.
+        let (s, _, _) = send(
+            &d.app,
+            set(&perry, ORIGIN, serde_json::json!({ "areas": ["*"] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, _) = send(&d.app, get("/desk/api/photos/wall/annotation", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK);
+
+        // The picker's list: areas with climbs, with their paths, for super admins.
+        let (s, _, body) = send(&d.app, get("/web/admin/areas", Some(&perry))).await;
+        assert_eq!(s, StatusCode::OK);
+        let paths: Vec<String> = json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["path"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            paths.contains(&"East Bluff › 4. Flatiron".to_string()),
+            "{paths:?}"
+        );
+        assert!(paths.contains(&"West Bluff".to_string()));
+        assert!(!paths.iter().any(|p| p.contains("Empty Wall")));
+        let (s, _, _) = send(&d.app, get("/web/admin/areas", Some(&crag))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_people_page_offers_crags_for_crag_admins() {
+        let app = server();
+        let (s, _, html) = send(&app, get("/admin", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(html.contains(r#"<datalist id="area-list"></datalist>"#));
+        let (_, _, js) = send(&app, get("/web/admin.js", None)).await;
+        assert!(js.contains(r#"climbid.call("/web/admin/areas")"#));
+        assert!(js.contains("`${path(email)}/crags`"));
+        assert!(js.contains(r#"u.role === "crag_admin""#));
+        // Without a pack (this server has no desk) the list is empty, not an error.
+        let perry = signed_in(&app, PERRY).await;
+        let (s, _, body) = send(&app, get("/web/admin/areas", Some(&perry))).await;
+        assert_eq!((s, json(&body)), (StatusCode::OK, serde_json::json!([])));
+    }
+
+    /// A climber's (or admin's) lines for photo `client`, on `area`.
+    fn suggest_on(cookie: &str, client: &str, area: &str, seed: u64) -> Request<Body> {
+        let at = (1_764_806_400_000 + i64::from(client.as_bytes()[client.len() - 1])).to_string();
+        let fs = [
+            ("client_id", client),
+            ("captured_at_millis", at.as_str()),
+            ("request_id", "3f9c2a7e61b04d0c"),
+            ("answer", "match"),
+            ("lines", LINE),
+            ("area_uuid", area),
+            ("consent", "true"),
+        ];
+        let photo = jpeg(seed);
+        let (ct, body) = form(Some(&photo), &fs);
+        Request::post("/web/suggestions")
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_reviews_suggestions_for_their_crags_only() {
+        use climbid_engine_topo::pack::testing as pk;
+        let (d, kept) = suggest_server_full(true, &[("wall", 7)], true);
+        crag_admin_of(&d.server, EAST, &[pk::PARK]);
+        let east = signed_in(&d.app, EAST).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let perry = signed_in(&d.app, PERRY).await;
+        let mut ids = vec![];
+        for (client, area, seed) in [
+            ("friend0011", pk::FLATIRON, 31),
+            ("friend0012", pk::WEST_BLUFF, 32),
+        ] {
+            let (s, _, body) = send(&d.app, suggest_on(&friend, client, area, seed)).await;
+            assert_eq!(s, StatusCode::CREATED, "{body}");
+            ids.push(json(&body)["id"].as_str().unwrap().to_string());
+        }
+        let (east_one, west_one) = (&ids[0], &ids[1]);
+        let listed = |body: &str| -> Vec<String> {
+            json(body)["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&east))).await;
+        assert_eq!(listed(&body), std::slice::from_ref(east_one));
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&perry))).await;
+        assert_eq!(listed(&body).len(), 2);
+        // West Bluff's: not their photo to see or decide.
+        let (s, _, _) = send(
+            &d.app,
+            get(&format!("/web/suggestions/{west_one}/photo"), Some(&east)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        for verb in ["approve", "reject"] {
+            let (s, _, body) = send(
+                &d.app,
+                admin_req(
+                    "POST",
+                    &format!("/web/suggestions/{west_one}/{verb}"),
+                    Some(&east),
+                    Some(ORIGIN),
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{verb}: {body}");
+        }
+        assert_eq!(files_in(&kept), 2, "still pending, photo kept");
+        // East Bluff's they approve.
+        let (s, _, body) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                &format!("/web/suggestions/{east_one}/approve"),
+                Some(&east),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(desk_photo_ids(&d, &east).await.contains(east_one));
+        // Their own lines go in at once on their crag, and wait elsewhere.
+        let (s, _, body) = send(&d.app, suggest_on(&east, "east00021", pk::PEDESTAL, 33)).await;
+        assert_eq!(
+            (s, json(&body)["state"].clone()),
+            (StatusCode::CREATED, "applied".into()),
+            "{body}"
+        );
+        let (s, _, body) = send(&d.app, suggest_on(&east, "east00022", pk::WEST_BLUFF, 34)).await;
+        assert_eq!(
+            (s, json(&body)["state"].clone()),
+            (StatusCode::CREATED, "pending".into()),
+            "{body}"
+        );
+        // Perry decides West Bluff's.
+        let (s, _, _) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                &format!("/web/suggestions/{west_one}/reject"),
+                Some(&perry),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {

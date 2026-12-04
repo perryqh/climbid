@@ -175,8 +175,9 @@ impl GoogleVerifier {
 pub enum Role {
     /// Identify climbs.
     Regular,
-    /// Also change the reference set: add reference photos (capture) and draw
-    /// route lines (desk). Global for now, not limited to some crags.
+    /// Also change the reference set, in the crags a super admin gave them: add
+    /// reference photos (capture), draw route lines (desk), and approve lines
+    /// climbers suggest. See [`Crags`].
     CragAdmin,
     /// Also invite and remove people and give anyone any role.
     SuperAdmin,
@@ -217,6 +218,44 @@ impl std::fmt::Display for Role {
     }
 }
 
+/// In `user_areas`, a crag admin who may change every crag.
+pub const ALL_CRAGS: &str = "*";
+
+/// The most crags one crag admin can be given.
+pub const MAX_CRAGS: usize = 200;
+
+/// Where someone may change the reference set: the photos whose area is one of
+/// these OpenBeta areas, or anywhere below one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Crags {
+    /// Every crag, and photos with no area: super admins, and crag admins given
+    /// all crags.
+    All,
+    /// Only photos in (or below) these areas. Empty: nowhere yet.
+    Within(Vec<String>),
+}
+
+impl Crags {
+    /// Whether a photo (or capture, or suggestion) in `area` is theirs to change.
+    /// Without a pack only an exact match counts; a photo with no known area is
+    /// for [`Crags::All`] only.
+    pub fn allows(
+        &self,
+        pack: Option<&climbid_engine_topo::pack::Pack>,
+        area: Option<&str>,
+    ) -> bool {
+        match self {
+            Crags::All => true,
+            Crags::Within(mine) => area.is_some_and(|a| {
+                mine.iter().any(|m| match pack {
+                    Some(p) => p.area_within(a, m),
+                    None => a == m,
+                })
+            }),
+        }
+    }
+}
+
 /// A removed person keeps a row with this role, so the config files don't add
 /// them back on the next restart. Never a [`Role`].
 pub(crate) const REMOVED: &str = "removed";
@@ -230,6 +269,8 @@ pub enum UsersError {
     LastSuperAdmin,
     /// Nobody with that email is invited.
     NotFound,
+    /// Not a list of crags we can keep.
+    BadAreas,
     Internal(String),
 }
 
@@ -241,6 +282,9 @@ impl std::fmt::Display for UsersError {
                 "that would leave nobody who is a super admin; make someone else one first",
             ),
             UsersError::NotFound => f.write_str("nobody with that email is invited"),
+            UsersError::BadAreas => {
+                f.write_str("crags must be OpenBeta area ids (or \"*\" for all), at most 200")
+            }
             UsersError::Internal(m) => f.write_str(m),
         }
     }
@@ -264,6 +308,9 @@ pub struct User {
     pub updated_by: String,
     /// Most recent use of any of their live sessions; None if never signed in.
     pub last_used_unix: Option<i64>,
+    /// The crags a crag admin may change: OpenBeta area uuids, or [`ALL_CRAGS`].
+    /// Kept across role changes; only crag admins use it.
+    pub areas: Vec<String>,
 }
 
 /// What [`Accounts::open`] did with the config files.
@@ -297,6 +344,8 @@ pub struct Who {
     pub sub: String,
     pub email: String,
     pub role: Role,
+    /// A crag admin's crags, as stored (uuids, or [`ALL_CRAGS`]). Empty for others.
+    pub areas: Vec<String>,
 }
 
 impl Who {
@@ -307,6 +356,16 @@ impl Who {
 
     pub fn is_super_admin(&self) -> bool {
         self.role == Role::SuperAdmin
+    }
+
+    /// Where they may change the reference set; None for regular users.
+    pub fn crags(&self) -> Option<Crags> {
+        match self.role {
+            Role::Regular => None,
+            Role::SuperAdmin => Some(Crags::All),
+            Role::CragAdmin if self.areas.iter().any(|a| a == ALL_CRAGS) => Some(Crags::All),
+            Role::CragAdmin => Some(Crags::Within(self.areas.clone())),
+        }
     }
 }
 
@@ -360,6 +419,7 @@ impl Accounts {
             );",
         )?;
         migrate_last_used(&conn)?;
+        migrate_user_areas(&conn)?;
         crate::invites::create_tables(&conn)?;
         let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
@@ -465,9 +525,19 @@ impl Accounts {
                 params![key, now],
             );
         }
-        drop(conn);
         let role = role.and_then(|r| r.parse::<Role>().ok())?;
-        Some(Who { sub, email, role })
+        let areas = if role == Role::CragAdmin {
+            areas_of(&conn, &email).ok()?
+        } else {
+            Vec::new()
+        };
+        drop(conn);
+        Some(Who {
+            sub,
+            email,
+            role,
+            areas,
+        })
     }
 
     /// Everyone invited, super admins first, then by email.
@@ -498,6 +568,7 @@ impl Accounts {
                 continue; // a role from a newer version: leave it alone
             };
             out.push(User {
+                areas: areas_of(&conn, &email)?,
                 email,
                 role,
                 updated_unix,
@@ -528,6 +599,49 @@ impl Accounts {
         Ok(email)
     }
 
+    /// Sets the crags `email` may change as a crag admin: OpenBeta area uuids, or
+    /// just [`ALL_CRAGS`]. The caller checks the uuids against the pack. Returns
+    /// the email as stored and the crags, sorted.
+    pub fn set_areas(
+        &self,
+        by: &str,
+        email: &str,
+        areas: &[String],
+    ) -> Result<(String, Vec<String>), UsersError> {
+        let email = normalize_email(email).ok_or(UsersError::BadEmail)?;
+        let mut areas: Vec<String> = areas.iter().map(|a| a.trim().to_string()).collect();
+        areas.sort();
+        areas.dedup();
+        if areas.iter().any(|a| a == ALL_CRAGS) {
+            areas = vec![ALL_CRAGS.to_string()];
+        }
+        if areas.len() > MAX_CRAGS
+            || areas
+                .iter()
+                .any(|a| a.is_empty() || a.len() > 64 || a.chars().any(|c| c.is_control()))
+        {
+            return Err(UsersError::BadAreas);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if role_of(&tx, &email)?.is_none() {
+            return Err(UsersError::NotFound);
+        }
+        tx.execute("DELETE FROM user_areas WHERE email = ?1", params![email])?;
+        for a in &areas {
+            tx.execute(
+                "INSERT INTO user_areas (email, area_uuid) VALUES (?1, ?2)",
+                params![email, a],
+            )?;
+        }
+        tx.execute(
+            "UPDATE users SET updated_unix = ?2, updated_by = ?3 WHERE email = ?1",
+            params![email, now_unix(), by],
+        )?;
+        tx.commit()?;
+        Ok((email, areas))
+    }
+
     /// Removes `email`: they can't sign in, and every session of theirs ends.
     /// Refuses to remove the last super admin.
     pub fn remove_user(&self, by: &str, email: &str) -> Result<String, UsersError> {
@@ -543,6 +657,7 @@ impl Accounts {
             params![email, REMOVED, now_unix(), by],
         )?;
         tx.execute("DELETE FROM sessions WHERE email = ?1", params![email])?;
+        tx.execute("DELETE FROM user_areas WHERE email = ?1", params![email])?;
         tx.commit()?;
         Ok(email)
     }
@@ -606,6 +721,14 @@ fn role_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<Role>> {
     Ok(r.and_then(|r| r.parse().ok()))
 }
 
+/// A person's crags as stored, sorted.
+fn areas_of(conn: &Connection, email: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT area_uuid FROM user_areas WHERE email = ?1 ORDER BY 1")?;
+    let rows = stmt.query_map(params![email], |r| r.get(0))?;
+    rows.collect()
+}
+
 fn super_admin_count(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COUNT(*) FROM users WHERE role = ?1",
@@ -653,11 +776,19 @@ fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> 
             out.added += usize::from(had.is_none());
             out.first_super_admins.push(e.clone());
         } else {
-            out.added += tx.execute(
+            let added = tx.execute(
                 "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_by) \
                  VALUES (?1, ?2, ?3, 'config')",
                 params![e, Role::CragAdmin.as_str(), now],
             )?;
+            // The config files predate crags: their editors keep every crag.
+            if added > 0 {
+                tx.execute(
+                    "INSERT OR IGNORE INTO user_areas (email, area_uuid) VALUES (?1, ?2)",
+                    params![e, ALL_CRAGS],
+                )?;
+            }
+            out.added += added;
         }
     }
     for e in &allowed {
@@ -669,6 +800,32 @@ fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> 
     }
     tx.commit()?;
     Ok(out)
+}
+
+/// Crag admins from before crags were scoped could change every crag. The first
+/// time the `user_areas` table is made, each keeps that ([`ALL_CRAGS`]) until a
+/// super admin narrows it; crag admins made after start with no crags.
+fn migrate_user_areas(conn: &Connection) -> Result<()> {
+    let has: bool = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'user_areas'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        conn.execute_batch(&format!(
+            "BEGIN;
+             CREATE TABLE user_areas (
+                 email TEXT NOT NULL,
+                 area_uuid TEXT NOT NULL,
+                 PRIMARY KEY (email, area_uuid)
+             );
+             INSERT INTO user_areas (email, area_uuid)
+                 SELECT email, '{ALL_CRAGS}' FROM users WHERE role = '{}';
+             COMMIT;",
+            Role::CragAdmin.as_str()
+        ))?;
+    }
+    Ok(())
 }
 
 /// Databases from before session expiry have no `last_used_unix`: add it, counting
@@ -1254,5 +1411,198 @@ mod tests {
         let a = Accounts::open(&db, &["other@example.com".into()], &[]).unwrap();
         assert!(a.session(&token).is_some());
         assert_eq!(a.users().unwrap().len(), 2);
+    }
+
+    // ---- Crags ----
+
+    #[test]
+    fn a_crag_admin_has_the_crags_they_are_given_and_only_they_are_limited() {
+        let a = accounts();
+        a.set_role("perry@example.com", "friend@example.com", Role::CragAdmin)
+            .unwrap();
+        let (friend, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        let (perry, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        // A new crag admin starts with no crags.
+        assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::Within(vec![])));
+        // Trimmed, sorted and deduplicated; a change counts on the next request.
+        let (email, areas) = a
+            .set_areas(
+                "perry@example.com",
+                " Friend@Example.com ",
+                &[" b ".into(), "a".into(), "b".into()],
+            )
+            .unwrap();
+        assert_eq!(email, "friend@example.com");
+        assert_eq!(areas, ["a", "b"]);
+        assert_eq!(
+            a.who(&friend).unwrap().crags(),
+            Some(Crags::Within(vec!["a".into(), "b".into()]))
+        );
+        // "*" anywhere means every crag, alone.
+        let (_, areas) = a
+            .set_areas(
+                "perry@example.com",
+                "friend@example.com",
+                &["a".into(), ALL_CRAGS.into()],
+            )
+            .unwrap();
+        assert_eq!(areas, [ALL_CRAGS]);
+        assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::All));
+        // Super admins are never limited, whatever is stored; regular users can't edit.
+        a.set_areas("perry@example.com", "perry@example.com", &["a".into()])
+            .unwrap();
+        assert_eq!(a.who(&perry).unwrap().crags(), Some(Crags::All));
+        a.set_role("perry@example.com", "friend@example.com", Role::Regular)
+            .unwrap();
+        assert_eq!(a.who(&friend).unwrap().crags(), None);
+        // Kept across a role change, and listed.
+        a.set_role("perry@example.com", "friend@example.com", Role::CragAdmin)
+            .unwrap();
+        assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::All));
+        let users = a.users().unwrap();
+        let f = users
+            .iter()
+            .find(|u| u.email == "friend@example.com")
+            .unwrap();
+        assert_eq!(f.areas, [ALL_CRAGS]);
+        assert_eq!(f.updated_by, "perry@example.com");
+        // An empty list takes every crag away.
+        a.set_areas("perry@example.com", "friend@example.com", &[])
+            .unwrap();
+        assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::Within(vec![])));
+    }
+
+    #[test]
+    fn crags_are_refused_for_people_not_invited_and_for_bad_lists() {
+        let a = accounts();
+        assert_eq!(
+            a.set_areas("p", "nobody@example.com", &["a".into()]),
+            Err(UsersError::NotFound)
+        );
+        assert_eq!(
+            a.set_areas("p", "not an email", &["a".into()]),
+            Err(UsersError::BadEmail)
+        );
+        let many: Vec<String> = (0..=MAX_CRAGS).map(|i| format!("area-{i}")).collect();
+        for bad in [
+            vec!["".to_string()],
+            vec!["x".repeat(65)],
+            vec!["a\nb".into()],
+            many,
+        ] {
+            assert_eq!(
+                a.set_areas("p", "friend@example.com", &bad),
+                Err(UsersError::BadAreas),
+                "{bad:?}"
+            );
+        }
+        // A removed person's crags go with them.
+        a.set_areas("p", "friend@example.com", &["a".into()])
+            .unwrap();
+        a.remove_user("p", "friend@example.com").unwrap();
+        let left: i64 = a
+            .conn()
+            .query_row("SELECT COUNT(*) FROM user_areas", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        a.set_role("p", "friend@example.com", Role::CragAdmin)
+            .unwrap();
+        let (t, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
+        assert_eq!(a.who(&t).unwrap().crags(), Some(Crags::Within(vec![])));
+    }
+
+    #[test]
+    fn crag_admins_from_before_crags_keep_every_crag_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("accounts.db");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE users (email TEXT PRIMARY KEY, role TEXT NOT NULL,
+                                     updated_unix INTEGER NOT NULL, updated_by TEXT NOT NULL);
+                 INSERT INTO users VALUES
+                   ('perry@example.com', 'super_admin', 1, 'config'),
+                   ('crag@example.com', 'crag_admin', 1, 'perry@example.com'),
+                   ('friend@example.com', 'regular', 1, 'config');",
+            )
+            .unwrap();
+        }
+        let a = Accounts::open(&db, &[], &[]).unwrap();
+        let areas = |a: &Accounts, e: &str| {
+            a.users()
+                .unwrap()
+                .into_iter()
+                .find(|u| u.email == e)
+                .unwrap()
+                .areas
+        };
+        assert_eq!(areas(&a, "crag@example.com"), [ALL_CRAGS]);
+        assert!(areas(&a, "friend@example.com").is_empty());
+        let (t, _) = a.sign_in(&claims("c", "crag@example.com")).unwrap();
+        assert_eq!(a.who(&t).unwrap().crags(), Some(Crags::All));
+        // Narrowed later, it stays narrowed: opening again doesn't migrate twice.
+        a.set_areas("perry@example.com", "crag@example.com", &["a".into()])
+            .unwrap();
+        drop(a);
+        let a = Accounts::open(&db, &[], &[]).unwrap();
+        assert_eq!(areas(&a, "crag@example.com"), ["a"]);
+    }
+
+    #[test]
+    fn editors_from_the_config_files_keep_every_crag() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("accounts.db");
+        drop(
+            Accounts::open(
+                &db,
+                &["perry@example.com".into()],
+                &["perry@example.com".into()],
+            )
+            .unwrap(),
+        );
+        // Perry is the super admin now; a new editor in the files is a crag admin
+        // who, like every editor before crags, may change every crag.
+        let a = Accounts::open(
+            &db,
+            &["perry@example.com".into(), "ed@example.com".into()],
+            &["perry@example.com".into(), "ed@example.com".into()],
+        )
+        .unwrap();
+        let ed = a
+            .users()
+            .unwrap()
+            .into_iter()
+            .find(|u| u.email == "ed@example.com")
+            .unwrap();
+        assert_eq!(
+            (ed.role, ed.areas),
+            (Role::CragAdmin, vec![ALL_CRAGS.to_string()])
+        );
+    }
+
+    #[test]
+    fn crags_cover_their_areas_and_everything_below() {
+        use climbid_engine_topo::pack::{Pack, testing as pk};
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let east = Crags::Within(vec![pk::PARK.into()]);
+        let wall = Crags::Within(vec![pk::FLATIRON.into()]);
+        for (crags, area, want) in [
+            (&east, Some(pk::PARK), true),
+            (&east, Some(pk::FLATIRON), true),
+            (&east, Some(pk::PEDESTAL), true),
+            (&east, Some(pk::WEST_BLUFF), false),
+            (&east, None, false),
+            (&wall, Some(pk::FLATIRON), true),
+            (&wall, Some(pk::PARK), false),
+            (&wall, Some(pk::PEDESTAL), false),
+            (&Crags::Within(vec![]), Some(pk::PARK), false),
+            (&Crags::All, None, true),
+            (&Crags::All, Some(pk::WEST_BLUFF), true),
+        ] {
+            assert_eq!(crags.allows(Some(&pack), area), want, "{crags:?} {area:?}");
+        }
+        // Without the pack only the exact area counts.
+        assert!(east.allows(None, Some(pk::PARK)));
+        assert!(!east.allows(None, Some(pk::FLATIRON)));
     }
 }

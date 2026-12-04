@@ -110,6 +110,9 @@ pub struct Suggestion {
     pub state: String,
     pub decided_unix: Option<i64>,
     pub decided_by: Option<String>,
+    /// Where the photo was taken, to find its wall when it has no area.
+    #[serde(skip)]
+    pub gps: Option<[f64; 2]>,
 }
 
 /// What's kept to apply a suggestion later.
@@ -209,13 +212,19 @@ impl Suggestions {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
-                    lines, state, decided_unix, decided_by
+                    lines, state, decided_unix, decided_by, capture
              FROM suggestions WHERE ?1 OR state = 'pending'
              ORDER BY created_unix DESC, rowid DESC LIMIT 200",
         )?;
         let rows = stmt.query_map([all], |r| {
             let lines: String = r.get(8)?;
+            let capture: String = r.get(12)?;
+            let gps = serde_json::from_str::<NewCapture>(&capture)
+                .ok()
+                .and_then(|c| c.lat.zip(c.lng))
+                .map(|(a, b)| [a, b]);
             Ok(Suggestion {
+                gps,
                 id: r.get(0)?,
                 created_unix: r.get(1)?,
                 suggester: r.get(2)?,
@@ -524,7 +533,21 @@ async fn create(
             .into_response());
     }
 
-    if who.can_edit() {
+    // A crag admin's lines go in at once on their own crags; elsewhere they are
+    // a suggestion like anyone's.
+    let area = area_of(
+        &st,
+        f.area_uuid.as_deref(),
+        &lines,
+        f.capture.lat.zip(f.capture.lng).map(|(a, b)| [a, b]),
+    );
+    let theirs = in_crags(&st, &who, area.as_deref());
+    if !theirs && !suggestions.keeps_photos() {
+        return Err(ApiError::forbidden(
+            "this server can't keep photos, so it takes lines from this crag's admins only",
+        ));
+    }
+    if theirs {
         let issues = apply(&st, f.capture, photo, lines).await?;
         tokio::spawn(spread(st.clone(), id.clone(), None, true));
         eprintln!("suggest {id}: applied by an editor");
@@ -552,6 +575,7 @@ async fn create(
         state: "pending".into(),
         decided_unix: None,
         decided_by: None,
+        gps: None,
     };
     let created = suggestions
         .add(&s, &f.capture, &photo)
@@ -875,16 +899,60 @@ fn spread_now(
 }
 
 /// Crag admins and super admins. Reads don't need our `Origin`; writes do.
-fn editor(st: &Server, headers: &HeaderMap, write: bool) -> Result<String, ApiError> {
+fn editor(st: &Server, headers: &HeaderMap, write: bool) -> Result<crate::auth::Who, ApiError> {
     if write {
-        return Ok(web_editor(st, headers)?.email);
+        return web_editor(st, headers);
     }
     let who = web_user(st, headers, false)?;
     if who.can_edit() {
-        Ok(who.email)
+        Ok(who)
     } else {
         Err(ApiError::not_allowed())
     }
+}
+
+/// The wall a suggestion is for: the one identify named, else the area of a
+/// climb drawn on it, else the formation nearest where it was taken.
+fn area_of(
+    st: &Server,
+    area: Option<&str>,
+    lines: &[Line],
+    gps: Option<[f64; 2]>,
+) -> Option<String> {
+    let climbs: Vec<&str> = lines.iter().map(|l| l.climb_uuid.as_str()).collect();
+    st.desk.as_ref()?.area_for(area, &climbs, gps)
+}
+
+/// Whether `who` may change the reference set in `area`.
+fn in_crags(st: &Server, who: &crate::auth::Who, area: Option<&str>) -> bool {
+    let pack = st.desk.as_ref().and_then(|d| d.pack());
+    who.crags().is_some_and(|c| c.allows(pack, area))
+}
+
+/// A pending suggestion that `who` may decide: one in their crags.
+fn pending_for(
+    st: &Server,
+    suggestions: &Suggestions,
+    who: &crate::auth::Who,
+    id: &str,
+) -> Result<Pending, ApiError> {
+    let p = suggestions
+        .pending(id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("no pending suggestion"))?;
+    let area = p.capture.targets.iter().find(|t| t.kind == "area");
+    let area = area_of(
+        st,
+        area.map(|t| t.uuid.as_str()),
+        &p.lines,
+        p.capture.lat.zip(p.capture.lng).map(|(a, b)| [a, b]),
+    );
+    if !in_crags(st, who, area.as_deref()) {
+        return Err(ApiError::forbidden(
+            "this suggestion is for a wall outside your crags",
+        ));
+    }
+    Ok(p)
 }
 
 #[derive(Deserialize)]
@@ -906,9 +974,14 @@ async fn list(
     let Some(suggestions) = store(&st) else {
         return Ok(not_found());
     };
-    editor(&st, &headers, false)?;
+    let who = editor(&st, &headers, false)?;
     let all = q.is_ok_and(|Query(q)| q.all);
     let mut out = suggestions.list(all).map_err(ApiError::internal)?;
+    // Only the ones for their crags.
+    out.retain(|s| {
+        let area = area_of(&st, s.area_uuid.as_deref(), &s.lines, s.gps);
+        in_crags(&st, &who, area.as_deref())
+    });
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         for s in &mut out {
             s.area_name = s
@@ -929,7 +1002,8 @@ async fn photo(
     let Some(suggestions) = store(&st) else {
         return Ok(not_found());
     };
-    editor(&st, &headers, false)?;
+    let who = editor(&st, &headers, false)?;
+    pending_for(&st, suggestions, &who, &id)?;
     let bytes = suggestions
         .photo(&id)
         .map_err(ApiError::internal)?
@@ -962,11 +1036,9 @@ async fn approve(
     let Some(suggestions) = store(&st) else {
         return Ok(not_found());
     };
-    let by = editor(&st, &headers, true)?;
-    let pending = suggestions
-        .pending(&id)
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::not_found("no pending suggestion"))?;
+    let who = editor(&st, &headers, true)?;
+    let pending = pending_for(&st, suggestions, &who, &id)?;
+    let by = who.email;
     let photo = suggestions
         .photo(&id)
         .map_err(ApiError::internal)?
@@ -992,9 +1064,10 @@ async fn reject(
     let Some(suggestions) = store(&st) else {
         return Ok(not_found());
     };
-    let by = editor(&st, &headers, true)?;
+    let who = editor(&st, &headers, true)?;
+    pending_for(&st, suggestions, &who, &id)?;
     if !suggestions
-        .decide(&id, &by, "rejected")
+        .decide(&id, &who.email, "rejected")
         .map_err(ApiError::internal)?
     {
         return Err(ApiError::not_found("no pending suggestion"));
@@ -1026,6 +1099,7 @@ mod tests {
             state: "pending".into(),
             decided_unix: None,
             decided_by: None,
+            gps: None,
         }
     }
 

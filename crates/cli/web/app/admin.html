@@ -15,7 +15,7 @@
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
   <h1>People</h1>
-  <p class="muted">Regular: identify climbs. Crag admin: also add reference photos and draw lines. Super admin: also manage people.</p>
+  <p class="muted">Regular: identify climbs. Crag admin: also add reference photos, draw lines and approve suggested lines, in the crags you give them. Super admin: everything, everywhere, and manage people.</p>
   <form id="invite" class="field invite">
     <label for="new-email">Invite someone</label>
     <input id="new-email" type="email" placeholder="Google account email" autocomplete="off" required>
@@ -62,6 +62,7 @@
   <ul id="links" class="people links"></ul>
   <h2>People</h2>
   <ul id="people" class="people"></ul>
+  <datalist id="area-list"></datalist>
 </main>
 </body>
 </html>

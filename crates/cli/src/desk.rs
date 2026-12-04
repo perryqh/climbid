@@ -3,6 +3,7 @@
 //! All reading, checking and writing of sidecars happens here. The page in
 //! `web/` only handles pointer input and draws the overlay.
 
+use crate::auth::Crags;
 use anyhow::{Context, Result};
 use axum::Extension;
 use axum::extract::{Path as UrlPath, Query, State as AxState};
@@ -49,12 +50,50 @@ pub const TRASH_DIR: &str = ".desk/trash";
 /// Display names given on the desk, by photo id, inside the annotations folder.
 pub const NAMES_FILE: &str = ".desk/names.json";
 
+/// Areas set on the desk, by photo id, inside the annotations folder. They win
+/// over the area a photo was tagged with or that was worked out for it.
+pub const AREAS_FILE: &str = ".desk/areas.json";
+
 /// The longest display name, in characters.
 pub const MAX_NAME_CHARS: usize = 80;
 
 /// Who made a change, when the desk is behind sign-in. The server's guard sets it.
 #[derive(Clone, Debug)]
 pub struct Actor(pub String);
+
+/// Which photos the signed-in editor may see and change, by their area. The
+/// server's guard sets it; without it (the local desk) every photo is open.
+#[derive(Clone, Debug)]
+pub struct Scope(pub Crags);
+
+fn crags(scope: Option<Extension<Scope>>) -> Crags {
+    scope.map_or(Crags::All, |Extension(Scope(c))| c)
+}
+
+/// How a photo's area was found, for the desk to show.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaFrom {
+    /// Tagged with it when the photo was taken.
+    Tagged,
+    /// The area of a climb tagged on it.
+    Climbs,
+    /// The area of a climb drawn on it.
+    Lines,
+    /// The formation nearest where the photo was taken.
+    Gps,
+    /// Set on the desk.
+    Desk,
+}
+
+/// Photo areas: what was worked out for each photo, and what the desk set.
+#[derive(Default)]
+struct AreaBook {
+    /// Worked out from tags, climbs, lines or GPS, by photo id.
+    found: HashMap<String, (folder::Tag, AreaFrom)>,
+    /// Set on the desk, by photo id, as saved in [`AREAS_FILE`].
+    set: BTreeMap<String, String>,
+}
 
 /// A deleted photo's record in [`TRASH_DIR`].
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -85,6 +124,8 @@ pub struct State {
     trash: RwLock<BTreeMap<String, (PhotoEntry, Trashed)>>,
     /// Display names by id, as saved in [`NAMES_FILE`].
     names: RwLock<BTreeMap<String, String>>,
+    /// Where each photo's area came from. Each entry's `area` is the result.
+    areas: RwLock<AreaBook>,
     /// One sidecar, name or delete change at a time, so a save can't bring back a
     /// sidecar that a delete has just moved away.
     writes: Mutex<()>,
@@ -102,11 +143,16 @@ impl State {
         pack: Option<&Path>,
     ) -> Result<Self> {
         let pack = pack.map(Pack::open).transpose()?;
-        if let Some(pack) = &pack {
-            fill_missing_areas(&mut folder, pack);
-        }
         std::fs::create_dir_all(annotations)
             .with_context(|| format!("creating {}", annotations.display()))?;
+        let mut book = AreaBook {
+            set: read_areas(annotations)?,
+            ..Default::default()
+        };
+        for entry in folder.photos.values_mut() {
+            let sidecar = read_sidecar_at(annotations, &entry.id).ok().flatten();
+            book.place(entry, pack.as_ref(), sidecar.as_ref());
+        }
         let mut trash = BTreeMap::new();
         for t in read_trash(annotations)? {
             if let Some(entry) = folder.photos.remove(&t.id) {
@@ -123,6 +169,7 @@ impl State {
             on_remove: None,
             trash: RwLock::new(trash),
             names: RwLock::new(read_names(annotations)?),
+            areas: RwLock::new(book),
             writes: Mutex::default(),
             on_edit: Mutex::default(),
         })
@@ -157,26 +204,16 @@ impl State {
         self.folder.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Adds a newly captured photo, so the desk lists it straight away. The pack
-    /// fills in its area from its climbs when it has none.
+    /// Adds a newly captured photo, so the desk lists it straight away. With no
+    /// area of its own, the pack finds one from its climbs or where it was taken.
     pub fn add_photo(&self, mut entry: PhotoEntry) {
-        if entry.area.is_none()
-            && let Some(pack) = &self.pack
-        {
-            entry.area = entry
-                .tagged_climbs
-                .iter()
-                .filter_map(|t| pack.climbs.get(&t.uuid))
-                .find_map(|c| pack.areas.get(&c.area_uuid))
-                .map(|a| folder::Tag {
-                    uuid: a.uuid.clone(),
-                    name: a.name.clone(),
-                });
-        }
         // A retried upload of a photo someone has since deleted stays deleted.
         if self.is_deleted(&entry.id) {
             return;
         }
+        let sidecar = self.read_sidecar(&entry.id).ok().flatten();
+        self.areas_mut()
+            .place(&mut entry, self.pack.as_ref(), sidecar.as_ref());
         let mut f = self.folder.write().unwrap_or_else(|e| e.into_inner());
         f.photos.insert(entry.id.clone(), entry);
     }
@@ -192,6 +229,60 @@ impl State {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(id)
+    }
+
+    fn areas_mut(&self) -> std::sync::RwLockWriteGuard<'_, AreaBook> {
+        self.areas.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn area_from(&self, id: &str) -> Option<AreaFrom> {
+        let b = self.areas.read().unwrap_or_else(|e| e.into_inner());
+        if b.set.contains_key(id) {
+            return Some(AreaFrom::Desk);
+        }
+        b.found.get(id).map(|(_, f)| *f)
+    }
+
+    /// The area of something not on the desk yet (a capture, a suggestion): the
+    /// one it was tagged with, else a tagged or drawn climb's, else the
+    /// formation nearest `gps`.
+    pub fn area_for(
+        &self,
+        area: Option<&str>,
+        climbs: &[&str],
+        gps: Option<[f64; 2]>,
+    ) -> Option<String> {
+        if let Some(a) = area {
+            return Some(a.to_string());
+        }
+        let pack = self.pack.as_ref()?;
+        climbs
+            .iter()
+            .find_map(|c| pack.climbs.get(*c))
+            .map(|c| c.area_uuid.clone())
+            .or_else(|| nearest_area(pack, gps?))
+    }
+
+    /// The photo, if `crags` covers it. A photo outside them is refused, not
+    /// hidden: the desk only lists the ones inside.
+    fn entry_in(&self, id: &str, crags: &Crags) -> Result<PhotoEntry, ApiError> {
+        let entry = self.entry(id)?;
+        self.check_area(&entry, crags)?;
+        Ok(entry)
+    }
+
+    fn check_area(&self, entry: &PhotoEntry, crags: &Crags) -> Result<(), ApiError> {
+        let area = entry.area.as_ref().map(|a| a.uuid.as_str());
+        if crags.allows(self.pack.as_ref(), area) {
+            return Ok(());
+        }
+        Err(ApiError::forbidden(match &entry.area {
+            Some(a) => format!(
+                "{} is in {}, which isn't one of your crags",
+                entry.id, a.name
+            ),
+            None => format!("{} has no area yet; a super admin can set one", entry.id),
+        }))
     }
 
     fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -236,30 +327,88 @@ impl State {
     }
 
     fn read_sidecar(&self, id: &str) -> Result<Option<Sidecar>, String> {
-        let path = folder::sidecar_path(&self.annotations, id);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Sidecar::from_json(&text)
-                .map(Some)
-                .map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        read_sidecar_at(&self.annotations, id)
     }
 }
 
-/// Many Edit Mode photos are tagged with climbs but no area. Use the area of
-/// the first tagged climb the pack knows.
-fn fill_missing_areas(folder: &mut Folder, pack: &Pack) {
-    for entry in folder.photos.values_mut().filter(|e| e.area.is_none()) {
-        let area = entry
-            .tagged_climbs
-            .iter()
-            .filter_map(|t| pack.climbs.get(&t.uuid))
-            .find_map(|c| pack.areas.get(&c.area_uuid));
-        entry.area = area.map(|a| folder::Tag {
-            uuid: a.uuid.clone(),
-            name: a.name.clone(),
-        });
+fn read_sidecar_at(annotations: &Path, id: &str) -> Result<Option<Sidecar>, String> {
+    let path = folder::sidecar_path(annotations, id);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Sidecar::from_json(&text)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn area_tag(pack: Option<&Pack>, uuid: &str) -> folder::Tag {
+    folder::Tag {
+        uuid: uuid.to_string(),
+        name: pack
+            .and_then(|p| p.areas.get(uuid))
+            .map_or_else(|| uuid.to_string(), |a| a.name.clone()),
+    }
+}
+
+impl AreaBook {
+    /// Works out `entry`'s area and sets it: the area set on the desk, else the
+    /// one it was tagged with, else (with a pack) the area of its first known
+    /// tagged climb, then of its first known drawn climb, then the formation
+    /// nearest where it was taken (within [`NEAREST_AREA_M`]). Many Edit Mode
+    /// photos are tagged with climbs but no area.
+    fn place(&mut self, entry: &mut PhotoEntry, pack: Option<&Pack>, sidecar: Option<&Sidecar>) {
+        let found = match (self.found.get(&entry.id), &entry.area) {
+            // Placed before: keep what was found then, not what the desk set since.
+            (Some(f), _) => Some(f.clone()),
+            (None, Some(a)) => Some((a.clone(), AreaFrom::Tagged)),
+            (None, None) => pack.and_then(|p| infer_area(p, entry, sidecar)),
+        };
+        match &found {
+            Some(f) => self.found.insert(entry.id.clone(), f.clone()),
+            None => self.found.remove(&entry.id),
+        };
+        entry.area = match self.set.get(&entry.id) {
+            Some(uuid) => Some(area_tag(pack, uuid)),
+            None => found.map(|(t, _)| t),
+        };
+    }
+}
+
+fn infer_area(
+    pack: &Pack,
+    entry: &PhotoEntry,
+    sidecar: Option<&Sidecar>,
+) -> Option<(folder::Tag, AreaFrom)> {
+    let of_climb = |uuid: &str| pack.climbs.get(uuid).map(|c| c.area_uuid.clone());
+    let gps = entry
+        .capture
+        .as_ref()
+        .and_then(|c| c.lat.zip(c.lng))
+        .map(|(a, b)| [a, b])
+        .or_else(|| sidecar.and_then(|s| s.photo.gps));
+    let (uuid, from) = entry
+        .tagged_climbs
+        .iter()
+        .find_map(|t| of_climb(&t.uuid))
+        .map(|a| (a, AreaFrom::Climbs))
+        .or_else(|| {
+            sidecar?
+                .lines
+                .iter()
+                .find_map(|l| of_climb(&l.climb_uuid))
+                .map(|a| (a, AreaFrom::Lines))
+        })
+        .or_else(|| nearest_area(pack, gps?).map(|a| (a, AreaFrom::Gps)))?;
+    Some((area_tag(Some(pack), &uuid), from))
+}
+
+fn read_areas(annotations: &Path) -> Result<BTreeMap<String, String>> {
+    let path = annotations.join(AREAS_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => serde_json::from_str(&t).with_context(|| format!("reading {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
 
@@ -382,6 +531,8 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         )
         .route(&at("/api/photos/{id}/climbs"), get(photo_climbs))
         .route(&at("/api/photos/{id}/name"), put(put_name))
+        .route(&at("/api/photos/{id}/area"), put(put_area))
+        .route(&at("/api/areas"), get(list_areas))
         .route(&at("/api/photos/{id}"), axum::routing::delete(delete_photo))
         .route(&at("/api/trash"), get(list_trash))
         .route(&at("/api/trash/{id}/restore"), post(restore_photo))
@@ -395,6 +546,9 @@ pub struct ApiError(StatusCode, String);
 impl ApiError {
     fn not_found(m: String) -> Self {
         Self(StatusCode::NOT_FOUND, m)
+    }
+    fn forbidden(m: String) -> Self {
+        Self(StatusCode::FORBIDDEN, m)
     }
     fn unprocessable(m: impl Into<String>) -> Self {
         Self(StatusCode::UNPROCESSABLE_ENTITY, m.into())
@@ -418,13 +572,23 @@ struct PhotoRow {
     entry: PhotoEntry,
     /// The name given on the desk, if any.
     name: Option<String>,
+    /// How its area was found, when it has one.
+    area_from: Option<AreaFrom>,
     /// "none" (no sidecar), "ok", "warnings" or "invalid".
     status: &'static str,
     lines: usize,
 }
 
-async fn list_photos(AxState(st): Shared) -> Json<Vec<PhotoRow>> {
-    let photos: Vec<PhotoEntry> = st.folder().photos.values().cloned().collect();
+/// The photos in the editor's crags.
+async fn list_photos(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Json<Vec<PhotoRow>> {
+    let crags = crags(scope);
+    let photos: Vec<PhotoEntry> = st
+        .folder()
+        .photos
+        .values()
+        .filter(|e| st.check_area(e, &crags).is_ok())
+        .cloned()
+        .collect();
     let rows = photos
         .iter()
         .map(|entry| {
@@ -451,6 +615,7 @@ async fn list_photos(AxState(st): Shared) -> Json<Vec<PhotoRow>> {
             PhotoRow {
                 entry: entry.clone(),
                 name: st.name(&entry.id),
+                area_from: entry.area.as_ref().and(st.area_from(&entry.id)),
                 status,
                 lines,
             }
@@ -461,9 +626,10 @@ async fn list_photos(AxState(st): Shared) -> Json<Vec<PhotoRow>> {
 
 async fn photo_image(
     AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, ApiError> {
-    let entry = &st.entry(&id)?;
+    let entry = &st.entry_in(&id, &crags(scope))?;
     let bytes = tokio::fs::read(&entry.path)
         .await
         .map_err(ApiError::internal)?;
@@ -488,9 +654,10 @@ struct AnnotationOut {
 
 async fn get_annotation(
     AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<AnnotationOut>, ApiError> {
-    let entry = &st.entry(&id)?;
+    let entry = &st.entry_in(&id, &crags(scope))?;
     let facts = st.facts(entry)?;
     match st.read_sidecar(&id) {
         Ok(Some(sidecar)) => {
@@ -527,10 +694,11 @@ struct SaveOut {
 
 async fn put_annotation(
     AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
     body: String,
 ) -> Result<(StatusCode, Json<SaveOut>), ApiError> {
-    st.entry(&id)?;
+    st.entry_in(&id, &crags(scope))?;
     let sidecar = match Sidecar::from_json(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -612,6 +780,10 @@ impl State {
         let facts = self.facts(entry)?;
         sidecar.photo.sha256 = Some(facts.sha256.clone());
         sidecar.updated_at = folder::now_rfc3339();
+        // The desk's area for the photo is the one its sidecar carries.
+        if let Some(a) = &entry.area {
+            sidecar.photo.area_uuid = Some(a.uuid.clone());
+        }
         let ctx = validate::Context {
             file_stem: Some(id),
             photo: Some(&facts),
@@ -629,6 +801,26 @@ impl State {
             keep_previous(&self.annotations, id, &path).map_err(ApiError::internal)?;
         }
         folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
+        // A photo with no area may get one from the climbs just drawn on it.
+        if entry.area.is_none()
+            && let Some(pack) = &self.pack
+            && let Some((tag, from)) = infer_area(pack, entry, Some(&sidecar))
+        {
+            self.areas_mut()
+                .found
+                .insert(id.to_string(), (tag.clone(), from));
+            if let Some(e) = self
+                .folder
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .photos
+                .get_mut(id)
+            {
+                e.area = Some(tag.clone());
+            }
+            sidecar.photo.area_uuid = Some(tag.uuid);
+            folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
+        }
         if let Some(hook) = &self.on_save {
             hook(id.to_string(), entry.path.clone(), sidecar.clone());
         }
@@ -781,6 +973,7 @@ struct NameOut {
 /// id, file and sidecar don't change, so matching and lines are untouched.
 async fn put_name(
     AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
     body: String,
 ) -> Result<Json<NameOut>, ApiError> {
@@ -788,7 +981,7 @@ async fn put_name(
         serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
     let name = clean_name(input.name.as_deref().unwrap_or("")).map_err(ApiError::unprocessable)?;
     let _w = st.lock_writes();
-    st.entry(&id)?;
+    st.entry_in(&id, &crags(scope))?;
     let mut names = st.names.write().unwrap_or_else(|e| e.into_inner());
     let mut next = names.clone();
     match &name {
@@ -813,10 +1006,11 @@ struct DeleteOut {
 async fn delete_photo(
     AxState(st): Shared,
     actor: Option<Extension<Actor>>,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<DeleteOut>, ApiError> {
     let _w = st.lock_writes();
-    let entry = st.entry(&id)?;
+    let entry = st.entry_in(&id, &crags(scope))?;
     let sidecar_path = folder::sidecar_path(&st.annotations, &id);
     let sidecar = match std::fs::read_to_string(&sidecar_path) {
         Ok(t) => Some(t),
@@ -863,13 +1057,15 @@ struct TrashRow {
     lines: usize,
 }
 
-/// Deleted photos, most recently deleted first.
-async fn list_trash(AxState(st): Shared) -> Json<Vec<TrashRow>> {
+/// Deleted photos in the editor's crags, most recently deleted first.
+async fn list_trash(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Json<Vec<TrashRow>> {
+    let crags = crags(scope);
     let mut rows: Vec<TrashRow> = st
         .trash
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .values()
+        .filter(|(entry, _)| st.check_area(entry, &crags).is_ok())
         .map(|(entry, t)| TrashRow {
             entry: entry.clone(),
             name: st.name(&entry.id),
@@ -894,6 +1090,7 @@ async fn list_trash(AxState(st): Shared) -> Json<Vec<TrashRow>> {
 /// matching if it has lines.
 async fn restore_photo(
     AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<NameOut>, ApiError> {
     let _w = st.lock_writes();
@@ -906,6 +1103,7 @@ async fn restore_photo(
     else {
         return Err(ApiError::not_found(format!("no deleted photo {id}")));
     };
+    st.check_area(&entry, &crags(scope))?;
     let sidecar_path = folder::sidecar_path(&st.annotations, &id);
     if let Some(text) = &record.sidecar {
         folder::write_atomic(&sidecar_path, text).map_err(ApiError::internal)?;
@@ -931,6 +1129,154 @@ async fn restore_photo(
         name: st.name(&id),
         id,
     }))
+}
+
+#[derive(Deserialize)]
+struct AreaIn {
+    /// An OpenBeta area uuid; null or missing goes back to the area worked out
+    /// for the photo.
+    #[serde(default)]
+    area_uuid: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AreaOut {
+    id: String,
+    area: Option<folder::Tag>,
+    area_from: Option<AreaFrom>,
+}
+
+/// Sets the area a photo is in (needs the pack), or with `null` goes back to the
+/// one worked out for it. A crag admin can only move a photo between their own
+/// crags. The sidecar, if any, is saved again with the new `area_uuid` (keeping
+/// its previous version), so identify names the new wall.
+async fn put_area(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath(id): UrlPath<String>,
+    body: String,
+) -> Result<Json<AreaOut>, ApiError> {
+    let input: AreaIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    let crags = crags(scope);
+    let Some(pack) = &st.pack else {
+        return Err(ApiError::unprocessable(
+            "areas come from the pack, and this desk has none",
+        ));
+    };
+    let area = match input.area_uuid.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(a) if pack.areas.contains_key(a) => Some(a.to_string()),
+        Some(a) => return Err(ApiError::unprocessable(format!("no area {a} in the pack"))),
+    };
+    {
+        let _w = st.lock_writes();
+        let mut entry = st.entry_in(&id, &crags)?;
+        let mut next = st
+            .areas
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .set
+            .clone();
+        match &area {
+            Some(a) => next.insert(id.clone(), a.clone()),
+            None => next.remove(&id),
+        };
+        let mut book = st.areas_mut();
+        let found = book.found.get(&id).map(|(t, _)| t.clone());
+        entry.area = match &area {
+            Some(a) => Some(area_tag(Some(pack), a)),
+            None => found,
+        };
+        // Where it lands must be theirs too.
+        st.check_area(&entry, &crags)?;
+        let text = serde_json::to_string_pretty(&next).map_err(ApiError::internal)?;
+        folder::write_atomic(&st.annotations.join(AREAS_FILE), &text)
+            .map_err(ApiError::internal)?;
+        book.set = next;
+        drop(book);
+        st.folder
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .photos
+            .insert(id.clone(), entry);
+    }
+    if let Ok(Some(sidecar)) = st.read_sidecar(&id) {
+        match st.save_sidecar(&id, sidecar)? {
+            Ok(_) => {}
+            Err(issues) => eprintln!("desk: {id} area set, sidecar not saved: {issues:?}"),
+        }
+    }
+    let entry = st.entry(&id)?;
+    eprintln!("desk: area of {id} set");
+    Ok(Json(AreaOut {
+        area_from: entry.area.as_ref().and(st.area_from(&id)),
+        area: entry.area,
+        id,
+    }))
+}
+
+/// An area a photo can be put in, for the desk's and the people page's pickers.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct AreaChoice {
+    pub uuid: String,
+    pub name: String,
+    /// Its name with every area above it, top first: "East Bluff › 4. Flatiron".
+    pub path: String,
+}
+
+/// Every area that holds climbs (itself or below), by path; with `crags`, only
+/// the ones inside them.
+pub fn area_choices(pack: &Pack, crags: &Crags) -> Vec<AreaChoice> {
+    let with_climbs: HashSet<&str> = pack
+        .climbs
+        .values()
+        .flat_map(|c| {
+            let mut up = Vec::new();
+            let mut cur = Some(c.area_uuid.as_str());
+            while let Some(a) = cur {
+                if up.len() > 64 || up.contains(&a) {
+                    break;
+                }
+                up.push(a);
+                cur = pack.areas.get(a).and_then(|x| x.parent_uuid.as_deref());
+            }
+            up
+        })
+        .collect();
+    let mut out: Vec<AreaChoice> = pack
+        .areas
+        .values()
+        .filter(|a| with_climbs.contains(a.uuid.as_str()))
+        .filter(|a| crags.allows(Some(pack), Some(&a.uuid)))
+        .map(|a| {
+            let mut names = vec![a.name.clone()];
+            let mut cur = a.parent_uuid.as_deref();
+            while let Some(p) = cur.and_then(|u| pack.areas.get(u)) {
+                if names.len() > 64 {
+                    break;
+                }
+                names.push(p.name.clone());
+                cur = p.parent_uuid.as_deref();
+            }
+            names.reverse();
+            AreaChoice {
+                uuid: a.uuid.clone(),
+                name: a.name.clone(),
+                path: names.join(" › "),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uuid.cmp(&b.uuid)));
+    out
+}
+
+/// The areas this editor can put a photo in.
+async fn list_areas(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Json<Vec<AreaChoice>> {
+    Json(match &st.pack {
+        Some(pack) => area_choices(pack, &crags(scope)),
+        None => vec![],
+    })
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -979,9 +1325,10 @@ pub struct AreaClimbs {
 
 async fn photo_climbs(
     AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<PhotoClimbs>, ApiError> {
-    let entry = &st.entry(&id)?;
+    let entry = &st.entry_in(&id, &crags(scope))?;
     let mut tagged: Vec<ClimbOut> = match &st.pack {
         Some(pack) => {
             let mut known: Vec<&Climb> = entry
@@ -1697,5 +2044,386 @@ mod tests {
             assert!(!DESK_JS.contains(needle), "desk.js has {needle}");
             assert!(!INDEX_HTML.contains(needle), "index.html has {needle}");
         }
+    }
+
+    // ---- Photo areas and crag admins' crags ----
+
+    /// Five photos over the test pack: tagged with a wall, tagged with a climb
+    /// (East Bluff's Pedestal), tagged with a West Bluff climb, untagged but taken
+    /// at the Pedestal (its sidecar has the GPS), and one with nothing at all.
+    struct Crag {
+        dir: tempfile::TempDir,
+        photos: PathBuf,
+        annotations: PathBuf,
+        pack: PathBuf,
+        st: Arc<State>,
+    }
+
+    fn crag() -> Crag {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("field");
+        std::fs::create_dir_all(photos.join("files/photos")).unwrap();
+        for id in ["flat_1", "ped_1", "west_1", "gps_1", "none_1"] {
+            std::fs::write(
+                photos.join(format!("files/photos/{id}.jpg")),
+                climbid_engine_topo::photo::testing::jpeg(40, 30, None),
+            )
+            .unwrap();
+        }
+        let p = |id: &str, targets: &str| {
+            format!(r#"{{"localPath": "files/photos/{id}.jpg", "targets": [{targets}]}}"#)
+        };
+        let inv = format!(
+            r#"{{"photos": [{}, {}, {}, {}, {}]}}"#,
+            p(
+                "flat_1",
+                &format!(
+                    r#"{{"uuid": "{}", "type": "area", "name": "4. Flatiron"}}"#,
+                    pk::FLATIRON
+                )
+            ),
+            p(
+                "ped_1",
+                &format!(
+                    r#"{{"uuid": "{}", "type": "climb", "name": "Pedestal Route"}}"#,
+                    pk::PEDESTAL_CLIMB
+                )
+            ),
+            p(
+                "west_1",
+                &format!(
+                    r#"{{"uuid": "{}", "type": "climb", "name": "Other Side"}}"#,
+                    pk::WEST_CLIMB
+                )
+            ),
+            p("gps_1", ""),
+            p("none_1", ""),
+        );
+        std::fs::write(photos.join("inventory.json"), inv).unwrap();
+        let annotations = dir.path().join("annotations");
+        std::fs::create_dir_all(&annotations).unwrap();
+        std::fs::write(
+            annotations.join("gps_1.json"),
+            r#"{"schema": "climbid-engine/topo@1",
+                "photo": {"id": "gps_1", "width": 40, "height": 30, "gps": [43.41372, -89.71205]},
+                "lines": [], "updated_at": "2026-12-04T00:00:00Z"}"#,
+        )
+        .unwrap();
+        let pack = dir.path().join("pack.db");
+        pk::write(&pack);
+        let st = Arc::new(
+            State::load(&photos, &annotations, Some(&pack))
+                .unwrap()
+                .with_history(),
+        );
+        Crag {
+            dir,
+            photos,
+            annotations,
+            pack,
+            st,
+        }
+    }
+
+    /// The desk as a crag admin with these crags sees it.
+    fn as_crag_admin(c: &Crag, crags: &[&str]) -> Router {
+        app(c.st.clone()).layer(Extension(Scope(Crags::Within(
+            crags.iter().map(|a| a.to_string()).collect(),
+        ))))
+    }
+
+    fn areas_by_id(
+        list: &serde_json::Value,
+    ) -> BTreeMap<String, (serde_json::Value, serde_json::Value)> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["id"].as_str().unwrap().to_string(),
+                    (p["area"]["uuid"].clone(), p["area_from"].clone()),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_photos_area_comes_from_its_tag_climbs_lines_or_gps() {
+        let c = crag();
+        let (s, list) = call(&app(c.st.clone()), "GET", "/api/photos", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let j = |v: &str| serde_json::json!(v);
+        let null = serde_json::Value::Null;
+        assert_eq!(
+            areas_by_id(&list),
+            BTreeMap::from([
+                ("flat_1".into(), (j(pk::FLATIRON), j("tagged"))),
+                ("ped_1".into(), (j(pk::PEDESTAL), j("climbs"))),
+                ("west_1".into(), (j(pk::WEST_BLUFF), j("climbs"))),
+                ("gps_1".into(), (j(pk::PEDESTAL), j("gps"))),
+                ("none_1".into(), (null.clone(), null)),
+            ])
+        );
+        // Lines drawn on a photo with no area give it one, and its sidecar says so.
+        let app = app(c.st.clone());
+        let (_, a) = call(&app, "GET", "/api/photos/none_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["lines"] = serde_json::json!([{"climb_uuid": pk::FAR_CLIMB, "climb_name": "Far Away",
+                                          "points": [[0.2, 0.9], [0.3, 0.2]]}]);
+        let (s, out) = call(
+            &app,
+            "PUT",
+            "/api/photos/none_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let (_, list) = call(&app, "GET", "/api/photos", None).await;
+        assert_eq!(areas_by_id(&list)["none_1"], (j(pk::FAR_WALL), j("lines")));
+        let saved = Sidecar::from_json(
+            &std::fs::read_to_string(c.annotations.join("none_1.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.photo.area_uuid.as_deref(), Some(pk::FAR_WALL));
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_sees_and_changes_only_photos_in_their_crags() {
+        let c = crag();
+        // East Bluff holds the Flatiron and the Pedestal, not West Bluff.
+        let east = as_crag_admin(&c, &[pk::PARK]);
+        let (s, list) = call(&east, "GET", "/api/photos", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let ids: Vec<String> = areas_by_id(&list).into_keys().collect();
+        assert_eq!(ids, ["flat_1", "gps_1", "ped_1"]);
+        for (id, why) in [
+            ("west_1", "isn't one of your crags"),
+            ("none_1", "has no area yet"),
+        ] {
+            for (method, uri, body) in [
+                ("GET", format!("/api/photos/{id}/annotation"), None),
+                ("GET", format!("/api/photos/{id}/image"), None),
+                ("GET", format!("/api/photos/{id}/climbs"), None),
+                (
+                    "PUT",
+                    format!("/api/photos/{id}/annotation"),
+                    Some("{}".to_string()),
+                ),
+                (
+                    "PUT",
+                    format!("/api/photos/{id}/name"),
+                    Some(r#"{"name": "Mine now"}"#.into()),
+                ),
+                (
+                    "PUT",
+                    format!("/api/photos/{id}/area"),
+                    Some(format!(r#"{{"area_uuid": "{}"}}"#, pk::FLATIRON)),
+                ),
+                ("DELETE", format!("/api/photos/{id}"), None),
+            ] {
+                let (s, out) = call(&east, method, &uri, body).await;
+                assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {out}");
+                assert!(out["error"].as_str().unwrap().contains(why), "{out}");
+            }
+        }
+        // Nothing was written for them.
+        assert!(!c.annotations.join("west_1.json").exists());
+        assert!(!c.annotations.join(NAMES_FILE).exists());
+        assert!(!c.annotations.join(AREAS_FILE).exists());
+        let (_, list) = call(&app(c.st.clone()), "GET", "/api/photos", None).await;
+        assert_eq!(areas_by_id(&list).len(), 5, "nothing deleted");
+
+        // Their own photos they can name, delete and restore.
+        let (s, _) = call(
+            &east,
+            "PUT",
+            "/api/photos/ped_1/name",
+            Some(r#"{"name": "Pedestal left"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = call(&east, "DELETE", "/api/photos/ped_1", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = call(&east, "POST", "/api/trash/ped_1/restore", None).await;
+        assert_eq!(s, StatusCode::OK);
+
+        // Someone else's deleted photo isn't in their trash, and they can't restore it.
+        let (s, _) = call(&app(c.st.clone()), "DELETE", "/api/photos/west_1", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, trash) = call(&east, "GET", "/api/trash", None).await;
+        assert_eq!(trash, serde_json::json!([]));
+        let (s, _) = call(&east, "POST", "/api/trash/west_1/restore", None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (_, trash) = call(&app(c.st.clone()), "GET", "/api/trash", None).await;
+        assert_eq!(trash[0]["id"], "west_1");
+
+        // The wall picker offers their crags only; the local desk offers all.
+        let (_, areas) = call(&east, "GET", "/api/areas", None).await;
+        let paths: Vec<&str> = areas
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "East Bluff",
+                "East Bluff › 05: Pedestal Buttress",
+                "East Bluff › 12: Far Wall",
+                "East Bluff › 4. Flatiron"
+            ],
+            "walls without climbs (Empty Wall) aren't offered"
+        );
+        let (_, all) = call(&app(c.st.clone()), "GET", "/api/areas", None).await;
+        assert!(
+            all.as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["name"] == "West Bluff")
+        );
+        // No crags at all: nothing to see.
+        let nobody = as_crag_admin(&c, &[]);
+        let (_, list) = call(&nobody, "GET", "/api/photos", None).await;
+        assert_eq!(list, serde_json::json!([]));
+        let (_, areas) = call(&nobody, "GET", "/api/areas", None).await;
+        assert_eq!(areas, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_photos_wall_can_be_set_within_their_crags_and_is_kept() {
+        let c = crag();
+        let mine = as_crag_admin(&c, &[pk::FLATIRON, pk::PEDESTAL]);
+        let area = |uuid: &str| Some(format!(r#"{{"area_uuid": "{uuid}"}}"#));
+        // ped_1 gets a line first, so its sidecar has to follow the move.
+        let (_, a) = call(&mine, "GET", "/api/photos/ped_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        assert_eq!(sc["photo"]["area_uuid"], pk::PEDESTAL);
+        sc["lines"] = serde_json::json!([{"climb_uuid": pk::PEDESTAL_CLIMB, "climb_name": "Pedestal Route",
+                                          "points": [[0.2, 0.9], [0.3, 0.2]]}]);
+        let (s, out) = call(
+            &mine,
+            "PUT",
+            "/api/photos/ped_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+
+        // Out of their crags, or not an area at all: refused, nothing changes.
+        let (s, _) = call(&mine, "PUT", "/api/photos/ped_1/area", area(pk::FAR_WALL)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&mine, "PUT", "/api/photos/ped_1/area", area(pk::PARK)).await;
+        assert_eq!(
+            s,
+            StatusCode::FORBIDDEN,
+            "the crag above their walls isn't theirs"
+        );
+        let (s, _) = call(
+            &mine,
+            "PUT",
+            "/api/photos/ped_1/area",
+            area("00000000-0000-4000-8000-00000000dead"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let (s, _) = call(
+            &mine,
+            "PUT",
+            "/api/photos/ped_1/area",
+            Some(r#"{"area_uuid": 7}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!c.annotations.join(AREAS_FILE).exists());
+
+        // Between their walls: done, the sidecar follows, its old version is kept.
+        let (s, out) = call(&mine, "PUT", "/api/photos/ped_1/area", area(pk::FLATIRON)).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["area"]["name"], "4. Flatiron");
+        assert_eq!(out["area_from"], "desk");
+        let saved = |id: &str| {
+            Sidecar::from_json(
+                &std::fs::read_to_string(c.annotations.join(format!("{id}.json"))).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            saved("ped_1").photo.area_uuid.as_deref(),
+            Some(pk::FLATIRON)
+        );
+        assert_eq!(saved("ped_1").lines.len(), 1, "lines untouched");
+        assert!(
+            std::fs::read_dir(c.annotations.join(HISTORY_DIR))
+                .unwrap()
+                .count()
+                >= 1
+        );
+        // A later desk save can't put the old area back.
+        let (s, _) = call(
+            &mine,
+            "PUT",
+            "/api/photos/ped_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            saved("ped_1").photo.area_uuid.as_deref(),
+            Some(pk::FLATIRON)
+        );
+
+        // It survives a restart.
+        let again = State::load(&c.photos, &c.annotations, Some(&c.pack)).unwrap();
+        let (_, list) = call(&app(Arc::new(again)), "GET", "/api/photos", None).await;
+        assert_eq!(
+            areas_by_id(&list)["ped_1"],
+            (serde_json::json!(pk::FLATIRON), serde_json::json!("desk"))
+        );
+
+        // Clearing it goes back to the area worked out from its climbs.
+        let (s, out) = call(
+            &mine,
+            "PUT",
+            "/api/photos/ped_1/area",
+            Some(r#"{"area_uuid": null}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["area"]["uuid"], pk::PEDESTAL);
+        assert_eq!(out["area_from"], "climbs");
+        assert_eq!(
+            saved("ped_1").photo.area_uuid.as_deref(),
+            Some(pk::PEDESTAL)
+        );
+        let kept: BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(c.annotations.join(AREAS_FILE)).unwrap())
+                .unwrap();
+        assert!(kept.is_empty());
+
+        // A super admin (no scope) can give a photo with no area its wall.
+        let (s, _) = call(
+            &app(c.st.clone()),
+            "PUT",
+            "/api/photos/none_1/area",
+            area(pk::WEST_BLUFF),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let _ = &c.dir;
+    }
+
+    #[tokio::test]
+    async fn without_a_pack_a_photos_wall_cant_be_set() {
+        let f = fixture();
+        let st = State::load(&f._dir.path().join("field"), &f.annotations, None).unwrap();
+        let (s, out) = call(
+            &app(Arc::new(st)),
+            "PUT",
+            "/api/photos/flat_1/area",
+            Some(format!(r#"{{"area_uuid": "{}"}}"#, pk::FLATIRON)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
     }
 }
