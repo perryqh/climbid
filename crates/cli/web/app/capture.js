@@ -68,15 +68,31 @@ function renderChosen() {
   }
 }
 
-let searchSeq = 0;
-async function search(q) {
+// Every climb, fetched once a visit and kept by the service worker, so search
+// works with no signal and doesn't wait on 2 bars for every letter.
+let allClimbs = [];
+async function loadClimbs() {
+  try { allClimbs = await climbid.call("/desk/api/climbs/all"); } catch (_) { allClimbs = []; }
+}
+
+/** Climbs whose name contains `q`, ignoring case, like the server's search. */
+function findClimbs(q) {
+  const needle = q.trim().toLowerCase();
+  return allClimbs.filter((c) => c.name.toLowerCase().includes(needle));
+}
+
+function search(q) {
   const list = document.getElementById("matches");
-  const seq = ++searchSeq;
-  if (q.trim().length < 2) { list.replaceChildren(); return; }
-  let climbs = [];
-  try { climbs = await climbid.call(`/desk/api/climbs?q=${encodeURIComponent(q.trim())}`); } catch (_) { return; }
-  if (seq !== searchSeq) return; // a newer search answered first
   list.replaceChildren();
+  if (q.trim().length < 2) return;
+  const climbs = findClimbs(q);
+  if (!climbs.length) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = allClimbs.length ? "No climbs match." : "Climb list not loaded yet. Open this page once with signal.";
+    list.append(li);
+    return;
+  }
   for (const c of climbs.slice(0, 8)) {
     const li = document.createElement("li");
     li.textContent = c.grade ? `${c.name} · ${c.grade}` : c.name;
@@ -201,6 +217,7 @@ async function render() {
 (async () => {
   if (!(await climbid.requireSignIn({ editor: true }))) return;
   await queue.open();
+  loadClimbs();
   const fixLine = document.getElementById("fix");
   sensors.watch((text) => { fixLine.textContent = text; });
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
