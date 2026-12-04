@@ -260,7 +260,12 @@ async fn asset(
     if web(&st).is_none() {
         return not_found();
     }
-    with_headers(body.into_response(), content_type, false)
+    let mut r = with_headers(body.into_response(), content_type, false);
+    // Re-check on every load: a phone holding yesterday's script misses fixes
+    // (and, before the service worker existed, never registered it).
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
 }
 
 async fn image(State(st): State<Arc<Server>>, body: &'static [u8]) -> Response {
@@ -1189,6 +1194,9 @@ mod tests {
             assert_eq!(s, StatusCode::OK, "{path}");
             assert_eq!(h[header::CONTENT_TYPE], ty, "{path}");
             assert_eq!(h["x-content-type-options"], "nosniff");
+            if !ty.starts_with("image/") {
+                assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path}");
+            }
             assert!(!body.is_empty());
         }
     }
@@ -1697,6 +1705,10 @@ mod tests {
         assert!(js.contains("[\"camera\", \"library\"]"));
         assert!(js.contains("if (!fromLibrary && fix)"));
         assert!(js.contains("if (!fromLibrary && heading != null)"));
+        // With no signal the photo waits on the phone and goes when signal is back.
+        assert!(js.contains(r#"indexedDB.open("climbid-identify", 1)"#));
+        assert!(js.contains(r#"window.addEventListener("online", flush)"#));
+        assert!(html.contains(r#"<p id="waiting" class="muted" hidden></p>"#));
         // Originals stay under the server's photo limit, or get shrunk.
         let limit = format!(
             "MAX_ORIGINAL = {} * 1024 * 1024",
@@ -2542,6 +2554,9 @@ mod tests {
             js.contains(r#"climbid.call("/desk/api/climbs/all")"#),
             "searches a kept list, so it works with no signal"
         );
+        // Walls near the fix come from the same list: climbs name their area.
+        assert!(html.contains(r#"<div id="near" class="chips muted"></div>"#));
+        assert!(js.contains("all.areas") && js.contains("c.area_uuid"));
         assert!(js.contains("requireSignIn({ editor: true })"));
         // Every field the page sends is one the server reads, and the id matches.
         for f in [
