@@ -1,4 +1,5 @@
-//! The web app served next to the API: a sign-in page and web identify.
+//! The web app served next to the API: the public landing page at `/`, and
+//! behind it the sign-in page at `/app` ([`APP_HOME`]) and web identify.
 //!
 //! The browser signs in with the Google button and trades the ID token at
 //! `POST /web/session` for one of our sessions, kept in an `HttpOnly`,
@@ -29,6 +30,13 @@ pub const COOKIE: &str = "climbid_session";
 /// How long the browser keeps the session cookie.
 const COOKIE_MAX_AGE_S: u32 = 30 * 24 * 3600;
 
+/// Where the signed-in app starts: the sign-in page and its tiles. `/` is the
+/// public landing page, so anything that sends a stranger to sign in goes here.
+pub const APP_HOME: &str = "/app";
+
+const LANDING_HTML: &str = include_str!("../web/app/landing.html");
+const LANDING_CSS: &str = include_str!("../web/app/landing.css");
+const LANDING_JS: &str = include_str!("../web/app/landing.js");
 const INDEX_HTML: &str = include_str!("../web/app/index.html");
 const IDENTIFY_HTML: &str = include_str!("../web/app/identify.html");
 const APP_CSS: &str = include_str!("../web/app/app.css");
@@ -85,7 +93,16 @@ impl WebConfig {
 
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
-        .route("/", get(|s| page(s, INDEX_HTML)))
+        .route("/", get(|s| page(s, LANDING_HTML)))
+        .route(
+            "/web/landing.css",
+            get(|s| asset(s, "text/css", LANDING_CSS)),
+        )
+        .route(
+            "/web/landing.js",
+            get(|s| asset(s, "text/javascript", LANDING_JS)),
+        )
+        .route(APP_HOME, get(|s| page(s, INDEX_HTML)))
         .route("/identify", get(|s| page(s, IDENTIFY_HTML)))
         .route("/web/app.css", get(|s| asset(s, "text/css", APP_CSS)))
         .route(
@@ -139,7 +156,7 @@ async fn desk_guard(State(st): State<Arc<Server>>, req: Request, next: Next) -> 
     match who {
         Ok(w) if w.editor => {}
         Ok(_) => return ApiError::not_allowed().into_response(),
-        Err(_) if page => return Redirect::to("/").into_response(),
+        Err(_) if page => return Redirect::to(APP_HOME).into_response(),
         Err(e) => return e.into_response(),
     }
     let image = req.uri().path().ends_with("/image");
@@ -304,6 +321,7 @@ fn cookie(w: &WebConfig, value: &str, max_age: u32) -> HeaderValue {
 
 async fn sign_in(
     State(st): State<Arc<Server>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
     body: Result<Json<SignInRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
@@ -313,6 +331,10 @@ async fn sign_in(
     if !w.origin_ok(&headers) {
         return Err(ApiError::not_allowed());
     }
+    st.take_sign_in(
+        crate::limit::client_ip(&headers, peer.map(|p| p.0.0)),
+        std::time::Instant::now(),
+    )?;
     let Json(req) = body.map_err(|_| ApiError::bad_request("send {\"id_token\": \"...\"}"))?;
     let (google, accounts) = st
         .sign_in
@@ -478,11 +500,13 @@ async fn save_capture(
         captured_at.ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
     c.check(now_millis()).map_err(ApiError::bad_request)?;
     let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
-    if !photo.starts_with(&[0xFF, 0xD8, 0xFF])
-        || climbid_engine_topo::photo::PhotoFacts::from_bytes(&photo).is_err()
-    {
-        return Err(ApiError::bad_request("the photo must be a readable JPEG"));
-    }
+    let facts = photo
+        .starts_with(&[0xFF, 0xD8, 0xFF])
+        .then(|| climbid_engine_topo::photo::PhotoFacts::from_bytes(&photo).ok())
+        .flatten()
+        .ok_or_else(|| ApiError::bad_request("the photo must be a readable JPEG"))?;
+    climbid_engine_topo::photo::check_pixels(facts.raw_width, facts.raw_height)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let id = c.id();
     let saved = tokio::task::spawn_blocking(move || store.save(&c, &photo))
         .await
@@ -662,6 +686,9 @@ mod tests {
         });
         for path in [
             "/",
+            "/web/landing.css",
+            "/web/landing.js",
+            APP_HOME,
             "/identify",
             "/web/app.css",
             "/web/common.js",
@@ -726,7 +753,7 @@ mod tests {
     #[tokio::test]
     async fn pages_carry_security_headers() {
         let app = server();
-        for path in ["/", "/identify", "/capture"] {
+        for path in ["/", APP_HOME, "/identify", "/capture"] {
             let (s, h, body) = send(&app, get(path, None)).await;
             assert_eq!(s, StatusCode::OK, "{path}");
             assert!(body.contains("ClimbID"), "{path}");
@@ -746,7 +773,7 @@ mod tests {
     #[tokio::test]
     async fn pages_have_no_inline_scripts_or_handlers() {
         // The CSP forbids them; this catches one before a browser silently drops it.
-        for html in [INDEX_HTML, IDENTIFY_HTML] {
+        for html in [LANDING_HTML, INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
             for tag in html.split("<script").skip(1) {
                 assert!(
                     tag.trim_start().starts_with("src="),
@@ -758,10 +785,142 @@ mod tests {
         }
     }
 
+    // ---- Landing page ----
+
+    #[tokio::test]
+    async fn landing_is_at_the_root_and_the_app_at_app_home() {
+        let app = server();
+        let (s, _, landing) = send(&app, get("/", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(landing.contains("Point your phone at the rock. See every climb."));
+        assert!(
+            !landing.contains("google-button"),
+            "no sign-in on the landing page"
+        );
+        let (s, _, home) = send(&app, get(APP_HOME, None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(home.contains(r#"<div id="google-button">"#));
+        assert!(home.contains(r#"href="/identify""#));
+        // A trailing slash is not a second copy of either page.
+        let (s, _, _) = send(&app, get("/app/", None)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn landing_links_and_loads_only_things_we_serve() {
+        let app = server();
+        let mut paths = vec![];
+        for attr in ["href=\"/", "src=\"/"] {
+            for rest in LANDING_HTML.split(attr).skip(1) {
+                paths.push(format!("/{}", &rest[..rest.find('"').unwrap()]));
+            }
+        }
+        for p in [APP_HOME, "/web/landing.css", "/web/landing.js"] {
+            assert!(paths.iter().any(|x| x == p), "landing should use {p}");
+        }
+        for p in &paths {
+            let (s, _, _) = send(&app, get(p, None)).await;
+            assert_eq!(s, StatusCode::OK, "{p}");
+        }
+        // Nothing off-site: the only URL is the SVG namespace in the favicon.
+        let off_site = LANDING_HTML
+            .replace("http://www.w3.org/2000/svg", "")
+            .contains("http");
+        assert!(
+            !off_site,
+            "the landing page loads or links something off-site"
+        );
+    }
+
+    #[test]
+    fn landing_collects_nothing() {
+        // Invite-only: no mailing list, so no form and no field to type into.
+        assert!(!LANDING_HTML.contains("<form"), "form");
+        assert!(!LANDING_HTML.contains("<input"), "input");
+        assert!(
+            !LANDING_HTML.contains('@'),
+            "an email address or placeholder"
+        );
+        assert!(LANDING_HTML.contains("Invite-only"));
+        assert!(!LANDING_JS.contains("fetch(") && !LANDING_JS.contains("XMLHttpRequest"));
+    }
+
+    #[test]
+    fn landing_keeps_how_identify_works_to_itself() {
+        // Engine internals stay in this repo (AGENTS.md). "GPS and image
+        // matching" is as deep as the public page goes.
+        let page = format!("{LANDING_HTML}{LANDING_CSS}{LANDING_JS}").to_lowercase();
+        for word in [
+            "descriptor",
+            "keypoint",
+            "feature",
+            "shortlist",
+            "homography",
+            "geometric",
+            "matcher",
+            "index",
+            "reference photo",
+            "embedding",
+            "neural",
+            "model",
+            "desk",
+            "/capture",
+            "/v1",
+            "api",
+            "digitalocean",
+            "eval",
+            "accuracy",
+        ] {
+            assert!(!page.contains(word), "landing page mentions {word:?}");
+        }
+    }
+
+    #[test]
+    fn landings_photo_promise_holds_for_web_identify() {
+        // The landing page says photos aren't kept without opting in. The web
+        // identify page never sends the opt-in, so the server never keeps them.
+        assert!(LANDING_HTML.contains("Your photo isn't kept unless you choose to share it."));
+        assert!(!IDENTIFY_JS.contains("keep_photo"));
+        assert!(!IDENTIFY_HTML.contains("keep_photo"));
+    }
+
+    #[test]
+    fn landing_climbs_are_the_buttress_they_are_drawn_on() {
+        // Names and grades from pack.db, 05: Pedestal Buttress, left to right.
+        let mut at = 0;
+        for (name, grade) in [
+            ("The Pedestal", "5.4"),
+            ("Lower Diagonal", "5.8"),
+            ("Upper Diagonal", "5.9"),
+            ("Birch Tree Crack", "5.8"),
+        ] {
+            let tag = format!(">{name}</text>");
+            let i = at
+                + LANDING_HTML[at..]
+                    .find(&tag)
+                    .unwrap_or_else(|| panic!("{name} out of order"));
+            let next = &LANDING_HTML[i + tag.len()..];
+            let g = next.split('>').nth(1).unwrap().split('<').next().unwrap();
+            assert_eq!(g, grade, "{name}");
+            at = i + tag.len();
+        }
+    }
+
+    #[test]
+    fn app_pages_send_strangers_to_app_home_not_the_landing_page() {
+        assert!(COMMON_JS.contains(&format!("location.href = \"{APP_HOME}\";")));
+        assert!(!COMMON_JS.contains("location.href = \"/\""));
+        for html in [INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
+            assert!(html.contains(&format!(r#"<a class="brand" href="{APP_HOME}">"#)));
+        }
+    }
+
     #[tokio::test]
     async fn assets_have_their_types() {
         let app = server();
         for (path, ty) in [
+            ("/web/landing.css", "text/css"),
+            ("/web/landing.js", "text/javascript"),
             ("/web/app.css", "text/css"),
             ("/web/common.js", "text/javascript"),
             ("/web/index.js", "text/javascript"),
@@ -954,6 +1113,30 @@ mod tests {
             json(&body),
             serde_json::json!({ "email": FRIEND, "editor": false })
         );
+    }
+
+    #[tokio::test]
+    async fn web_sign_in_shares_the_per_address_limit() {
+        let app = server();
+        let from = |ip: &str| {
+            let mut req = sign_in_req(PERRY, Some(ORIGIN));
+            req.headers_mut()
+                .insert("x-forwarded-for", HeaderValue::from_str(ip).unwrap());
+            let proxy: std::net::SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(proxy));
+            req
+        };
+        for i in 0..10 {
+            let (s, _, body) = send(&app, from("198.51.100.7")).await;
+            assert_eq!(s, StatusCode::OK, "attempt {i}: {body}");
+        }
+        let (s, h, body) = send(&app, from("198.51.100.7")).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(json(&body)["error"]["code"], "busy");
+        assert!(h.contains_key(header::RETRY_AFTER));
+        let (s, _, _) = send(&app, from("203.0.113.20")).await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1609,7 +1792,7 @@ mod tests {
         let d = desk_server(true);
         let (s, h, _) = send(&d.app, get("/desk/", None)).await;
         assert_eq!(s, StatusCode::SEE_OTHER);
-        assert_eq!(h[header::LOCATION], "/");
+        assert_eq!(h[header::LOCATION], APP_HOME);
         let perry = signed_in(&d.app, PERRY).await;
         let (s, h, _) = send(&d.app, get("/desk", Some(&perry))).await;
         assert_eq!(s, StatusCode::PERMANENT_REDIRECT);
@@ -1960,6 +2143,15 @@ mod tests {
                 capture_fields(now),
             ),
             (
+                "over the pixel limit",
+                Some(climbid_engine_topo::photo::testing::claim_size(
+                    &jpeg(21),
+                    20_000,
+                    30_000,
+                )),
+                capture_fields(now),
+            ),
+            (
                 "path in client id",
                 good.clone(),
                 with("client_id", "../../etc"),
@@ -2123,8 +2315,8 @@ mod tests {
             assert!(html.contains(&format!(r#"value="{v}""#)));
             assert!(crate::capture::SHOT_TYPES.contains(&v));
         }
-        // The home page offers it to editors only.
-        let (_, _, index) = send(&app, get("/", None)).await;
+        // The app's home page offers it to editors only.
+        let (_, _, index) = send(&app, get(APP_HOME, None)).await;
         assert!(index.contains(r#"<a class="tile editor-only" href="/capture" hidden>"#));
     }
 }

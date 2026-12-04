@@ -12,6 +12,7 @@ mod auth;
 mod capture;
 mod check;
 mod desk;
+mod limit;
 mod serve;
 mod web;
 

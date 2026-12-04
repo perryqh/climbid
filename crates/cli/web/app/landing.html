@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f3ece2">
+  <meta name="description" content="ClimbID identifies a climbing wall from a photo and overlays the routes. It works in your phone's browser, and as an Android app.">
+  <title>ClimbID — Point your phone at the rock. See every climb.</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2324382e'/%3E%3Cpath d='M8 26c4-9 6-14 8-22' fill='none' stroke='%23e8c4a0' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M16 16c4 2 7 6 9 10' fill='none' stroke='%23c24e2f' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/web/landing.css">
+  <script src="/web/landing.js" defer></script>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="logo" href="#top" id="top">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#24382e"/>
+          <path d="M8 26c4-9 6-14 8-22" fill="none" stroke="#e8c4a0" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M16 16c4 2 7 6 9 10" fill="none" stroke="#c24e2f" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+        ClimbID
+      </a>
+      <nav aria-label="Primary">
+        <a href="#how">How it works</a>
+        <a class="btn btn-sm" href="/app">Sign in</a>
+      </nav>
+    </header>
+
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="kicker">ClimbID</p>
+        <h1 id="hero-title">Point your phone at the rock. See every climb.</h1>
+        <p class="lede">Take a photo of the wall. ClimbID uses your location and the image to identify it, then draws the routes, names, and grades on top.</p>
+        <p class="platform-note">Works in your phone's browser, or the Android app.</p>
+        <div class="hero-actions">
+          <a class="btn" href="/app">Sign in</a>
+          <a class="quiet-link" href="#how">See how it works</a>
+        </div>
+      </div>
+
+      <figure class="hero-art">
+        <figcaption class="sr-only">
+          A looping animation: a climber stands at a blank cliff, photographs it, and colored route lines with names and grades appear on the rock.
+        </figcaption>
+        <svg viewBox="0 0 700 520" role="img" aria-hidden="true">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#c9dcee"/>
+              <stop offset="50%" stop-color="#e4eee8"/>
+              <stop offset="100%" stop-color="#ead8c0"/>
+            </linearGradient>
+            <linearGradient id="rock" x1="0" y1="0" x2="0.8" y2="1">
+              <stop offset="0%" stop-color="#e0b8a4"/>
+              <stop offset="40%" stop-color="#c99580"/>
+              <stop offset="100%" stop-color="#8f6158"/>
+            </linearGradient>
+            <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#cbb089"/>
+              <stop offset="100%" stop-color="#9a784f"/>
+            </linearGradient>
+            <clipPath id="cliffClip">
+              <path d="M292 64c18-8 40-8 62-4 28 6 44-10 78-14 30-4 58 8 90 4 36-4 58-16 96-12 28 3 52 14 82 10V430c-80 16-168 24-270 14-58-6-98 4-160 2-18 0-32-16-38-36-10-34-2-70 8-108 8-32-8-62-4-96 4-36 22-78 56-132z"/>
+            </clipPath>
+            <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+              <feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#1c1915" flood-opacity="0.2"/>
+            </filter>
+          </defs>
+
+          <rect width="700" height="520" fill="url(#sky)"/>
+          <circle cx="88" cy="72" r="30" fill="#f7efd2"/>
+          <circle cx="88" cy="72" r="50" fill="#f7efd2" opacity="0.2"/>
+
+          <!-- forested hills, not an empty band -->
+          <path d="M0 250c48-22 96-44 150-36 46 6 78 30 124 22 28-4 50-20 78-18v70H0z" fill="#9aaf96"/>
+          <path d="M0 276c56-18 100-10 148-26 50-16 86-6 130 8 20 6 40 4 62 0v72H0z" fill="#7e9578"/>
+          <g fill="#2f4a3a">
+            <path d="M20 300l8-22 8 22zM36 304l10-28 10 28zM58 298l7-18 7 18zM84 306l11-30 11 30zM110 302l8-22 8 22zM140 308l12-32 12 32zM168 300l8-20 8 20zM198 306l10-26 10 26zM230 302l9-24 9 24z"/>
+          </g>
+          <path d="M0 318h280v30H0z" fill="#6f8a62" opacity="0.8"/>
+          <path d="M0 330c88 10 168 2 270 22L252 438H0z" fill="#8a9e6c"/>
+          <path d="M0 386c70 8 148 2 226 20L200 438H0z" fill="#7a915c"/>
+
+          <!-- clifftop pines -->
+          <g>
+            <g fill="#3a2a20">
+              <rect x="326" y="78" width="5" height="16" rx="1"/>
+              <rect x="360" y="70" width="6" height="20" rx="1"/>
+              <rect x="478" y="64" width="6" height="20" rx="1"/>
+              <rect x="572" y="58" width="6" height="22" rx="1"/>
+              <rect x="650" y="64" width="6" height="18" rx="1"/>
+            </g>
+            <g fill="#1f3a2c">
+              <path d="M308 86l18-48 18 48z"/>
+              <path d="M336 78l22-62 22 62z"/>
+              <path d="M454 74l20-56 20 56z"/>
+              <path d="M548 68l24-64 24 64z"/>
+              <path d="M628 74l20-54 20 54z"/>
+            </g>
+            <g fill="#2c4a38">
+              <path d="M314 98l12-28 12 28z"/>
+              <path d="M344 94l15-34 15 34z"/>
+              <path d="M460 90l14-32 14 32z"/>
+              <path d="M556 88l16-36 16 36z"/>
+              <path d="M634 90l14-30 14 30z"/>
+              <path d="M390 86l12-30 12 30z"/>
+              <path d="M500 82l11-26 11 26z"/>
+              <path d="M606 84l10-24 10 24z"/>
+            </g>
+          </g>
+
+          <!-- cliff -->
+          <path d="M292 64c18-8 40-8 62-4 28 6 44-10 78-14 30-4 58 8 90 4 36-4 58-16 96-12 28 3 52 14 82 10V430c-80 16-168 24-270 14-58-6-98 4-160 2-18 0-32-16-38-36-10-34-2-70 8-108 8-32-8-62-4-96 4-36 22-78 56-132z" fill="url(#rock)"/>
+          <g clip-path="url(#cliffClip)">
+            <!-- quartzite bedding -->
+            <path d="M250 118c80 8 200-14 460-6v14c-180-8-300 10-460 4z" fill="#f0d0c0" opacity="0.4"/>
+            <path d="M250 168c120 6 240-10 460-2v9c-160-8-300 6-460 0z" fill="#7a524c" opacity="0.22"/>
+            <path d="M250 214c80-8 220 12 460 4v16c-200 8-320-8-460-4z" fill="#e8c4b0" opacity="0.28"/>
+            <path d="M250 268c100 10 240-8 460 2v8c-180-10-320 6-460 0z" fill="#6f4b45" opacity="0.2"/>
+            <path d="M250 322c140 0 280 12 460 4v18c-200 8-300-6-460-4z" fill="#f0d0c0" opacity="0.25"/>
+            <path d="M250 378c80 8 240-6 460 2v10c-200-8-320 6-460 0z" fill="#6f4b45" opacity="0.18"/>
+            <!-- vertical joints / columns -->
+            <path d="M360 70l10 350" stroke="#6a4540" stroke-width="2.2" opacity="0.22"/>
+            <path d="M430 58l4 370" stroke="#6a4540" stroke-width="1.6" opacity="0.18"/>
+            <path d="M508 55l-6 375" stroke="#5a3c38" stroke-width="2" opacity="0.16"/>
+            <path d="M590 55l8 375" stroke="#5a3c38" stroke-width="1.8" opacity="0.16"/>
+            <!-- blocky faces -->
+            <path d="M330 190l70-6 6 52-74 8z" fill="#7a524c" opacity="0.28"/>
+            <path d="M500 132l96-8 8 64-100 10z" fill="#f0d0c0" opacity="0.3"/>
+            <path d="M420 300l86 4 2 48-90 2z" fill="#6f4b45" opacity="0.26"/>
+            <path d="M600 230l80-10 6 74-84 8z" fill="#7a524c" opacity="0.2"/>
+            <!-- lichen -->
+            <circle cx="350" cy="248" r="12" fill="#7a8a52" opacity="0.38"/>
+            <circle cx="362" cy="254" r="7" fill="#8a9658" opacity="0.3"/>
+            <circle cx="628" cy="176" r="11" fill="#7a8a52" opacity="0.3"/>
+            <circle cx="546" cy="356" r="13" fill="#6f7d4c" opacity="0.28"/>
+            <circle cx="470" cy="210" r="6" fill="#8a9658" opacity="0.25"/>
+          </g>
+          <path d="M292 64c18-8 40-8 62-4 28 6 44-10 78-14 30-4 58 8 90 4 36-4 58-16 96-12 28 3 52 14 82 10" fill="none" stroke="#5a3c38" stroke-width="3" opacity="0.3"/>
+
+          <!-- viewfinder -->
+          <g class="viewfinder" opacity="0">
+            <rect x="332" y="112" width="304" height="258" rx="8" fill="none" stroke="#fffaf6" stroke-width="1.8" opacity="0.45"/>
+            <path d="M332 142V112h30M636 142V112h-30M332 340v30h30M636 340v30h-30" fill="none" stroke="#fffaf6" stroke-width="5.5" stroke-linecap="square"/>
+          </g>
+
+          <!-- route halos + lines -->
+          <g>
+            <path class="route-halo halo-a" pathLength="1" d="M382 422c6-46 10-86 4-128-8-56 12-90 20-146 4-28 0-54-6-84" stroke="#fffaf6" stroke-width="8"/>
+            <path class="route route-a"     pathLength="1" d="M382 422c6-46 10-86 4-128-8-56 12-90 20-146 4-28 0-54-6-84" stroke="#e8b83a" stroke-width="4.6"/>
+            <path class="route-halo halo-b" pathLength="1" d="M440 424c8-50 24-88 18-136-6-54 18-96 10-160-2-30 10-62 22-92" stroke="#fffaf6" stroke-width="8"/>
+            <path class="route route-b"     pathLength="1" d="M440 424c8-50 24-88 18-136-6-54 18-96 10-160-2-30 10-62 22-92" stroke="#c24e2f" stroke-width="4.6"/>
+            <path class="route-halo halo-c" pathLength="1" d="M502 426c-4-54 14-96 30-130 18-38 6-74-8-114-10-30 10-66 24-102" stroke="#fffaf6" stroke-width="8"/>
+            <path class="route route-c"     pathLength="1" d="M502 426c-4-54 14-96 30-130 18-38 6-74-8-114-10-30 10-66 24-102" stroke="#2c7a70" stroke-width="4.6"/>
+            <path class="route-halo halo-d" pathLength="1" d="M564 428c32-44 58-76 92-116 24-28 44-66 40-106-4-36 16-74 30-114" stroke="#fffaf6" stroke-width="8"/>
+            <path class="route route-d"     pathLength="1" d="M564 428c32-44 58-76 92-116 24-28 44-66 40-106-4-36 16-74 30-114" stroke="#6b4ea2" stroke-width="4.6"/>
+          </g>
+
+          <!-- tags -->
+          <g font-family="Segoe UI, Helvetica Neue, Arial, sans-serif">
+            <g class="tag-emph">
+              <g class="tag tag-a">
+                <rect x="248" y="176" width="148" height="42" rx="9" fill="#fffaf6" filter="url(#soft)"/>
+                <rect x="248" y="176" width="7" height="42" rx="3.5" fill="#e8b83a"/>
+                <text x="264" y="194" font-size="15" font-weight="700" fill="#1c1915">The Pedestal</text>
+                <text x="264" y="210" font-size="13" fill="#5c564e">5.4</text>
+              </g>
+            </g>
+            <g class="tag tag-b">
+              <rect x="452" y="108" width="162" height="42" rx="9" fill="#fffaf6" filter="url(#soft)"/>
+              <rect x="452" y="108" width="7" height="42" rx="3.5" fill="#c24e2f"/>
+              <text x="468" y="126" font-size="15" font-weight="700" fill="#1c1915">Lower Diagonal</text>
+              <text x="468" y="142" font-size="13" fill="#5c564e">5.8</text>
+            </g>
+            <g class="tag tag-c">
+              <rect x="524" y="210" width="168" height="42" rx="9" fill="#fffaf6" filter="url(#soft)"/>
+              <rect x="524" y="210" width="7" height="42" rx="3.5" fill="#2c7a70"/>
+              <text x="540" y="228" font-size="15" font-weight="700" fill="#1c1915">Upper Diagonal</text>
+              <text x="540" y="244" font-size="13" fill="#5c564e">5.9</text>
+            </g>
+            <g class="tag tag-d">
+              <rect x="528" y="312" width="168" height="42" rx="9" fill="#fffaf6" filter="url(#soft)"/>
+              <rect x="528" y="312" width="7" height="42" rx="3.5" fill="#6b4ea2"/>
+              <text x="544" y="330" font-size="15" font-weight="700" fill="#1c1915">Birch Tree Crack</text>
+              <text x="544" y="346" font-size="13" fill="#5c564e">5.8</text>
+            </g>
+          </g>
+
+          <path class="flash" d="M292 64c18-8 40-8 62-4 28 6 44-10 78-14 30-4 58 8 90 4 36-4 58-16 96-12 28 3 52 14 82 10V430c-80 16-168 24-270 14-58-6-98 4-160 2-18 0-32-16-38-36-10-34-2-70 8-108 8-32-8-62-4-96 4-36 22-78 56-132z" fill="#fffaf6" opacity="0"/>
+
+          <!-- ground -->
+          <path d="M0 428c70-14 130-32 210-16 54 10 96 24 170 14 86-10 150 14 220 16 54 2 70-8 100-4v82H0z" fill="url(#ground)"/>
+          <!-- stones -->
+          <g>
+            <path d="M46 450c8-8 22-8 28 2 2 6-8 10-16 10s-16-4-12-12z" fill="#b89a72"/>
+            <path d="M46 450c6-4 16-4 22 0" fill="none" stroke="#e6d3b3" stroke-width="1.5"/>
+            <path d="M96 462c6-6 16-5 20 2 2 5-6 8-12 8s-12-3-8-10z" fill="#a4845c"/>
+            <path d="M96 462c5-3 12-2 16 1" fill="none" stroke="#d7c09a" stroke-width="1.2"/>
+            <path d="M236 446c10-8 26-6 30 4 2 6-10 10-18 9s-18-5-12-13z" fill="#c4a57c"/>
+            <path d="M236 446c8-3 18-3 24 1" fill="none" stroke="#ead8bf" stroke-width="1.4"/>
+            <path d="M390 466c12-7 28-6 32 3 2 6-10 10-20 9s-20-4-12-12z" fill="#b08960"/>
+            <path d="M390 466c8-3 18-2 24 1" fill="none" stroke="#dbc39a" stroke-width="1.3"/>
+            <path d="M548 458c10-7 24-6 28 3 2 5-8 9-16 8s-18-4-12-11z" fill="#b89a72"/>
+            <path d="M548 458c7-3 16-3 22 1" fill="none" stroke="#ead8bf" stroke-width="1.3"/>
+            <path d="M640 472c8-6 18-5 22 2 1 4-6 7-12 7s-14-3-10-9z" fill="#a4845c"/>
+            <path d="M640 472c5-3 12-2 16 1" fill="none" stroke="#d7c09a" stroke-width="1.1"/>
+          </g>
+          <g fill="#5f7a4c">
+            <path d="M28 448c3-14 11-14 15 0 2 6-15 6-15 0z"/>
+            <path d="M62 456c3-12 10-12 13 0 1 5-13 5-13 0z"/>
+            <path d="M300 458c4-16 14-15 17 1 2 6-17 6-17-1z"/>
+            <path d="M616 460c3-13 12-13 15 0 1 5-15 5-15 0z"/>
+          </g>
+
+          <!-- left pines -->
+          <g>
+            <rect x="44" y="352" width="7" height="76" rx="2" fill="#3a2a20"/>
+            <path d="M22 376l25-74 25 74z" fill="#1f3a2c"/>
+            <path d="M26 400l21-52 21 52z" fill="#24382e"/>
+            <path d="M29 422l18-38 18 38z" fill="#2c4a38"/>
+            <rect x="94" y="372" width="6" height="62" rx="2" fill="#3a2a20"/>
+            <path d="M76 394l19-56 19 56z" fill="#24382e"/>
+            <path d="M80 416l15-40 15 40z" fill="#2c4a38"/>
+          </g>
+
+          <ellipse cx="176" cy="458" rx="40" ry="8" fill="#5a4630" opacity="0.32"/>
+
+          <!-- IDLE -->
+          <g class="pose-idle">
+            <g transform="translate(176 458)">
+              <ellipse cx="-18" cy="1" rx="11" ry="5" fill="#2a2420"/>
+              <ellipse cx="18" cy="1" rx="11" ry="5" fill="#2a2420"/>
+              <path d="M-14-8c-1-16 2-32 6-48" stroke="#3a3632" stroke-width="13" stroke-linecap="round" fill="none"/>
+              <path d="M16-8c2-18-2-32-6-48" stroke="#3a3632" stroke-width="13" stroke-linecap="round" fill="none"/>
+              <ellipse cx="-26" cy="-64" rx="8" ry="10" fill="#efe6d6"/>
+              <path d="M-32-67c2-5 10-5 12 0" fill="none" stroke="#3e4a40" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M-30-62h8" stroke="#8a6a4e" stroke-width="1.6" stroke-linecap="round"/>
+              <rect x="-17" y="-68" width="35" height="20" rx="5" fill="#3e4a40"/>
+              <rect x="-17" y="-68" width="35" height="4" fill="#2c342c"/>
+              <path d="M-17-64c-1-16 1-38 6-50 3-6 10-9 16-9 7 0 13 3 15 10 4 14 5 32 3 49-9 5-30 6-40 0z" fill="#c24e2f"/>
+              <path d="M-14-108c-11 12-14 28-10 46" stroke="#d0a07a" stroke-width="10" stroke-linecap="round" fill="none"/>
+              <circle cx="-24" cy="-60" r="5.2" fill="#d0a07a"/>
+              <path d="M16-106c10 12 12 30 8 48" stroke="#d0a07a" stroke-width="10" stroke-linecap="round" fill="none"/>
+              <circle cx="26" cy="-56" r="5.2" fill="#d0a07a"/>
+              <rect x="-6" y="-128" width="12" height="16" rx="5" fill="#d0a07a"/>
+              <circle cx="2" cy="-140" r="19" fill="#d0a07a"/>
+              <path d="M-16-148c2-16 14-24 23-23 8 1 13 8 12 16 0 4-3 6-7 6-2-6-8-9-16-7-5 1-9 4-12 8z" fill="#3a2a22"/>
+              <circle cx="-15" cy="-138" r="3.5" fill="#c4926e"/>
+              <path d="M7-147h7.5" stroke="#3a2a22" stroke-width="1.7" stroke-linecap="round"/>
+              <circle cx="11" cy="-141" r="2.2" fill="#1c1915"/>
+              <path d="M9-132c3.2 2.3 8 2.3 10.8 0" fill="none" stroke="#1c1915" stroke-width="1.3" stroke-linecap="round"/>
+            </g>
+          </g>
+
+          <!-- PHOTO -->
+          <g class="pose-photo" opacity="0">
+            <g transform="translate(176 458)">
+              <ellipse cx="-18" cy="1" rx="11" ry="5" fill="#2a2420"/>
+              <ellipse cx="18" cy="1" rx="11" ry="5" fill="#2a2420"/>
+              <path d="M-14-8c-1-16 2-32 6-48" stroke="#3a3632" stroke-width="13" stroke-linecap="round" fill="none"/>
+              <path d="M16-8c2-18-2-32-6-48" stroke="#3a3632" stroke-width="13" stroke-linecap="round" fill="none"/>
+              <ellipse cx="-26" cy="-64" rx="8" ry="10" fill="#efe6d6"/>
+              <path d="M-32-67c2-5 10-5 12 0" fill="none" stroke="#3e4a40" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M-30-62h8" stroke="#8a6a4e" stroke-width="1.6" stroke-linecap="round"/>
+              <rect x="-17" y="-68" width="35" height="20" rx="5" fill="#3e4a40"/>
+              <rect x="-17" y="-68" width="35" height="4" fill="#2c342c"/>
+              <path d="M-17-64c-1-16 1-38 6-50 3-6 10-9 16-9 7 0 13 3 15 10 4 14 5 32 3 49-9 5-30 6-40 0z" fill="#c24e2f"/>
+              <path d="M-14-108c-18 8-22 28-6 34 12 4 28-16 44-44 8-14 16-28 22-36" stroke="#d0a07a" stroke-width="10" stroke-linecap="round" fill="none"/>
+              <path d="M16-106c12-12 24-30 34-46" stroke="#d0a07a" stroke-width="10" stroke-linecap="round" fill="none"/>
+              <g transform="translate(40 -176) rotate(-14)">
+                <rect x="0" y="0" width="22" height="38" rx="4.5" fill="#1c1915"/>
+                <rect class="phone-glow" x="2.4" y="3" width="17.2" height="27" rx="2" fill="#d7e4ed"/>
+                <circle cx="11" cy="34.2" r="1.5" fill="#6a6660"/>
+              </g>
+              <rect x="-5" y="-128" width="12" height="16" rx="5" fill="#d0a07a"/>
+              <circle cx="4" cy="-140" r="19" fill="#d0a07a"/>
+              <path d="M-14-148c2-16 14-24 23-23 8 1 13 8 12 16 0 4-3 6-7 6-2-6-8-9-16-7-5 1-9 4-12 8z" fill="#3a2a22"/>
+              <circle cx="-13" cy="-138" r="3.5" fill="#c4926e"/>
+              <path d="M9-147h7.5" stroke="#3a2a22" stroke-width="1.7" stroke-linecap="round"/>
+              <circle cx="13" cy="-141" r="2.2" fill="#1c1915"/>
+              <path d="M11-132c3.2 2.3 8 2.3 10.8 0" fill="none" stroke="#1c1915" stroke-width="1.3" stroke-linecap="round"/>
+            </g>
+          </g>
+
+          <!-- POINT, toward The Pedestal -->
+          <g class="pose-point" opacity="0">
+            <g transform="translate(168 458)">
+              <ellipse cx="-16" cy="1" rx="11" ry="5" fill="#2a2420"/>
+              <ellipse cx="22" cy="1" rx="11" ry="5" fill="#2a2420"/>
+              <path d="M-12-8c-2-16 0-32 4-48" stroke="#3a3632" stroke-width="13" stroke-linecap="round" fill="none"/>
+              <path d="M18-8c4-18 2-32-6-48" stroke="#3a3632" stroke-width="13" stroke-linecap="round" fill="none"/>
+              <ellipse cx="-26" cy="-64" rx="8" ry="10" fill="#efe6d6"/>
+              <path d="M-32-67c2-5 10-5 12 0" fill="none" stroke="#3e4a40" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M-30-62h8" stroke="#8a6a4e" stroke-width="1.6" stroke-linecap="round"/>
+              <rect x="-16" y="-68" width="36" height="20" rx="5" fill="#3e4a40"/>
+              <rect x="-16" y="-68" width="36" height="4" fill="#2c342c"/>
+              <path d="M-16-64c0-16 3-38 8-50 3-6 10-9 16-9 7 0 13 3 14 10 3 14 4 32 2 49-9 5-31 6-40 0z" fill="#c24e2f"/>
+              <path d="M-14-108c-12 14-14 32-10 50" stroke="#d0a07a" stroke-width="10" stroke-linecap="round" fill="none"/>
+              <g transform="translate(-36 -64) rotate(18)">
+                <rect x="0" y="0" width="14" height="24" rx="3" fill="#1c1915"/>
+                <rect x="1.6" y="2" width="10.8" height="16" rx="1.5" fill="#3d4e56"/>
+              </g>
+              <path d="M16-106c22-10 48-28 78-52 10-8 22-12 32-14" stroke="#d0a07a" stroke-width="10" stroke-linecap="round" fill="none"/>
+              <path d="M126-172l18-8" stroke="#d0a07a" stroke-width="5.5" stroke-linecap="round"/>
+              <circle cx="126" cy="-170" r="5" fill="#d0a07a"/>
+              <rect x="-4" y="-128" width="12" height="16" rx="5" fill="#d0a07a"/>
+              <circle cx="6" cy="-142" r="19" fill="#d0a07a"/>
+              <path d="M-12-150c2-16 14-24 23-23 8 1 13 8 12 16 0 4-3 6-7 6-2-6-8-9-16-7-5 1-9 4-12 8z" fill="#3a2a22"/>
+              <circle cx="-11" cy="-140" r="3.5" fill="#c4926e"/>
+              <path d="M11-149h7.5" stroke="#3a2a22" stroke-width="1.7" stroke-linecap="round"/>
+              <circle cx="16" cy="-143" r="2.2" fill="#1c1915"/>
+              <path d="M14-134c3.2 2.3 8 2.3 10.8 0" fill="none" stroke="#1c1915" stroke-width="1.3" stroke-linecap="round"/>
+            </g>
+          </g>
+
+          <g class="q-bubble" opacity="0">
+            <rect x="214" y="216" width="54" height="54" rx="17" fill="#fffaf6" filter="url(#soft)"/>
+            <circle cx="230" cy="274" r="5.5" fill="#fffaf6"/>
+            <circle cx="220" cy="286" r="3.2" fill="#fffaf6"/>
+            <text x="241" y="254" text-anchor="middle" font-family="Iowan Old Style, Palatino, Georgia, serif" font-size="34" font-weight="700" fill="#1c1915">?</text>
+          </g>
+        </svg>
+      </figure>
+    </section>
+
+    <section id="how">
+      <div class="section-head">
+        <h2>How it works</h2>
+        <p>Three steps, from a blank wall to named climbs on your photo.</p>
+      </div>
+      <div class="steps">
+        <article class="step">
+          <div class="step-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#24382e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="3.5" width="12" height="17" rx="2.5"/>
+              <circle cx="12" cy="10" r="3"/>
+              <circle cx="12" cy="17.5" r="0.8" fill="#24382e" stroke="none"/>
+            </svg>
+          </div>
+          <span class="step-num">Step 1</span>
+          <h3>Snap</h3>
+          <p>Point your phone at the cliff and take a photo of the wall in front of you.</p>
+        </article>
+        <article class="step">
+          <div class="step-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#24382e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="6.5"/>
+              <path d="M16 16l5 5"/>
+              <path d="M11 8.2v5.6M8.2 11h5.6"/>
+            </svg>
+          </div>
+          <span class="step-num">Step 2</span>
+          <h3>Identify</h3>
+          <p>ClimbID matches the photo to the wall using GPS and image matching.</p>
+        </article>
+        <article class="step">
+          <div class="step-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#24382e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 20c3-7 5-11 7-17"/>
+              <path d="M11 11c3 1.5 5.5 4.5 7 8"/>
+              <rect x="12.5" y="4" width="7.5" height="5.5" rx="1.2"/>
+            </svg>
+          </div>
+          <span class="step-num">Step 3</span>
+          <h3>Climb</h3>
+          <p>Route lines appear on the photo, each tagged with its name and grade.</p>
+        </article>
+      </div>
+      <p class="privacy-note" id="privacy">Your photo isn't kept unless you choose to share it.</p>
+    </section>
+
+    <section id="invite">
+      <div class="notify">
+        <div>
+          <h2>Invite-only for now</h2>
+          <p>ClimbID is open to invited climbers while we map the first walls. If you have an invite, sign in with the Google account it was sent to.</p>
+          <p class="launch-note">Starting at Devil's Lake — in the browser and on Android.</p>
+        </div>
+        <div class="invite-actions">
+          <a class="btn" href="/app">Sign in</a>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <p><strong>ClimbID</strong> — a climbing app for the browser and Android.</p>
+      <p>© 2026 ClimbID</p>
+    </footer>
+  </div>
+</body>
+</html>

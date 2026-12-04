@@ -7,7 +7,8 @@
 //! further back.
 
 use anyhow::{Context, Result};
-use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, imageops::FilterType};
+use climbid_engine_topo::photo::{MAX_PIXELS, check_pixels};
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use std::path::Path;
 
 /// Long side of the working image in pixels.
@@ -53,10 +54,23 @@ pub fn load_upright_bytes(bytes: &[u8]) -> Result<DynamicImage> {
     decode_upright(reader).context("decoding photo")
 }
 
+/// Decoder limits: no single allocation over a [`MAX_PIXELS`] RGBA buffer. The
+/// `image` crate's default is 512 MiB per allocation, which a few concurrent
+/// requests on a small server could still turn into an out-of-memory kill.
+fn decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_PIXELS * 4);
+    limits
+}
+
 fn decode_upright<R: std::io::BufRead + std::io::Seek>(
-    reader: ImageReader<R>,
+    mut reader: ImageReader<R>,
 ) -> Result<DynamicImage> {
+    reader.limits(decode_limits());
     let mut dec = reader.into_decoder()?;
+    // The header's claimed size, checked before any pixels are decoded.
+    let (w, h) = dec.dimensions();
+    check_pixels(w, h)?;
     let orientation = dec.orientation()?;
     let mut img = DynamicImage::from_decoder(dec)?;
     img.apply_orientation(orientation);
@@ -258,6 +272,29 @@ pub mod tests_support {
 mod tests {
     use super::tests_support::texture;
     use super::*;
+    use climbid_engine_topo::photo::testing::{claim_size, jpeg};
+
+    #[test]
+    fn refuses_a_header_claiming_too_many_pixels() {
+        // About 2 KB of file claiming 20,000 x 30,000 (600 MP).
+        let bytes = claim_size(&jpeg(64, 48, None), 20_000, 30_000);
+        let e = format!("{:#}", load_upright_bytes(&bytes).unwrap_err());
+        assert!(e.contains("megapixel limit"), "{e}");
+
+        let dir = std::env::temp_dir().join(format!("climbid-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.jpg");
+        std::fs::write(&path, &bytes).unwrap();
+        let e = format!("{:#}", load_upright(&path).unwrap_err());
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(e.contains("megapixel limit"), "{e}");
+    }
+
+    #[test]
+    fn decodes_a_photo_within_the_limit() {
+        let img = load_upright_bytes(&jpeg(64, 48, None)).unwrap();
+        assert_eq!((img.width(), img.height()), (64, 48));
+    }
 
     #[test]
     fn same_image_matches_itself_at_the_same_places() {

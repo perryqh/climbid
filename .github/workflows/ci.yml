@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -14,12 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # rustup on the runner reads rust-toolchain.toml and installs the
       # pinned version with clippy and rustfmt.
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Deploy script tests
         run: deploy/test_remote_update.sh
       - name: Format
@@ -28,3 +31,14 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --all-targets --locked
+
+  # contracts/ pins copies of the public contracts (identify API, field export,
+  # pack format). This fails when a copy drifts from its source on the public
+  # repos' main branches: run scripts/check_contracts.sh --update in a PR.
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned contracts match their sources
+        run: bash scripts/check_contracts.sh

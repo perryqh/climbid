@@ -10,23 +10,24 @@
 //! `--keep-dir`. Request logs carry no GPS and no image data.
 
 use crate::auth::{Accounts, GoogleVerifier, SignInError};
+use crate::limit::{Limiter, client_ip};
 use anyhow::{Context, Result};
 use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use climbid_engine_project::identify::{Candidate, Identification, Index, identify};
 use climbid_engine_project::matcher::{Extracted, Kind};
 use climbid_engine_project::transfer::{Params, Tier};
-use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
@@ -48,9 +49,12 @@ pub struct Server {
     pub params: Params,
     /// One permit per identification allowed to run at once; none left means 503.
     pub(crate) slots: Arc<Semaphore>,
-    /// Requests each key may make per hour (a token bucket per key); None: no limit.
-    rate_per_hour: Option<u32>,
-    buckets: Mutex<HashMap<[u8; 32], Bucket>>,
+    /// Identify requests per key (a token bucket each); None: no limit.
+    key_limit: Option<Limiter<[u8; 32]>>,
+    /// Sign-in attempts per client address, app and web together. Each attempt
+    /// can make the server fetch Google's keys, so this is limited even with no
+    /// key limit.
+    pub(crate) sign_in_limit: Limiter<IpAddr>,
     /// Sign in with Google, when configured.
     pub(crate) sign_in: Option<(GoogleVerifier, Accounts)>,
     /// The web pages, when configured: needs sign-in.
@@ -62,12 +66,11 @@ pub struct Server {
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
-const BURST: f64 = 10.0;
-
-struct Bucket {
-    tokens: f64,
-    at: Instant,
-}
+const BURST: u32 = 10;
+/// Sign-in attempts per client address: a burst of 10, then 30 an hour. A climber
+/// signs in once per device; this leaves room for retries and a shared network.
+const SIGN_IN_BURST: u32 = 10;
+const SIGN_IN_PER_HOUR: u32 = 30;
 
 impl Server {
     pub fn new(
@@ -96,8 +99,10 @@ impl Server {
             radius_m,
             params: Params::default(),
             slots: Arc::new(Semaphore::new(max_inflight.max(1))),
-            rate_per_hour: rate_per_hour.filter(|&r| r > 0),
-            buckets: Mutex::new(HashMap::new()),
+            key_limit: rate_per_hour
+                .filter(|&r| r > 0)
+                .map(|r| Limiter::new(r, BURST)),
+            sign_in_limit: Limiter::new(SIGN_IN_PER_HOUR, SIGN_IN_BURST),
             sign_in,
             web: None,
             desk: None,
@@ -136,23 +141,20 @@ impl Server {
 
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
     pub(crate) fn take(&self, key: [u8; 32], now: Instant) -> Result<(), u32> {
-        let Some(rate) = self.rate_per_hour else {
-            return Ok(());
-        };
-        let per_s = f64::from(rate) / 3600.0;
-        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        let b = buckets.entry(key).or_insert(Bucket {
-            tokens: BURST,
-            at: now,
-        });
-        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * per_s).min(BURST);
-        b.at = now;
-        if b.tokens >= 1.0 {
-            b.tokens -= 1.0;
-            Ok(())
-        } else {
-            Err(((1.0 - b.tokens) / per_s).ceil().max(1.0) as u32)
+        match &self.key_limit {
+            Some(l) => l.take(key, now),
+            None => Ok(()),
         }
+    }
+
+    /// Takes one sign-in attempt for the client at `ip`, or answers 503 with the
+    /// wait. An unknown address (no proxy header) isn't limited.
+    pub(crate) fn take_sign_in(&self, ip: Option<IpAddr>, now: Instant) -> Result<(), ApiError> {
+        let Some(ip) = ip else { return Ok(()) };
+        self.sign_in_limit.take(ip, now).map_err(|wait_s| {
+            eprintln!("session: too many sign-in attempts from one address");
+            ApiError::sign_in_limited(wait_s)
+        })
     }
 
     /// Who the request is from, as a rate-limit bucket: the SHA-256 of a static API
@@ -251,7 +253,12 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         }
     );
     println!("listening on http://{host}:{port}/v1/identify");
-    axum::serve(listener, app(Arc::new(server))).await?;
+    // The peer address keys the sign-in limit (see `limit::client_ip`).
+    axum::serve(
+        listener,
+        app(Arc::new(server)).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -339,6 +346,15 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "busy",
             message: "too many requests with this key; retry later".into(),
+            retry_after: Some(wait_s),
+        }
+    }
+    /// Too many sign-in attempts from one address: 503 `busy` with the wait.
+    pub(crate) fn sign_in_limited(wait_s: u32) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "busy",
+            message: "too many sign-in attempts; retry later".into(),
             retry_after: Some(wait_s),
         }
     }
@@ -633,8 +649,11 @@ struct SignInResponse {
 
 async fn sign_in_handler(
     State(st): State<Arc<Server>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     body: Result<Json<SignInRequest>, JsonRejection>,
 ) -> Result<Json<SignInResponse>, ApiError> {
+    st.take_sign_in(client_ip(&headers, peer.map(|p| p.0.0)), Instant::now())?;
     let Json(req) = body.map_err(|_| ApiError::bad_request("send {\"id_token\": \"...\"}"))?;
     let (google, accounts) = st
         .sign_in
@@ -683,6 +702,8 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
     }
     let facts = PhotoFacts::from_bytes(photo)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    check_pixels(facts.raw_width, facts.raw_height)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let query = Extracted::from_bytes(photo, Kind::Xfeat)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
     let index = st.index.read().unwrap_or_else(|e| e.into_inner());
@@ -1082,6 +1103,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_photos_claiming_too_many_pixels() {
+        let app = app(server(None));
+        let big = climbid_engine_topo::photo::testing::claim_size(&jpeg(7), 20_000, 30_000);
+        assert!(big.len() < MAX_PHOTO_BYTES);
+        let (status, _, v) = post(&app, Some(KEY), Some(&big), &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "bad_request");
+        let m = v["error"]["message"].as_str().unwrap();
+        assert!(
+            m.contains("20000 x 30000") && m.contains("megapixel"),
+            "{m}"
+        );
+    }
+
+    #[tokio::test]
     async fn busy_when_every_slot_is_taken() {
         let st = server(None);
         let _held = st.slots.clone().try_acquire_many_owned(2).unwrap();
@@ -1284,6 +1321,50 @@ pub(crate) mod tests {
         // A made-up bearer is not a session.
         let (status, _, _) = post(&app, Some("made-up"), Some(&jpeg(7)), &[]).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    /// A sign-in attempt as the local proxy forwards it, from client `ip`.
+    async fn sign_in_from(app: &Router, ip: &str, id_token: &str) -> (StatusCode, HeaderMap) {
+        let mut req = Request::post("/v1/session")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", ip)
+            .body(Body::from(
+                serde_json::json!({"id_token": id_token}).to_string(),
+            ))
+            .unwrap();
+        let proxy: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        req.extensions_mut().insert(ConnectInfo(proxy));
+        let res = app.clone().oneshot(req).await.unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_fits("Error", &v);
+            assert_eq!(v["error"]["code"], "busy");
+        }
+        (status, headers)
+    }
+
+    #[tokio::test]
+    async fn sign_in_attempts_are_limited_per_client_address() {
+        use crate::auth::testing::id_token;
+        let app = signed_in_server();
+        let junk = id_token("perry@example.com", |c| c["aud"] = "another-app".into());
+        for i in 0..SIGN_IN_BURST {
+            let (s, _) = sign_in_from(&app, "198.51.100.7", &junk).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "attempt {i}");
+        }
+        let (s, h) = sign_in_from(&app, "198.51.100.7", &junk).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        let wait: u32 = h[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
+        assert_eq!(wait, 3600 / SIGN_IN_PER_HOUR);
+        // Even a good token waits: the limit comes before any verification.
+        let good = id_token("perry@example.com", |_| {});
+        let (s, _) = sign_in_from(&app, "198.51.100.7", &good).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        // Another address has its own allowance.
+        let (s, _) = sign_in_from(&app, "203.0.113.20", &good).await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[test]

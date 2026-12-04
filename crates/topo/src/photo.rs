@@ -1,8 +1,23 @@
 //! Facts read from a photo file: upright size, hash, capture GPS.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+/// Largest photo the engine will decode, in pixels (50 megapixels). Phone cameras
+/// save 12 to 50 MP. A JPEG header can claim a canvas far bigger than its file, so
+/// photos are checked against this before any pixel buffer is allocated.
+pub const MAX_PIXELS: u64 = 50_000_000;
+
+/// Refuses a `width` x `height` photo over [`MAX_PIXELS`].
+pub fn check_pixels(width: u32, height: u32) -> Result<()> {
+    ensure!(
+        u64::from(width) * u64::from(height) <= MAX_PIXELS,
+        "the photo is {width} x {height}, over the {} megapixel limit",
+        MAX_PIXELS / 1_000_000
+    );
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhotoFacts {
@@ -103,6 +118,29 @@ pub mod testing {
             )
             .expect("encode jpeg");
         let Some(o) = orientation else { return plain };
+        with_orientation(&plain, o)
+    }
+
+    /// Rewrites the frame header (SOF0/SOF2) of `jpeg` to claim `w` x `h`, leaving the
+    /// scan data alone: a small file whose header asks for a huge canvas.
+    pub fn claim_size(jpeg: &[u8], w: u16, h: u16) -> Vec<u8> {
+        let mut out = jpeg.to_vec();
+        let mut i = 2;
+        while i + 9 < out.len() {
+            assert_eq!(out[i], 0xFF, "not at a JPEG marker");
+            let marker = out[i + 1];
+            let len = u16::from_be_bytes([out[i + 2], out[i + 3]]) as usize;
+            if marker == 0xC0 || marker == 0xC2 {
+                out[i + 5..i + 7].copy_from_slice(&h.to_be_bytes());
+                out[i + 7..i + 9].copy_from_slice(&w.to_be_bytes());
+                return out;
+            }
+            i += 2 + len;
+        }
+        panic!("no SOF0/SOF2 frame header");
+    }
+
+    fn with_orientation(plain: &[u8], o: u16) -> Vec<u8> {
         // TIFF, big endian: header, IFD0 with one entry (Orientation, SHORT, 1), next IFD = 0.
         let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
         tiff.extend_from_slice(&[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1]);
@@ -123,6 +161,28 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_pixels_allows_up_to_the_limit() {
+        check_pixels(8_000, 6_250).unwrap(); // exactly 50 MP
+        check_pixels(0, 0).unwrap();
+        let e = check_pixels(8_000, 6_251).unwrap_err().to_string();
+        assert!(
+            e.contains("8000 x 6251") && e.contains("50 megapixel"),
+            "{e}"
+        );
+        // No u32 overflow on the product.
+        assert!(check_pixels(u32::MAX, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn claim_size_rewrites_the_header_only() {
+        let small = testing::jpeg(40, 30, None);
+        let big = testing::claim_size(&small, 20_000, 30_000);
+        assert_eq!(big.len(), small.len());
+        let f = PhotoFacts::from_bytes(&big).unwrap();
+        assert_eq!((f.raw_width, f.raw_height), (20_000, 30_000));
+    }
 
     #[test]
     fn plain_jpeg_is_upright() {

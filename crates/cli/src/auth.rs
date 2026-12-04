@@ -22,6 +22,9 @@ pub const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 const ISSUERS: [&str; 2] = ["accounts.google.com", "https://accounts.google.com"];
 /// Google rotates its signing keys every few days; refetch at least this often.
 const JWKS_MAX_AGE: Duration = Duration::from_secs(3600);
+/// A token with a key id we don't have makes us refetch, but at most this often:
+/// otherwise anyone could make the server call Google on every request.
+const JWKS_MIN_REFETCH: Duration = Duration::from_secs(60);
 /// A session unused for this long ends; the app then signs in again.
 pub const SESSION_MAX_IDLE: Duration = Duration::from_secs(90 * 24 * 3600);
 /// A session's last use is written at most this often, not on every request.
@@ -52,6 +55,7 @@ enum Keys {
         client: reqwest::Client,
         url: String,
         cache: RwLock<Option<(Instant, JwkSet)>>,
+        min_refetch: Duration,
     },
     /// Fixed keys, for tests.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -65,6 +69,10 @@ pub struct GoogleVerifier {
 
 impl GoogleVerifier {
     pub fn new(client_ids: Vec<String>) -> Result<Self> {
+        Self::remote(client_ids, GOOGLE_JWKS_URL, JWKS_MIN_REFETCH)
+    }
+
+    fn remote(client_ids: Vec<String>, url: &str, min_refetch: Duration) -> Result<Self> {
         anyhow::ensure!(!client_ids.is_empty(), "no Google client ID");
         Ok(Self {
             client_ids,
@@ -72,8 +80,9 @@ impl GoogleVerifier {
                 client: reqwest::Client::builder()
                     .timeout(Duration::from_secs(10))
                     .build()?,
-                url: GOOGLE_JWKS_URL.into(),
+                url: url.into(),
                 cache: RwLock::new(None),
+                min_refetch,
             },
         })
     }
@@ -86,17 +95,35 @@ impl GoogleVerifier {
         }
     }
 
-    /// The JWK set, fetched again when older than an hour or when it lacks `kid`.
+    /// The JWK set, fetched again when older than an hour, or when it lacks `kid`
+    /// and the last fetch is over a minute old. Concurrent requests share one fetch.
     async fn key_set(&self, kid: &str) -> Result<JwkSet, SignInError> {
-        let (client, url, cache) = match &self.keys {
+        let (client, url, cache, min_refetch) = match &self.keys {
             Keys::Fixed(s) => return Ok(s.clone()),
-            Keys::Remote { client, url, cache } => (client, url, cache),
+            Keys::Remote {
+                client,
+                url,
+                cache,
+                min_refetch,
+            } => (client, url, cache, *min_refetch),
         };
-        if let Some((at, set)) = cache.read().await.as_ref()
-            && at.elapsed() < JWKS_MAX_AGE
-            && set.find(kid).is_some()
+        let usable = |c: &Option<(Instant, JwkSet)>| match c {
+            Some((at, set)) => {
+                let age = at.elapsed();
+                age < JWKS_MAX_AGE && (set.find(kid).is_some() || age < min_refetch)
+            }
+            None => false,
+        };
         {
-            return Ok(set.clone());
+            let c = cache.read().await;
+            if usable(&c) {
+                return Ok(c.as_ref().expect("usable means cached").1.clone());
+            }
+        }
+        let mut c = cache.write().await;
+        // Another request may have fetched while this one waited for the lock.
+        if usable(&c) {
+            return Ok(c.as_ref().expect("usable means cached").1.clone());
         }
         let set: JwkSet = async {
             client
@@ -109,7 +136,7 @@ impl GoogleVerifier {
         }
         .await
         .map_err(|e| SignInError::Internal(format!("fetching Google's keys: {e}")))?;
-        *cache.write().await = Some((Instant::now(), set.clone()));
+        *c = Some((Instant::now(), set.clone()));
         Ok(set)
     }
 
@@ -402,6 +429,15 @@ pub mod testing {
 
     /// A Google-style ID token signed with the test key. `tweak` edits its claims.
     pub fn id_token(email: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> String {
+        sign(email, "test-kid", tweak)
+    }
+
+    /// A good token whose header names `kid` instead of the test key's id.
+    pub fn id_token_with_kid(email: &str, kid: &str) -> String {
+        sign(email, kid, |_| {})
+    }
+
+    fn sign(email: &str, kid: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -417,7 +453,7 @@ pub mod testing {
         });
         tweak(&mut claims);
         let mut h = Header::new(Algorithm::RS256);
-        h.kid = Some("test-kid".into());
+        h.kid = Some(kid.into());
         let key =
             EncodingKey::from_rsa_pem(include_bytes!("testdata/google-test-key.pem")).unwrap();
         encode(&h, &claims, &key).unwrap()
@@ -452,6 +488,89 @@ mod tests {
         assert_eq!(a.session(&token).as_deref(), Some("sub-perry@example.com"));
         a.sign_out(&token);
         assert_eq!(a.session(&token), None);
+    }
+
+    /// Serves the test JWKS on a local port and counts the fetches.
+    async fn jwks_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        let app = axum::Router::new().route(
+            "/certs",
+            axum::routing::get(move || {
+                h.fetch_add(1, Ordering::SeqCst);
+                async { include_str!("testdata/google-test-jwks.json") }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}/certs"), hits)
+    }
+
+    fn token_with_kid(kid: &str) -> String {
+        id_token_with_kid("perry@example.com", kid)
+    }
+
+    #[tokio::test]
+    async fn unknown_key_ids_refetch_google_keys_at_most_once_a_minute() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = jwks_server().await;
+        let v = GoogleVerifier::remote(vec![CLIENT_ID.into()], &url, JWKS_MIN_REFETCH).unwrap();
+        // The first sign-in fetches; a good token then verifies from the cache.
+        v.verify(&id_token("perry@example.com", |_| {}))
+            .await
+            .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        for i in 0..20 {
+            let r = v.verify(&token_with_kid(&format!("made-up-{i}"))).await;
+            assert!(matches!(r, Err(SignInError::InvalidToken(_))), "{r:?}");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "unknown kids didn't refetch"
+        );
+        v.verify(&id_token("perry@example.com", |_| {}))
+            .await
+            .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_id_refetches_once_the_minute_is_up() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = jwks_server().await;
+        // A zero wait stands in for a minute passing.
+        let v = GoogleVerifier::remote(vec![CLIENT_ID.into()], &url, Duration::ZERO).unwrap();
+        v.verify(&id_token("perry@example.com", |_| {}))
+            .await
+            .unwrap();
+        let _ = v.verify(&token_with_kid("rotated-in")).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "a new kid may be a real key rotation"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_sign_ins_share_one_fetch() {
+        use std::sync::atomic::Ordering;
+        let (url, hits) = jwks_server().await;
+        let v = std::sync::Arc::new(
+            GoogleVerifier::remote(vec![CLIENT_ID.into()], &url, JWKS_MIN_REFETCH).unwrap(),
+        );
+        let tasks: Vec<_> = (0..10)
+            .map(|_| {
+                let v = v.clone();
+                tokio::spawn(async move { v.verify(&id_token("perry@example.com", |_| {})).await })
+            })
+            .collect();
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
