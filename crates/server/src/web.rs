@@ -92,7 +92,7 @@ impl WebConfig {
             .all(|o| o.starts_with("http://localhost") || o.starts_with("http://127.0.0.1"))
     }
 
-    fn origin_ok(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn origin_ok(&self, headers: &HeaderMap) -> bool {
         headers
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
@@ -159,6 +159,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/identify", post(identify))
         .merge(crate::admin::routes())
         .merge(crate::invites::routes())
+        .merge(crate::email_link::routes())
         .merge(crate::reports::routes())
         .merge(crate::suggest::routes())
 }
@@ -317,12 +318,15 @@ async fn service_worker(State(st): State<Arc<Server>>) -> Response {
 #[derive(Serialize)]
 struct ConfigOut<'a> {
     google_client_id: &'a str,
+    /// Whether the sign-in pages offer "Email me a sign-in link".
+    email_sign_in: bool,
 }
 
 async fn config(State(st): State<Arc<Server>>) -> Response {
     match web(&st) {
         Some(w) => Json(ConfigOut {
             google_client_id: &w.client_id,
+            email_sign_in: st.mailer.is_some(),
         })
         .into_response(),
         None => not_found(),
@@ -478,11 +482,21 @@ async fn sign_in(
         }
         Err(SignInError::Internal(m)) => return Err(ApiError::internal(m)),
     };
-    let who = accounts.who(&token).ok_or_else(ApiError::unauthorized)?;
     eprintln!("web session: signed in");
-    let mut r = Json(MeOut::new(&st, who)).into_response();
+    session_response(&st, w, accounts, &token)
+}
+
+/// Who signed in, with the cookie that keeps their new session.
+pub(crate) fn session_response(
+    st: &Server,
+    w: &WebConfig,
+    accounts: &crate::auth::Accounts,
+    token: &str,
+) -> Result<Response, ApiError> {
+    let who = accounts.who(token).ok_or_else(ApiError::unauthorized)?;
+    let mut r = Json(MeOut::new(st, who)).into_response();
     r.headers_mut()
-        .insert(header::SET_COOKIE, cookie(w, &token, COOKIE_MAX_AGE_S));
+        .insert(header::SET_COOKIE, cookie(w, token, COOKIE_MAX_AGE_S));
     Ok(r)
 }
 
@@ -1336,7 +1350,7 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(
             json(&body),
-            serde_json::json!({ "google_client_id": CLIENT_ID })
+            serde_json::json!({ "google_client_id": CLIENT_ID, "email_sign_in": false })
         );
     }
 

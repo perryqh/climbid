@@ -44,5 +44,6 @@ async function onCredential(resp) {
     return;
   }
   only("join");
+  climbid.emailSignIn(code);
   await googleButton();
 })();

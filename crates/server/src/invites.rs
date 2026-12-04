@@ -88,6 +88,9 @@ pub struct NewInvite {
     pub max_uses: Option<u32>,
 }
 
+/// An invite's role, expiry, use limit, uses and when it was turned off.
+type InviteRow = (String, Option<i64>, Option<i64>, i64, Option<i64>);
+
 /// Whether a link still works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,6 +354,46 @@ impl Accounts {
             .filter(|_| c.email_verified == Some(true))
             .and_then(crate::auth::normalize_email)
             .ok_or(JoinError::Unverified)?;
+        let code = normalize_code(code).ok_or(JoinError::Unknown)?;
+        self.join_hashed_at(&email, &sha_hex(&code), now)
+    }
+
+    /// Whether the link with `code` would let someone new in right now, and if
+    /// so its code's SHA-256, for joining later with [`Self::join_hashed_at`].
+    pub(crate) fn active_invite_hash(
+        &self,
+        code: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<String>> {
+        let Some(code) = normalize_code(code) else {
+            return Ok(None);
+        };
+        let hash = sha_hex(&code);
+        let row: Option<InviteRow> = self
+            .conn()
+            .query_row(
+                "SELECT role, expires_unix, max_uses, uses, revoked_unix FROM invites \
+                 WHERE code_sha256 = ?1",
+                params![hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        Ok(row
+            .filter(|(role, e, m, u, r)| {
+                status(now, *e, *m, *u, *r) == Status::Active
+                    && role.parse::<Role>().is_ok_and(|r| r != Role::SuperAdmin)
+            })
+            .map(|_| hash))
+    }
+
+    /// [`Self::join`] for an email we've checked ourselves (an email sign-in
+    /// link), with the link's code already hashed.
+    pub(crate) fn join_hashed_at(
+        &self,
+        email: &str,
+        code_sha256: &str,
+        now: i64,
+    ) -> Result<Joining, JoinError> {
         let mut conn = self.conn();
         // Immediate: two people racing for a link's last use can't both get it.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -366,7 +409,6 @@ impl Accounts {
             Some(_) => return Ok(Joining::AlreadyIn),
             None => {}
         }
-        let code = normalize_code(code).ok_or(JoinError::Unknown)?;
         let (id, role, expires, max_uses, uses, revoked): (
             i64,
             String,
@@ -378,7 +420,7 @@ impl Accounts {
             .query_row(
                 "SELECT id, role, expires_unix, max_uses, uses, revoked_unix FROM invites \
                  WHERE code_sha256 = ?1",
-                params![sha_hex(&code)],
+                params![code_sha256],
                 |r| {
                     Ok((
                         r.get(0)?,

@@ -32,9 +32,17 @@
       <div class="auth-body">
         <div class="auth-options">
           <div id="google-button"></div>
+          <div class="auth-or email-only" hidden>or</div>
+          <form id="email-form" class="email-form email-only" hidden>
+            <label for="email">Email</label>
+            <input id="email" type="email" name="email" autocomplete="email" inputmode="email" placeholder="you@example.com" required>
+            <button type="submit" class="button primary">Email me a sign-in link</button>
+          </form>
+          <p id="email-sent" class="auth-sent" role="status" hidden></p>
+          <button id="email-again" type="button" class="link" hidden>Use a different email</button>
         </div>
         <p id="sign-in-error" class="error" role="alert" hidden></p>
-        <p class="auth-note">ClimbID is invite-only for now. Use the Google account you were invited with, or open the invite link a friend sent you.</p>
+        <p class="auth-note">ClimbID is invite-only for now. Use the account you were invited with, or open the invite link a friend sent you.</p>
       </div>
     </div>
   </section>

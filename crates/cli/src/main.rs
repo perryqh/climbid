@@ -161,6 +161,13 @@ enum Command {
         /// a field export. Read alongside --photos. Ignored without the web app.
         #[arg(long)]
         captures: Option<PathBuf>,
+        /// File holding a Resend API key (https://resend.com). Turns on "Email me a
+        /// sign-in link" on the web sign-in pages; needs the web app.
+        #[arg(long)]
+        mail_api_key_file: Option<PathBuf>,
+        /// Who sign-in emails come from, on a domain verified at Resend.
+        #[arg(long, default_value = "ClimbID <signin@climbid.app>")]
+        mail_from: String,
         /// SQLite file holding invited people, their roles and sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -361,6 +368,8 @@ fn main() -> anyhow::Result<()> {
             rate_per_hour,
             google_client_id,
             allowed_emails,
+            mail_api_key_file,
+            mail_from,
             editors,
             web_origin,
             pack,
@@ -487,6 +496,18 @@ fn main() -> anyhow::Result<()> {
                         .with_web(web::WebConfig::new(web_origin, id))?
                         .with_reports(reports)?
                         .with_desk(desk, cache.clone())?;
+                    let server = match &mail_api_key_file {
+                        Some(f) => {
+                            println!("email sign-in links on, from {mail_from}");
+                            server.with_mailer(std::sync::Arc::new(
+                                climbid_engine_server::email_link::Resend::from_key_file(
+                                    f,
+                                    mail_from.clone(),
+                                )?,
+                            ))?
+                        }
+                        None => server,
+                    };
                     match captures {
                         Some(store) => {
                             println!(
