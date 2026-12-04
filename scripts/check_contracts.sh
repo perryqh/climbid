@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Checks the pinned contract copies in contracts/ against their sources on the
-# public repos' main branches. With --update, overwrites the copies instead.
+# Checks the pinned copy of climbid-data's pack schema against its source on
+# climbid-data's main branch. With --update, overwrites the copy instead.
+#
+# The identify API and field export contracts in contracts/ are sources now,
+# not copies: the app repo that used to own them is being retired.
 #
 #   scripts/check_contracts.sh            # exit 1 if any copy differs
 #   scripts/check_contracts.sh --update   # refresh the copies, then run cargo test
@@ -10,9 +13,6 @@ cd "$(dirname "$0")/.."
 RAW=https://raw.githubusercontent.com/perryqh
 # pinned copy -> source on GitHub
 PAIRS=(
-  "contracts/identify-v1.yaml                         climbid/main/docs/api/identify-v1.yaml"
-  "contracts/field-export-inventory-v1.schema.json    climbid/main/docs/schemas/field-export-inventory-v1.schema.json"
-  "contracts/examples/field-export-inventory.json     climbid/main/docs/examples/field-export/inventory.json"
   "contracts/pack-v1.sql                              climbid-data/main/schema/pack-v1.sql"
 )
 

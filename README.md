@@ -1,12 +1,13 @@
 # climbid-engine
 
-Private. Photo-based wall and climb identification for [ClimbID](https://github.com/perryqh/climbid).
+Private. ClimbID: photo-based wall and climb identification, and the web app at https://climbid.app that climbers use it through.
 
-A climber photographs a wall or boulder. The app uploads the photo with its GPS fix, and climbid-engine sends back the same photo annotated with the climbs on it: names plus a line for each route.
+A climber photographs a wall or boulder. The web app (installable on a phone's home screen) uploads the photo with its GPS fix, and climbid-engine sends back the climbs on it: names plus a line for each route. Editors add reference photos from the same app at `/capture` and draw lines at `/desk/`.
 
 ## What lives here
 
-- **Reference photos** captured in climbid's Edit Mode, with their GPS, heading, shot type and climb tags.
+- **The web app**: landing page, sign-in, identify, capture and the desk, served by the same binary (`crates/cli/web`).
+- **Reference photos** captured on the web capture page (or the retired Android app's Edit Mode), with their GPS, heading, shot type and climb tags.
 - **Desk annotation tool** for drawing each climb's line on reference photos.
 - **Index build:** global descriptors and local features for every reference photo.
 - **Matcher:** GPS prior, global shortlist, geometric verification, then projecting route lines onto the climber's photo.
@@ -15,8 +16,8 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 
 ## What doesn't
 
-- The app (climbid, open source).
-- Public data: climbs, trails, approaches and basemaps (climbid-data, open source).
+- Public climb data: OpenBeta areas and climbs in a `pack.db` (climbid-data, open source).
+- The old Android app (climbid, open source), being retired in favour of the web app.
 
 ## Layout
 
@@ -27,7 +28,7 @@ A climber photographs a wall or boulder. The app uploads the photo with its GPS 
 | `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (the identify API) |
 | `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
-| `contracts/identify-v1.yaml` | The identify API contract, pinned byte for byte from the app repo's `docs/api/identify-v1.yaml`. Server tests check responses against it |
+| `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus a pinned copy of climbid-data's `pack-v1.sql`. Tests check against them |
 | `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
 
@@ -55,11 +56,11 @@ Pick a photo on the left and a climb on the right, then click up the route from 
 
 Without `--pack` the tool still works, but the climb list is limited to the photo's Edit Mode tags and climb IDs aren't checked against OpenBeta.
 
-The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: climbid's `docs/field-export.md`). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
+The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: [`docs/field-export.md`](docs/field-export.md)). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
 
 ## Contracts
 
-`contracts/` holds byte-identical copies of the public contracts this repo reads: the identify API, the field export inventory schema and example, and climbid-data's `pack.db` schema. Tests run against these copies. `scripts/check_contracts.sh` compares them with main on GitHub, and `--update` refreshes them.
+`contracts/identify-v1.yaml` and the field export schema and example are owned here; change them in the same PR as the code. `contracts/pack-v1.sql` is a byte-identical copy of climbid-data's `pack.db` schema: `scripts/check_contracts.sh` compares it with climbid-data's main, and `--update` refreshes it. Tests read only local files, so CI never depends on the network for them.
 
 ## Checking sidecars
 
@@ -117,7 +118,7 @@ This runs the real identify (GPS prior and fall-back to every reference included
 
 ## Running the identify API
 
-The app calls `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`; change it in the app repo first (`docs/api/identify-v1.yaml`), then copy it here byte for byte.
+The app calls `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`, owned here: change it in the same PR as the server.
 
 ```sh
 CLIMBID_ENGINE_API_KEYS=dev-key cargo run --release -- serve \

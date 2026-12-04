@@ -32,9 +32,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace --all-targets --locked
 
-  # contracts/ pins copies of the public contracts (identify API, field export,
-  # pack format). This fails when a copy drifts from its source on the public
-  # repos' main branches: run scripts/check_contracts.sh --update in a PR.
+  # contracts/pack-v1.sql is a copy of climbid-data's pack schema. This fails
+  # when it drifts from climbid-data's main: run scripts/check_contracts.sh
+  # --update in a PR. The other contracts are owned here.
   contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 5

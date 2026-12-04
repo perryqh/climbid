@@ -1,8 +1,8 @@
-//! `climbid-engine serve`: the identify API the app calls.
+//! `climbid-engine serve`: the identify API the apps call.
 //!
 //! `POST /v1/identify` takes a JPEG and a GPS fix and answers with the climbs on the
-//! photo and a line for each. The contract is `contracts/identify-v1.yaml`, pinned
-//! from the app repo; tests here check responses against it.
+//! photo and a line for each. The contract is `contracts/identify-v1.yaml`, owned
+//! here; tests check responses against it.
 //!
 //! Privacy: the uploaded photo lives only in this request's memory and is dropped
 //! when the response is sent. It is written to disk only when the request carries

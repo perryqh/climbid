@@ -3,8 +3,8 @@
 //! Two layouts are understood:
 //! - An unzipped climbid `field_export.zip`, or a hand-made dump, with `inventory.json`:
 //!   each photo's Edit Mode tags give its area and the climbs on it.
-//!   The format is climbid's `docs/field-export.md`, pinned here as
-//!   `contracts/field-export-inventory-v1.schema.json` with its example.
+//!   The format is `docs/field-export.md`, with its schema in
+//!   `contracts/field-export-inventory-v1.schema.json` and an example.
 //!   Version 1 has `format`/`formatVersion`; the 2026-12-02 East Rampart copy
 //!   predates them and reads as version 0 (same photo fields, no capture data).
 //! - Any folder of `.jpg` / `.jpeg` files, searched recursively, with no tags.
@@ -390,8 +390,7 @@ mod tests {
 
     #[test]
     fn reads_the_published_field_export_example() {
-        // contracts/examples/field-export-inventory.json is a pinned copy of
-        // climbid's docs/examples/field-export/inventory.json.
+        // contracts/examples/field-export-inventory.json: the format's example.
         let text = include_str!("../../../contracts/examples/field-export-inventory.json");
         let dir = export_dir(text);
         let f = Folder::open(dir.path()).unwrap();
