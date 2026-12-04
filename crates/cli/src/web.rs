@@ -321,6 +321,7 @@ fn cookie(w: &WebConfig, value: &str, max_age: u32) -> HeaderValue {
 
 async fn sign_in(
     State(st): State<Arc<Server>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
     body: Result<Json<SignInRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
@@ -330,6 +331,10 @@ async fn sign_in(
     if !w.origin_ok(&headers) {
         return Err(ApiError::not_allowed());
     }
+    st.take_sign_in(
+        crate::limit::client_ip(&headers, peer.map(|p| p.0.0)),
+        std::time::Instant::now(),
+    )?;
     let Json(req) = body.map_err(|_| ApiError::bad_request("send {\"id_token\": \"...\"}"))?;
     let (google, accounts) = st
         .sign_in
@@ -1090,6 +1095,30 @@ mod tests {
             json(&body),
             serde_json::json!({ "email": FRIEND, "editor": false })
         );
+    }
+
+    #[tokio::test]
+    async fn web_sign_in_shares_the_per_address_limit() {
+        let app = server();
+        let from = |ip: &str| {
+            let mut req = sign_in_req(PERRY, Some(ORIGIN));
+            req.headers_mut()
+                .insert("x-forwarded-for", HeaderValue::from_str(ip).unwrap());
+            let proxy: std::net::SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(proxy));
+            req
+        };
+        for i in 0..10 {
+            let (s, _, body) = send(&app, from("198.51.100.7")).await;
+            assert_eq!(s, StatusCode::OK, "attempt {i}: {body}");
+        }
+        let (s, h, body) = send(&app, from("198.51.100.7")).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(json(&body)["error"]["code"], "busy");
+        assert!(h.contains_key(header::RETRY_AFTER));
+        let (s, _, _) = send(&app, from("203.0.113.20")).await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]
