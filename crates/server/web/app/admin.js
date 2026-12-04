@@ -171,7 +171,80 @@ async function load() {
   }
   const list = document.getElementById("people");
   list.replaceChildren(...data.users.map((u) => row(u, data.me)));
-  await loadLinks();
+  await Promise.all([loadLinks(), loadWaiting()]);
+}
+
+// ---- Waiting list and crag admin requests ----
+
+const VIA = { google: "with Google", email: "by email", app: "from the app" };
+
+function when(unix) {
+  const days = Math.floor((Date.now() / 1000 - unix) / 86400);
+  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+function waitingRow(w, names) {
+  const li = document.createElement("li");
+  const who = document.createElement("div");
+  who.className = "person";
+  const name = document.createElement("strong");
+  name.textContent = w.name ? `${w.name} · ${w.email}` : w.email;
+  const sub = document.createElement("span");
+  sub.className = "muted";
+  sub.textContent = w.role
+    ? `${ROLE_NAMES[w.role] || w.role} already`
+    : `Tried ${w.tries} time${w.tries === 1 ? "" : "s"} ${VIA[w.via] || ""}, last ${when(w.last_unix)}`;
+  who.append(name, sub);
+  if (w.request) {
+    const ask = document.createElement("span");
+    ask.className = "ask-line";
+    const crags = w.request.crags.map((c) => names[c] || c);
+    ask.textContent = `Wants to be a crag admin${crags.length ? `: ${crags.join(", ")}` : ""} (asked ${when(w.request.unix)})`;
+    who.append(ask);
+    if (w.request.note) {
+      const note = document.createElement("blockquote");
+      note.textContent = w.request.note;
+      who.append(note);
+    }
+  }
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const act = (label, cls, fn) => {
+    const b = document.createElement("button");
+    b.className = cls;
+    b.textContent = label;
+    b.addEventListener("click", async () => {
+      showError("");
+      b.disabled = true;
+      try { await fn(); } catch (e) { showError(e.message); }
+      await load();
+    });
+    actions.append(b);
+  };
+  const approve = (role) => climbid.call(`/web/admin/waitlist/${encodeURIComponent(w.email)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ role }),
+  });
+  if (w.request && w.request.crags.length) act("Make crag admin", "button primary", () => approve("crag_admin"));
+  if (!w.role) act("Invite", w.request && w.request.crags.length ? "button" : "button primary", () => approve("regular"));
+  act(w.role ? "Dismiss request" : "Dismiss", "link", () =>
+    climbid.call(`/web/admin/waitlist/${encodeURIComponent(w.email)}`, { method: "DELETE" }));
+  li.append(who, actions);
+  return li;
+}
+
+async function loadWaiting() {
+  let data;
+  try {
+    data = await climbid.call("/web/admin/waitlist");
+  } catch (e) {
+    if (e.status !== 404) showError(e.message); // 404: a server without the list yet
+    return;
+  }
+  document.getElementById("waiting-section").hidden = data.waiting.length === 0;
+  document.getElementById("waiting-count").textContent = String(data.waiting.length);
+  document.getElementById("waiting").replaceChildren(...data.waiting.map((w) => waitingRow(w, data.crag_names)));
 }
 
 // ---- Invite links ----

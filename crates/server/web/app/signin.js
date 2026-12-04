@@ -30,6 +30,13 @@ function failed(title, message) {
     });
     location.replace("/app");
   } catch (e) {
+    if (e.body && e.body.waitlisted) {
+      history.replaceState(null, "", "/signin");
+      document.getElementById("title").textContent = "Thanks for confirming";
+      document.getElementById("sub").textContent = "Your email is confirmed.";
+      climbid.showWaitlisted(e.body);
+      return;
+    }
     failed("That link didn't work", e.status === 403 ? e.message : `couldn't sign in: ${e.message}`);
   }
 })();

@@ -6,6 +6,7 @@ async function showHome() {
   document.getElementById("signed-out").hidden = !!me;
   document.getElementById("who").textContent = me ? me.email : "";
   document.querySelectorAll(".editor-only").forEach((el) => { el.hidden = !(me && me.editor); });
+  document.querySelectorAll(".regular-only").forEach((el) => { el.hidden = !(me && me.role === "regular"); });
   document.querySelectorAll(".super-admin-only").forEach((el) => { el.hidden = !(me && me.role === "super_admin"); });
   if (!me) { climbid.emailSignIn(); await googleButton(); return; }
   if (me.editor) reportsBadge();
@@ -58,6 +59,10 @@ async function onCredential(resp) {
     });
     await showHome();
   } catch (e) {
+    if (e.body && e.body.waitlisted) {
+      climbid.showWaitlisted(e.body, [document.querySelector("#signed-out .auth-options"), document.querySelector("#signed-out .auth-note")]);
+      return;
+    }
     err.textContent = e.status === 403 ? "That account isn't invited yet. Ask a friend who uses ClimbID for an invite link." : `Couldn't sign in: ${e.message}`;
     err.hidden = false;
   }

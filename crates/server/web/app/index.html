@@ -41,6 +41,12 @@
           <p id="email-sent" class="auth-sent" role="status" hidden></p>
           <button id="email-again" type="button" class="link" hidden>Use a different email</button>
         </div>
+        <div id="waitlisted" class="auth-waitlisted" role="status" hidden>
+          <h2>You're on the waiting list</h2>
+          <p>ClimbID is invite-only while we map the first walls. We'll email <strong class="waitlisted-email"></strong> when you're in.</p>
+          <p class="muted">Know a crag well? Crag admins add photos and draw route lines, and they get in early.</p>
+          <a class="button primary" href="/help-out">Ask to be a crag admin</a>
+        </div>
         <p id="sign-in-error" class="error" role="alert" hidden></p>
         <p class="auth-note">ClimbID is invite-only for now. Already in? Sign in with Google or your email. New here? Open the invite link a friend sent you.</p>
       </div>
@@ -70,6 +76,7 @@
     <div id="report-slot"></div>
     <nav class="rows">
       <a class="row" href="/history"><span class="icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><div><strong>History</strong><span id="history-sub">Walls you identified, kept on this phone.</span></div><svg class="i chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
+      <a class="row regular-only" href="/help-out" hidden><span class="icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3-1 4-4 6-6s5-3 6-6"/><path d="m15 4 5 5-9 9H6v-5z"/></svg></span><div><strong>Help map your crag</strong><span>Ask to be a crag admin: add photos and draw route lines.</span></div><svg class="i chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a>
     </nav>
     <section class="editor-only" hidden>
       <h2 class="section-title">Crag tools</h2>
