@@ -8,7 +8,8 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header { display: flex; gap: 12px; align-items: center; padding: 8px 12px;
+body { display: flex; flex-direction: column; height: 100dvh; }
+header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px;
   border-bottom: 1px solid var(--line); background: var(--panel); }
 header .spacer { flex: 1; }
 #photo-name { color: var(--quiet); font-family: ui-monospace, monospace; font-size: 12px; }
@@ -19,7 +20,8 @@ button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--bad); }
 button.on { outline: 2px solid var(--accent); }
-main { display: grid; grid-template-columns: 220px 1fr 320px; height: calc(100% - 45px); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr) 320px; }
+#photos-toggle { display: none; }
 nav#photos { overflow: auto; border-right: 1px solid var(--line); background: var(--panel); }
 nav#photos .photo { display: block; width: 100%; text-align: left; border: 0; border-radius: 0;
   border-bottom: 1px solid var(--line); padding: 8px 10px; }
@@ -27,7 +29,15 @@ nav#photos .photo.current { background: color-mix(in srgb, var(--accent) 14%, tr
 nav#photos .meta { display: block; color: var(--quiet); font-size: 12px; }
 .status-ok { color: var(--good); } .status-warnings { color: var(--warn); }
 .status-invalid { color: var(--bad); } .status-none { color: var(--quiet); }
-#stage { position: relative; overflow: hidden; background: #0e0e0d; touch-action: none; outline: none; }
+#stage-wrap { position: relative; min-width: 0; min-height: 0; }
+#stage { position: absolute; inset: 0; overflow: hidden; background: #0e0e0d; touch-action: none; outline: none;
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+#tools { position: absolute; left: 8px; right: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 6px;
+  pointer-events: none; }
+#tools button { pointer-events: auto; background: rgba(0,0,0,.65); color: #fff; border-color: rgba(255,255,255,.35); }
+#tools button.on { outline: 2px solid #fff; background: var(--accent); }
+#tools button:disabled { opacity: .4; }
+#tools[hidden] { display: none; }
 #stage.panning { cursor: grab; }
 #view { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 #img { display: block; user-select: none; -webkit-user-select: none; }
@@ -59,3 +69,29 @@ ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
 #help td { padding: 2px 12px 2px 0; } #help td:first-child { font-weight: 600; white-space: nowrap; }
 #areas details { margin: 2px 0 6px; }
 #areas summary { cursor: pointer; padding: 3px 0; font-weight: 600; }
+
+/* Touch screens: bigger targets. */
+@media (pointer: coarse) {
+  button { padding: 8px 14px; min-height: 40px; }
+  aside select, aside input[type=text], aside input[type=search] { padding: 8px; font-size: 16px; }
+  #lines li, ul.climbs li { padding: 9px 6px; }
+  #areas summary { padding: 9px 0; }
+  aside input[type=checkbox] { width: 20px; height: 20px; }
+}
+
+/* Narrower than a landscape tablet: the photo list becomes a drawer. */
+@media (max-width: 1300px) {
+  main { grid-template-columns: minmax(0, 1fr) 300px; }
+  #photos-toggle { display: inline-block; }
+  nav#photos { position: fixed; z-index: 10; left: 0; top: 0; bottom: 0; width: min(300px, 85vw);
+    box-shadow: 4px 0 24px rgba(0,0,0,.35); transform: translateX(-105%); transition: transform .15s; }
+  body.photos-open nav#photos { transform: none; }
+  #help { right: 8px; }
+}
+
+/* Portrait (a tablet held upright, or a phone): photo on top, panel below. */
+@media (max-width: 900px), (orientation: portrait) and (max-width: 1300px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 62fr) minmax(0, 38fr); }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+  #photo-name, header strong { display: none; }
+}

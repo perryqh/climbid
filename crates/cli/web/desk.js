@@ -8,6 +8,7 @@ const COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#bf5af2', '#ff9f0a'
 const SNAP = 0.015;        // fraction of the image diagonal
 const HIT_POINT_PX = 10;   // screen pixels
 const HIT_SEGMENT_PX = 7;
+const TAP_SLOP_PX = 10;    // a finger that moves less than this is a tap, more is a drag
 const MARKER_KEYS = { b: 'bolt', a: 'anchor', l: 'belay', p: 'piton', c: 'crux' };
 const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!' };
 
@@ -23,6 +24,9 @@ let lastPointer = null;    // image px
 let spaceDown = false;
 let drag = null;           // { kind: 'point'|'mask'|'pan'|'pinch', ... }
 const pointers = new Map();
+let hitScale = 1;          // fingers need bigger targets than a mouse
+let tool = null;           // 'hidden' or a marker kind: what the next tap does
+let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
 
 // ---------- server ----------
 
@@ -45,7 +49,8 @@ async function openPhoto(id) {
   cur = { id, sidecar: a.json.sidecar, saved: a.json.saved };
   climbs = c.json || { tagged: [], areas: [] };
   sel = { line: -1, point: -1, mask: -1 };
-  undoStack = []; redoStack = []; setDirty(false); maskMode = false;
+  undoStack = []; redoStack = []; setDirty(false); maskMode = false; tool = null;
+  document.body.classList.remove('photos-open');
   const img = $('img');
   img.onload = () => {
     // The browser shows the photo upright (EXIF applied); its natural size must match the sidecar.
@@ -110,7 +115,7 @@ function pickClimb(c) {
     lines().push({ climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' });
     sel = { line: lines().length - 1, point: -1, mask: -1 };
   });
-  hint(`Click up ${c.name} from its start. Enter when done.`);
+  hint(`Tap or click up ${c.name} from its start, then Done (Enter).`);
 }
 
 function toNorm([x, y]) { return [round(x / W()), round(y / H())]; }
@@ -201,7 +206,7 @@ function imagePoint(e) {
 /** While a line is selected only its own points are hit, so clicking another
  *  line's point adds a point snapped onto it (a shared start or finish). */
 function hitPoint(px) {
-  const r = HIT_POINT_PX / view.s;
+  const r = HIT_POINT_PX * hitScale / view.s;
   const order = sel.line >= 0 ? [sel.line] : [...lines().keys()];
   for (const li of order) {
     const pts = lines()[li].points;
@@ -214,7 +219,7 @@ function hitPoint(px) {
 }
 
 function hitMask(px) {
-  const m = cur.sidecar.rock_mask || [], r = HIT_POINT_PX / view.s;
+  const m = cur.sidecar.rock_mask || [], r = HIT_POINT_PX * hitScale / view.s;
   for (let k = 0; k < m.length; k++) {
     const q = toPx(m[k]);
     if (Math.hypot(q[0] - px[0], q[1] - px[1]) <= r) return k;
@@ -224,7 +229,7 @@ function hitMask(px) {
 
 function hitSegment(px, li) {
   if (li < 0) return -1;
-  const pts = lines()[li].points.map(toPx), r = HIT_SEGMENT_PX / view.s;
+  const pts = lines()[li].points.map(toPx), r = HIT_SEGMENT_PX * hitScale / view.s;
   for (let i = 0; i < pts.length - 1; i++) if (distToSegment(px, pts[i], pts[i + 1]) <= r) return i;
   return -1;
 }
@@ -237,19 +242,42 @@ function distToSegment(p, a, b) {
 
 // ---------- pointer input ----------
 
+// A mouse or pen acts on press, as before. A finger acts on release, so that a
+// one-finger drag can pan and a second finger can start a pinch without first
+// dropping a stray point.
 function onDown(e) {
-  if (!cur) return;
+  if (!cur || e.target.closest('#tools')) return;
+  if (e.pointerType === 'touch' && penDown) return;
+  if (e.pointerType === 'pen') penDown = true;
+  document.body.classList.remove('photos-open');
   $('stage').focus();
   $('stage').setPointerCapture(e.pointerId);
+  hitScale = e.pointerType === 'touch' ? 2.2 : e.pointerType === 'pen' ? 1.5 : 1;
   pointers.set(e.pointerId, stagePoint(e));
   if (pointers.size === 2) { startPinch(); return; }
+  if (pointers.size > 2) return;
   if (e.button === 1 || e.button === 2 || spaceDown) { drag = { kind: 'pan', last: stagePoint(e) }; return; }
   if (e.button !== 0) return;
   const px = imagePoint(e);
+  const touch = e.pointerType === 'touch';
 
   if (maskMode) {
     const k = hitMask(px);
-    if (k >= 0) { sel.mask = k; startDrag('mask', { k }); render(); return; }
+    if (k >= 0) { sel.mask = k; startDrag('mask', { k }, false, e); render(); return; }
+  } else if (!tool) {
+    const hp = hitPoint(px);
+    if (hp) {
+      sel = { line: hp.line, point: hp.point, mask: -1 };
+      startDrag('point', hp, false, e); renderSide(); render(); return;
+    }
+  }
+  if (touch) { drag = { kind: 'tap', at: stagePoint(e), px }; return; }
+  act(px, e.shiftKey, e);
+}
+
+/** What a click or tap on the photo does, away from an existing point. */
+function act(px, shift, e) {
+  if (maskMode) {
     edit(() => {
       cur.sidecar.rock_mask = cur.sidecar.rock_mask || [];
       cur.sidecar.rock_mask.push(toNorm(px));
@@ -257,24 +285,20 @@ function onDown(e) {
     });
     return;
   }
-
-  const hp = hitPoint(px);
-  if (hp) {
-    sel = { line: hp.line, point: hp.point, mask: -1 };
-    startDrag('point', hp); renderSide(); render(); return;
-  }
+  if (tool) { useTool(px); return; }
   const seg = hitSegment(px, sel.line);
   if (seg >= 0) {
     const l = lines()[sel.line];
-    if (e.shiftKey) {
+    if (shift) {
       edit(() => { const h = hiddenSet(l); h.has(seg) ? h.delete(seg) : h.add(seg); setHidden(l, h); });
     } else {
       edit(() => { insertPoint(l, seg, toNorm(px)); sel.point = seg + 1; });
-      startDrag('point', { line: sel.line, point: seg + 1 }, true);
+      // A mouse or pen can keep dragging the new point; a finger has already lifted.
+      if (e) startDrag('point', { line: sel.line, point: seg + 1 }, true, e);
     }
     return;
   }
-  if (sel.line < 0) { hint('Pick a climb on the right first.'); return; }
+  if (sel.line < 0) { hint('Pick a climb in the list first.'); return; }
   edit(() => {
     const l = lines()[sel.line];
     l.points.push(toNorm(snap(px, sel.line)));
@@ -282,20 +306,61 @@ function onDown(e) {
   });
 }
 
-function startDrag(kind, target, alreadySnapshotted = false) {
-  drag = { kind, ...target, snap: alreadySnapshotted ? null : JSON.stringify(cur.sidecar), moved: false };
+function setTool(t) {
+  tool = t;
+  hint(t === 'hidden' ? 'Tap a segment to mark it hidden (dashed) or visible.'
+    : t ? `Tap where the ${t} is.` : '');
+  render();
+}
+
+function useTool(px) {
+  if (sel.line < 0) { setTool(null); return; }
+  const l = lines()[sel.line];
+  if (tool === 'hidden') {
+    const seg = hitSegment(px, sel.line);
+    if (seg < 0) { hint('That is not on the line. Tap a segment of it.'); return; }
+    edit(() => { const h = hiddenSet(l); h.has(seg) ? h.delete(seg) : h.add(seg); setHidden(l, h); });
+  } else {
+    const kind = tool;
+    edit(() => { (l.markers = l.markers || []).push({ kind, at: toNorm(snap(px, -1)) }); });
+  }
+  setTool(null);
+}
+
+function finishLine() {
+  sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
+  render(); renderSide(); hint('');
+}
+
+function deleteSelected() {
+  if (maskMode && sel.mask >= 0) {
+    edit(() => { cur.sidecar.rock_mask.splice(sel.mask, 1); if (!cur.sidecar.rock_mask.length) delete cur.sidecar.rock_mask; sel.mask = -1; });
+  } else if (sel.line >= 0 && sel.point >= 0) {
+    edit(() => { const l = lines()[sel.line]; deletePoint(l, sel.point); sel.point = Math.min(sel.point, l.points.length - 1); });
+  }
+}
+
+function startDrag(kind, target, alreadySnapshotted, e) {
+  drag = { kind, ...target, snap: alreadySnapshotted ? null : JSON.stringify(cur.sidecar), moved: false,
+    at: stagePoint(e), touch: e.pointerType === 'touch' };
 }
 
 function onMove(e) {
   if (!cur) return;
   lastPointer = imagePoint(e);
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, stagePoint(e));
-  if (!drag) return;
+  if (!drag || !pointers.has(e.pointerId)) return;
   if (drag.kind === 'pinch') { movePinch(); return; }
+  const p = stagePoint(e);
+  if (drag.kind === 'tap') {
+    if (Math.hypot(p[0] - drag.at[0], p[1] - drag.at[1]) > TAP_SLOP_PX) drag = { kind: 'pan', last: drag.at };
+    else return;
+  }
   if (drag.kind === 'pan') {
-    const p = stagePoint(e);
     view.tx += p[0] - drag.last[0]; view.ty += p[1] - drag.last[1]; drag.last = p; applyView(); return;
   }
+  // A finger wobbles: don't nudge a point it only meant to select.
+  if (!drag.moved && drag.touch && Math.hypot(p[0] - drag.at[0], p[1] - drag.at[1]) <= TAP_SLOP_PX) return;
   if (!drag.moved && drag.snap) { undoStack.push(drag.snap); redoStack = []; }
   drag.moved = true;
   if (drag.kind === 'point') lines()[drag.line].points[drag.point] = toNorm(snap(lastPointer, drag.line));
@@ -304,9 +369,15 @@ function onMove(e) {
 }
 
 function onUp(e) {
-  pointers.delete(e.pointerId);
-  if (drag && drag.kind === 'pinch' && pointers.size < 2) drag = null;
-  else if (pointers.size === 0) { if (drag && drag.moved) renderSide(); drag = null; }
+  if (e.pointerType === 'pen') penDown = false;
+  if (!pointers.delete(e.pointerId)) return;
+  if (drag && drag.kind === 'pinch') { if (pointers.size < 2) drag = null; return; }
+  if (pointers.size > 0) return;
+  const done = drag;
+  drag = null;
+  if (!done) return;
+  if (done.kind === 'tap' && e.type === 'pointerup') act(done.px, false, null);
+  else if (done.moved) renderSide();
 }
 
 function startPinch() {
@@ -329,16 +400,12 @@ function onKey(e) {
   if (mod && k === 'z') { e.preventDefault(); undo(!e.shiftKey); return; }
   if (mod) return;
   if (k === ' ') { spaceDown = true; $('stage').classList.add('panning'); e.preventDefault(); return; }
-  if (k === 'enter' || k === 'escape') { sel = { line: -1, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); hint(''); return; }
+  if (k === 'enter' || k === 'escape') { finishLine(); return; }
   if (k === 'f') { fit(); return; }
   if (k === 'm') { toggleMask(); return; }
   if (k === 'delete' || k === 'backspace') {
     e.preventDefault();
-    if (maskMode && sel.mask >= 0) {
-      edit(() => { cur.sidecar.rock_mask.splice(sel.mask, 1); if (!cur.sidecar.rock_mask.length) delete cur.sidecar.rock_mask; sel.mask = -1; });
-    } else if (sel.line >= 0 && sel.point >= 0) {
-      edit(() => { const l = lines()[sel.line]; deletePoint(l, sel.point); sel.point = Math.min(sel.point, l.points.length - 1); });
-    }
+    deleteSelected();
     return;
   }
   if (MARKER_KEYS[k] && sel.line >= 0 && lastPointer) {
@@ -350,9 +417,9 @@ function onKey(e) {
 }
 
 function toggleMask() {
-  maskMode = !maskMode;
+  maskMode = !maskMode; tool = null;
   if (maskMode) sel = { line: -1, point: -1, mask: -1 };
-  hint(maskMode ? 'Click around the rock. Drag to adjust, Delete removes, M when done.' : '');
+  hint(maskMode ? 'Tap or click around the rock. Drag to adjust, Delete removes, M when done.' : '');
   render(); renderSide();
 }
 
@@ -413,6 +480,15 @@ function render() {
   });
   $('mode').textContent = maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
   $('mask-mode').classList.toggle('on', maskMode);
+  renderTools();
+}
+
+/** The buttons over the photo do what keys do, for a tablet with no keyboard. */
+function renderTools() {
+  const bar = $('tools');
+  bar.hidden = maskMode || sel.line < 0;
+  $('tool-delete').disabled = sel.point < 0;
+  for (const b of bar.querySelectorAll('[data-tool]')) b.classList.toggle('on', b.dataset.tool === tool);
 }
 
 function renderPhotoList() {
@@ -529,7 +605,14 @@ function wire() {
   }, { passive: false });
   window.addEventListener('keydown', onKey);
   window.addEventListener('keyup', (e) => { if (e.key === ' ') { spaceDown = false; stage.classList.remove('panning'); } });
-  window.addEventListener('resize', () => cur && fit());
+  // The stage changes size on rotation, and when the layout changes with it.
+  new ResizeObserver(() => cur && fit()).observe(stage);
+  $('photos-toggle').onclick = () => document.body.classList.toggle('photos-open');
+  $('tool-done').onclick = finishLine;
+  $('tool-delete').onclick = deleteSelected;
+  for (const b of $('tools').querySelectorAll('[data-tool]')) {
+    b.onclick = () => setTool(tool === b.dataset.tool ? null : b.dataset.tool);
+  }
   window.addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); });
 
   $('save').onclick = save;

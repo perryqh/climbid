@@ -8,6 +8,7 @@
 </head>
 <body>
 <header>
+  <button id="photos-toggle" title="Photo list">Photos</button>
   <strong>climbid-engine desk</strong>
   <span id="photo-name"></span>
   <span id="dirty" hidden>unsaved</span>
@@ -21,10 +22,23 @@
 </header>
 <main>
   <nav id="photos"></nav>
-  <section id="stage" tabindex="0">
-    <div id="view">
-      <img id="img" alt="" draggable="false">
-      <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+  <section id="stage-wrap">
+    <!-- The stage takes every touch for itself (pinch, pan), so the buttons sit beside it, not in it. -->
+    <div id="stage" tabindex="0">
+      <div id="view">
+        <img id="img" alt="" draggable="false">
+        <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+    </div>
+    <div id="tools" hidden>
+      <button id="tool-done" title="Finish the line (Enter)">Done</button>
+      <button id="tool-delete" title="Remove the selected point (Delete)">Delete point</button>
+      <button id="tool-hidden" data-tool="hidden" title="Then tap a segment to mark it hidden or visible">Hidden</button>
+      <button data-tool="bolt" title="Then tap where the bolt is (B)">Bolt</button>
+      <button data-tool="anchor" title="Then tap where the anchor is (A)">Anchor</button>
+      <button data-tool="belay" title="Then tap where the belay is (L)">Belay</button>
+      <button data-tool="piton" title="Then tap where the piton is (P)">Piton</button>
+      <button data-tool="crux" title="Then tap where the crux is (C)">Crux</button>
     </div>
     <div id="hint"></div>
   </section>
@@ -78,6 +92,9 @@
     <tr><td>B A L P C</td><td>bolt, anchor, belay, piton, crux marker at the cursor</td></tr>
     <tr><td>M</td><td>rock mask mode on or off</td></tr>
     <tr><td>Wheel, pinch</td><td>zoom</td></tr>
+    <tr><td>Tap (finger or pen)</td><td>add or insert a point, like a click</td></tr>
+    <tr><td>One-finger drag</td><td>on a point moves it, elsewhere pans</td></tr>
+    <tr><td>Hidden, Bolt… buttons</td><td>then tap a segment or a spot on the photo</td></tr>
     <tr><td>Space-drag, right-drag, two fingers</td><td>pan</td></tr>
     <tr><td>F</td><td>fit photo</td></tr>
     <tr><td>Ctrl-Z, Ctrl-Shift-Z, Ctrl-S</td><td>undo, redo, save</td></tr>
