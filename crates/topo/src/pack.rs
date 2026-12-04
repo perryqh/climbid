@@ -1,8 +1,8 @@
 //! Climb lookup in a climbid-data `pack.db` (read only).
 //!
 //! The pack format is climbid-data's `docs/pack-format.md`. Its tables are pinned
-//! here as `contracts/pack-v2.sql`; the tests run this module's queries against a
-//! database made from that file.
+//! here as `contracts/pack-v3.sql` (and `pack-v2.sql`, still read); the tests
+//! run this module's queries against databases made from them.
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
@@ -41,9 +41,9 @@ pub struct Pack {
 const MOUNTAIN_PROJECT: &str = "https://www.mountainproject.com";
 
 /// climbid-data schema versions whose `area` and `climb` tables this module reads.
-/// Version 2 only dropped tables this module never read (trails, approaches),
-/// so packs of either version work.
-pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1, 2];
+/// Versions 2 (trails, approaches) and 3 (the full-text index) only dropped
+/// tables this module never read, so packs of any of them work.
+pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1, 2, 3];
 
 impl Pack {
     pub fn open(path: &Path) -> Result<Self> {
@@ -362,12 +362,17 @@ mod tests {
     use super::testing::*;
     use super::*;
 
-    const PINNED: &str = include_str!("../../../contracts/pack-v2.sql");
+    const PINNED: &str = include_str!("../../../contracts/pack-v3.sql");
+    const PINNED_V2: &str = include_str!("../../../contracts/pack-v2.sql");
 
     /// A database made from the pinned climbid-data schema, with one area and climb.
     fn contract_db(version: Option<&str>) -> Connection {
+        db_from(PINNED, version)
+    }
+
+    fn db_from(schema: &str, version: Option<&str>) -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(PINNED).unwrap();
+        c.execute_batch(schema).unwrap();
         c.execute_batch(
             "INSERT INTO area (uuid, name, parent_uuid, depth, is_leaf, lat, lng, total_climbs)
                VALUES ('a', 'Wall', NULL, 0, 1, 43.4, -89.7, 1);
@@ -387,10 +392,15 @@ mod tests {
 
     #[test]
     fn reads_a_pack_made_from_the_pinned_schema() {
-        let c = contract_db(Some("2"));
+        let c = contract_db(Some("3"));
         check_schema_version(&c, None).unwrap();
         // A version 1 pack (the one deployed before the trails were dropped) still opens.
         check_schema_version(&contract_db(Some("1")), None).unwrap();
+        // So does a version 2 pack, made from its own pinned schema (it still
+        // has the full-text index this module never read).
+        let v2 = db_from(PINNED_V2, Some("2"));
+        check_schema_version(&v2, None).unwrap();
+        assert_eq!(Pack::from_connection(&v2).unwrap().climbs.len(), 1);
         let p = Pack::from_connection(&c).unwrap();
         assert_eq!(p.climbs["c"].grade.as_deref(), Some("5.7"));
         assert_eq!(p.areas["a"].lat, Some(43.4));
@@ -398,7 +408,7 @@ mod tests {
 
     #[test]
     fn links_to_mountain_project_when_the_pack_has_ids() {
-        let c = contract_db(Some("2"));
+        let c = contract_db(Some("3"));
         c.execute_batch(
             "INSERT INTO mountain_project (uuid, kind, mp_id) VALUES
                ('a', 'area', '105731932'), ('c', 'climb', '105732012'),
@@ -439,10 +449,10 @@ mod tests {
 
     #[test]
     fn rejects_an_unsupported_schema_version() {
-        let err = check_schema_version(&contract_db(Some("3")), None).unwrap_err();
+        let err = check_schema_version(&contract_db(Some("4")), None).unwrap_err();
         assert!(
             err.to_string()
-                .contains("schema_version 3 is not supported"),
+                .contains("schema_version 4 is not supported"),
             "{err}"
         );
     }
@@ -454,9 +464,9 @@ mod tests {
         contract_db(None)
             .execute("VACUUM INTO ?1", [db.to_str().unwrap()])
             .unwrap();
-        std::fs::write(dir.path().join("manifest.json"), r#"{"schema_version": 3}"#).unwrap();
+        std::fs::write(dir.path().join("manifest.json"), r#"{"schema_version": 4}"#).unwrap();
         let err = format!("{:#}", Pack::open(&db).unwrap_err());
-        assert!(err.contains("schema_version 3 is not supported"), "{err}");
+        assert!(err.contains("schema_version 4 is not supported"), "{err}");
 
         std::fs::write(dir.path().join("manifest.json"), r#"{"schema_version": 1}"#).unwrap();
         assert_eq!(Pack::open(&db).unwrap().climbs.len(), 1);
@@ -465,7 +475,7 @@ mod tests {
         std::fs::remove_file(dir.path().join("manifest.json")).unwrap();
         std::fs::write(
             dir.path().join("devils_lake_manifest.json"),
-            r#"{"schema_version": 3}"#,
+            r#"{"schema_version": 4}"#,
         )
         .unwrap();
         assert_eq!(Pack::open(&db).unwrap().climbs.len(), 1);

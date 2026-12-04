@@ -14,6 +14,7 @@ RAW=https://raw.githubusercontent.com/perryqh
 # pinned copy -> source on GitHub
 PAIRS=(
   "contracts/pack-v2.sql                              climbid-data/main/schema/pack-v2.sql"
+  "contracts/pack-v3.sql                              climbid-data/main/schema/pack-v3.sql"
 )
 
 update=false

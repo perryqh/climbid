@@ -32,8 +32,8 @@ jobs:
       - name: Tests
         run: cargo test --workspace --all-targets --locked
 
-  # contracts/pack-v2.sql is a copy of climbid-data's pack schema. This fails
-  # when it drifts from climbid-data's main: run scripts/check_contracts.sh
+  # contracts/pack-v2.sql and pack-v3.sql are copies of climbid-data's pack schemas. This fails
+  # when one drifts from climbid-data's main: run scripts/check_contracts.sh
   # --update in a PR. The other contracts are owned here.
   contracts:
     runs-on: ubuntu-latest
