@@ -1,0 +1,208 @@
+// Browser tests for naming, deleting and restoring photos on the desk. The
+// server is faked with Playwright routes that keep state like the real one, so
+// this needs only the files in crates/cli/web.
+//
+//   node crates/cli/web/tests/desk_photos.cjs
+//
+// Needs the `playwright` package and its Chromium (CI installs both).
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { chromium } = require('playwright');
+
+const WEB = path.join(__dirname, '..');
+const W = 40, H = 30;
+// A 1x1 grey PNG, drawn at the sidecar's size.
+const IMAGE = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==', 'base64');
+
+/** A fake desk server with two photos, one with a line. Records every write. */
+async function fakeServer(page) {
+  const s = {
+    photos: [
+      { id: 'p1', rel: 'p1.jpg', area: { name: 'Pine Wall' }, name: null, status: 'ok', lines: 1, captured_at: '2026-12-02T16:19:23Z' },
+      { id: 'p2', rel: 'p2.jpg', area: null, name: null, status: 'none', lines: 0, captured_at: '2026-12-02T16:25:00Z' },
+    ],
+    trash: [],
+    writes: [],
+  };
+  await page.route('http://desk.test/**', async (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname, m = req.method();
+    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    const file = (f, type) => route.fulfill({ contentType: type, body: fs.readFileSync(path.join(WEB, f)) });
+    if (p === '/') return file('index.html', 'text/html');
+    if (p === '/desk.js') return file('desk.js', 'text/javascript');
+    if (p === '/desk.css') return file('desk.css', 'text/css');
+    if (p === '/api/photos') return json(s.photos);
+    if (p === '/api/trash') return json(s.trash);
+    let mt = p.match(/^\/api\/photos\/([^/]+)(\/.*)?$/);
+    if (mt) {
+      const [, id, rest = ''] = mt;
+      const row = s.photos.find((x) => x.id === id);
+      if (!row) return json({ error: `no photo ${id}` }, 404);
+      if (rest === '/image') return route.fulfill({ contentType: 'image/png', body: IMAGE });
+      if (rest === '/climbs') return json({ tagged: [], areas: [], area_name: row.area?.name });
+      if (rest === '/annotation') {
+        return json({ sidecar: { photo: { width: W, height: H, role: 'reference' }, lines: [] }, saved: row.lines > 0, issues: [] });
+      }
+      if (rest === '/name' && m === 'PUT') {
+        const name = (JSON.parse(req.postData()).name || '').trim() || null;
+        s.writes.push(['rename', id, name]);
+        row.name = name;
+        return json({ id, name });
+      }
+      if (rest === '' && m === 'DELETE') {
+        s.writes.push(['delete', id]);
+        s.photos = s.photos.filter((x) => x.id !== id);
+        s.trash.unshift({ ...row, deleted_at: '2026-12-04T15:00:00Z', deleted_by: 'perry@example.com' });
+        return json({ id, deleted_at: '2026-12-04T15:00:00Z' });
+      }
+    }
+    mt = p.match(/^\/api\/trash\/([^/]+)\/restore$/);
+    if (mt && m === 'POST') {
+      const row = s.trash.find((x) => x.id === mt[1]);
+      if (!row) return json({ error: 'no deleted photo' }, 404);
+      s.writes.push(['restore', row.id]);
+      s.trash = s.trash.filter((x) => x !== row);
+      const { deleted_at, deleted_by, ...back } = row;
+      s.photos.push(back);
+      s.photos.sort((a, b) => a.id.localeCompare(b.id));
+      return json({ id: row.id, name: row.name });
+    }
+    return route.fulfill({ status: 404, body: 'not faked: ' + m + ' ' + p });
+  });
+  return s;
+}
+
+async function open(browser, viewport = { width: 1440, height: 900 }) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const server = await fakeServer(page);
+  await page.goto('http://desk.test/');
+  await page.waitForFunction(() => document.querySelector('nav#photos .photo.current'));
+  return { ctx, page, server, errors };
+}
+
+const listNames = (page) => page.$$eval('nav#photos > .photo', (bs) => bs.map((b) => b.firstChild.textContent));
+/** Waits for the photo named `name` to be the open one: opening fetches first. */
+const opened = (page, name) => page.waitForFunction(
+  (n) => document.querySelector('nav#photos .photo.current')?.firstChild.textContent === n, name);
+
+const tests = {
+  async 'a name shows in the list and the header, and clearing it goes back to the area'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    assert.deepEqual(await listNames(page), ['Pine Wall', 'p2.jpg']);
+    assert.equal(await page.getAttribute('#photo-label', 'placeholder'), 'Pine Wall');
+    await page.fill('#photo-label', '  Pine Wall, left side ');
+    await page.press('#photo-label', 'Enter');
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Pine Wall, left side');
+    assert.match(await page.textContent('#photo-name'), /Pine Wall, left side \(p1\)/);
+    await page.fill('#photo-label', '');
+    await page.press('#photo-label', 'Enter');
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Pine Wall');
+    assert.deepEqual(server.writes, [['rename', 'p1', 'Pine Wall, left side'], ['rename', 'p1', null]]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'Escape puts the name back without saving'(browser) {
+    const { ctx, page, server } = await open(browser);
+    await page.fill('#photo-label', 'Oops');
+    await page.press('#photo-label', 'Escape');
+    await page.click('#fit');
+    assert.equal(await page.inputValue('#photo-label'), '');
+    assert.deepEqual(server.writes, []);
+    await ctx.close();
+  },
+
+  async 'delete asks first, and saying no changes nothing'(browser) {
+    const { ctx, page, server } = await open(browser);
+    let asked = '';
+    page.once('dialog', (d) => { asked = d.message(); d.dismiss(); });
+    await page.click('#delete-photo');
+    assert.match(asked, /Delete Pine Wall and its 1 line\?/);
+    assert.match(asked, /restore/i);
+    assert.deepEqual(server.writes, []);
+    assert.deepEqual(await listNames(page), ['Pine Wall', 'p2.jpg']);
+    await ctx.close();
+  },
+
+  async 'delete takes the photo off the list, opens the next, and restore brings it back'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    page.once('dialog', (d) => d.accept());
+    await page.click('#delete-photo');
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 1);
+    assert.deepEqual(await listNames(page), ['p2.jpg']);
+    await opened(page, 'p2.jpg');
+    assert.match(await page.textContent('#trash summary'), /Deleted photos \(1\)/);
+    await page.click('#trash summary');
+    assert.match(await page.textContent('#trash .trashed'), /Pine Wall.*1 line.*deleted 2026-12-04 by perry@example\.com/);
+    await page.click('#trash .trashed button');
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
+    assert.equal(await page.$('#trash'), null, 'no trash list when nothing is deleted');
+    await opened(page, 'Pine Wall'); // the restored photo opens
+    assert.deepEqual(server.writes, [['delete', 'p1'], ['restore', 'p1']]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'deleting the last photo leaves an empty desk'(browser) {
+    const { ctx, page, errors } = await open(browser);
+    for (let n = 2; n > 0; n--) {
+      page.once('dialog', (d) => d.accept());
+      await page.click('#delete-photo');
+      await page.waitForFunction((k) => document.querySelectorAll('nav#photos > .photo').length === k - 1, n);
+    }
+    assert.ok(await page.isHidden('#photo-props'), 'no photo, no rename or delete');
+    assert.equal(await page.$$eval('#overlay > *', (e) => e.length), 0);
+    assert.match(await page.textContent('#trash summary'), /\(2\)/);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'on a tablet the deleted list is in the photo drawer'(browser) {
+    const { ctx, page, errors } = await open(browser, { width: 1280, height: 800 });
+    page.once('dialog', (d) => d.accept());
+    await page.click('#delete-photo');
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 1);
+    await page.click('#photos-toggle');
+    await page.click('#trash summary');
+    await page.click('#trash .trashed button');
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
+    await opened(page, 'Pine Wall');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'a refused delete shows the error and keeps the photo'(browser) {
+    const { ctx, page } = await open(browser);
+    await page.route('http://desk.test/api/photos/p1', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"not allowed"}' }));
+    page.once('dialog', (d) => d.accept());
+    await page.click('#delete-photo');
+    await page.waitForFunction(() => /not allowed/.test(document.getElementById('issues').textContent));
+    assert.deepEqual(await listNames(page), ['Pine Wall', 'p2.jpg']);
+    await ctx.close();
+  },
+};
+
+(async () => {
+  const browser = await chromium.launch();
+  let failed = 0;
+  for (const [name, fn] of Object.entries(tests)) {
+    try {
+      await fn(browser);
+      console.log(`ok   ${name}`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${name}\n     ${e.stack.split('\n').slice(0, 3).join('\n     ')}`);
+    }
+  }
+  await browser.close();
+  process.exit(failed ? 1 : 0);
+})();

@@ -13,6 +13,7 @@ const MARKER_KEYS = { b: 'bolt', a: 'anchor', l: 'belay', p: 'piton', c: 'crux' 
 const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!' };
 
 let photos = [];
+let trash = [];             // deleted photos, newest first
 let cur = null;            // { id, sidecar, saved }
 let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
@@ -37,9 +38,15 @@ async function api(method, url, body) {
 }
 
 async function loadPhotos() {
-  photos = (await api('GET', 'api/photos')).json || [];
+  const [p, t] = await Promise.all([api('GET', 'api/photos'), api('GET', 'api/trash')]);
+  photos = p.json || [];
+  trash = t.json || [];
   renderPhotoList();
 }
+
+/** What the desk calls a photo: the name given here, else its area, else its file. */
+function photoName(p) { return p.name || (p.area ? p.area.name : p.rel); }
+function currentRow() { return cur && photos.find((p) => p.id === cur.id); }
 
 async function openPhoto(id) {
   if (dirty && !confirm('Discard unsaved changes to this photo?')) return;
@@ -64,7 +71,7 @@ async function openPhoto(id) {
     fit(); render();
   };
   img.src = `api/photos/${encodeURIComponent(id)}/image`;
-  $('photo-name').textContent = id;
+  renderPhotoProps();
   $('role-test').checked = cur.sidecar.photo.role === 'test';
   $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
   showIssues(a.json.issues, a.json.saved);
@@ -491,19 +498,113 @@ function renderTools() {
   for (const b of bar.querySelectorAll('[data-tool]')) b.classList.toggle('on', b.dataset.tool === tool);
 }
 
+function renderPhotoProps() {
+  const row = currentRow();
+  $('photo-props').hidden = !cur;
+  $('photo-name').textContent = row ? (row.name ? `${row.name} (${cur.id})` : cur.id) : '';
+  const input = $('photo-label');
+  if (document.activeElement !== input) input.value = row?.name || '';
+  input.placeholder = row ? (row.area ? row.area.name : row.rel) : '';
+}
+
+async function renamePhoto() {
+  if (!cur) return;
+  const input = $('photo-label'), id = cur.id;
+  const r = await api('PUT', `api/photos/${encodeURIComponent(id)}/name`, JSON.stringify({ name: input.value }));
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(rename)', message: r.json?.error || `HTTP ${r.status}` }]);
+    return;
+  }
+  const row = photos.find((p) => p.id === id);
+  if (row) row.name = r.json.name;
+  input.blur();
+  renderPhotoList(); renderPhotoProps();
+  hint(r.json.name ? `Named ${r.json.name}.` : 'Name cleared.');
+}
+
+async function deletePhoto() {
+  if (!cur) return;
+  const row = currentRow(), id = cur.id;
+  const what = row ? photoName(row) : id;
+  const lineNote = row && row.lines ? ` and its ${row.lines} line${row.lines === 1 ? '' : 's'}` : '';
+  const unsaved = dirty ? '\n\nUnsaved changes to it will be lost.' : '';
+  if (!confirm(`Delete ${what}${lineNote}?\n\nIt leaves the desk and Identify stops matching it. You can restore it from Deleted photos.${unsaved}`)) return;
+  const r = await api('DELETE', `api/photos/${encodeURIComponent(id)}`);
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(delete)', message: r.json?.error || `HTTP ${r.status}` }]);
+    return;
+  }
+  const at = photos.findIndex((p) => p.id === id);
+  setDirty(false); closePhoto();
+  await loadPhotos();
+  hint(`Deleted ${what}. Restore it from Deleted photos.`);
+  const next = photos[Math.min(Math.max(at, 0), photos.length - 1)];
+  if (next) openPhoto(next.id);
+}
+
+async function restorePhoto(id) {
+  const r = await api('POST', `api/trash/${encodeURIComponent(id)}/restore`);
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(restore)', message: r.json?.error || `HTTP ${r.status}` }]);
+    return;
+  }
+  await loadPhotos();
+  if (!dirty) openPhoto(id);
+}
+
+/** No photo open: an empty stage and side panel. */
+function closePhoto() {
+  cur = null; sel = { line: -1, point: -1, mask: -1 }; undoStack = []; redoStack = [];
+  $('img').removeAttribute('src');
+  $('overlay').replaceChildren();
+  $('lines').replaceChildren();
+  $('line-props').hidden = true;
+  $('tools').hidden = true;
+  $('area-name').textContent = '';
+  for (const id of ['tagged', 'areas', 'issues']) $(id).replaceChildren();
+  renderPhotoProps();
+}
+
 function renderPhotoList() {
   const nav = $('photos');
   nav.replaceChildren();
   for (const p of photos) {
     const b = document.createElement('button');
     b.className = 'photo' + (cur && cur.id === p.id ? ' current' : '');
-    const name = p.area ? p.area.name : p.rel;
+    const name = photoName(p);
     const when = p.captured_at ? p.captured_at.slice(11, 16) : '';
     b.innerHTML = `<span></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span> · ${when}</span>`;
     b.firstChild.textContent = name;
     b.onclick = () => openPhoto(p.id);
     nav.appendChild(b);
   }
+  if (trash.length) nav.appendChild(trashList());
+}
+
+/** Deleted photos, each with a Restore button, under the photo list. */
+function trashList() {
+  const d = document.createElement('details');
+  d.id = 'trash';
+  d.open = sessionStorageGet('trash-open') === '1';
+  d.ontoggle = () => sessionStorageSet('trash-open', d.open ? '1' : '0');
+  const sum = document.createElement('summary');
+  sum.textContent = `Deleted photos (${trash.length})`;
+  d.appendChild(sum);
+  for (const t of trash) {
+    const item = document.createElement('div');
+    item.className = 'trashed';
+    const name = document.createElement('span');
+    name.textContent = photoName(t);
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = `${t.lines} line${t.lines === 1 ? '' : 's'} · deleted ${t.deleted_at.slice(0, 10)}${t.deleted_by ? ' by ' + t.deleted_by : ''}`;
+    const b = document.createElement('button');
+    b.textContent = 'Restore';
+    b.onclick = () => restorePhoto(t.id);
+    item.append(name, meta, b);
+    d.appendChild(item);
+  }
+  return d;
 }
 
 function climbItem(c) {
@@ -616,6 +717,12 @@ function wire() {
   window.addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); });
 
   $('save').onclick = save;
+  $('photo-label').onchange = renamePhoto;
+  $('photo-label').onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    if (e.key === 'Escape') { e.target.value = currentRow()?.name || ''; e.target.blur(); }
+  };
+  $('delete-photo').onclick = deletePhoto;
   $('undo').onclick = () => undo(true);
   $('redo').onclick = () => undo(false);
   $('fit').onclick = fit;

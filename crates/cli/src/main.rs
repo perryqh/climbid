@@ -370,8 +370,12 @@ fn main() -> anyhow::Result<()> {
             if let Some(f) = &api_keys_file {
                 keys.extend(serve::read_keys_file(f)?);
             }
+            // Photos deleted on the desk stay out of matching.
+            let mut indexed = open_photos()?;
+            let deleted = desk::deleted_ids(&annotations)?;
+            indexed.photos.retain(|id, _| !deleted.contains(id));
             let index = climbid_engine_project::identify::Index::build_from(
-                &open_photos()?,
+                &indexed,
                 &annotations,
                 &cache,
             )?;

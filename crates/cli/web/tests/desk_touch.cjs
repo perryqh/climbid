@@ -59,6 +59,7 @@ async function fakeServer(page) {
     if (p === '/' || p === '/index.html') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(path.join(WEB, 'index.html')) });
     if (p === '/desk.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
     if (p === '/desk.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
+    if (p === '/api/trash') return json([]);
     if (p === '/api/photos') return json([{ id: 'p1', rel: 'p1.jpg', area: { name: 'Pine Wall' }, status: 'none', lines: 0, captured_at: '2026-12-02T16:19:23Z' }]);
     if (p === '/api/photos/p1/image') return route.fulfill({ contentType: 'image/png', body: IMAGE });
     if (p === '/api/photos/p1/climbs') return json({ tagged: [CLIMB], areas: [], area_name: 'Pine Wall' });

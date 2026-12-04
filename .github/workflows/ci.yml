@@ -44,7 +44,8 @@ jobs:
         run: bash scripts/check_contracts.sh
 
   # The desk in a phone- and tablet-sized headless Chrome: portrait and
-  # landscape layout, finger and pen drawing. The server is faked in the test.
+  # landscape layout, finger and pen drawing, naming, deleting and restoring
+  # photos. The server is faked in the tests.
   desk-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -56,3 +57,5 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Desk touch tests
         run: node crates/cli/web/tests/desk_touch.cjs
+      - name: Desk photo name, delete and restore tests
+        run: node crates/cli/web/tests/desk_photos.cjs
