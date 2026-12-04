@@ -26,8 +26,7 @@ A climber photographs a wall or boulder. The web app (installable on a phone's h
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a climbid-data `pack.db` |
 | `crates/matcher` | Feature matching (XFeat run in pure Rust with tract), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
 | `crates/server` | The identify API and the web app's routes: sign-in, roles, invites, desk, capture, suggestions, reports, rate limits |
-| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (runs `crates/server`) |
-| `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
+| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify`, `serve` (runs `crates/server`), `annotations import/export` and `backup-db` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus pinned copies of climbid-data's `pack-v3.sql` and `pack-v2.sql`. Tests check against them |
 | `crates/server/web` | The web app's pages (`app/`) and the desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
@@ -63,10 +62,14 @@ The photo folder can be any folder of JPEGs, or one laid out like a field export
 
 `contracts/identify-v1.yaml` and the field export schema and example are owned here; change them in the same PR as the code. `contracts/pack-v3.sql` and `pack-v2.sql` are byte-identical copies of climbid-data's `pack.db` schemas: `scripts/check_contracts.sh` compares them with climbid-data's main, and `--update` refreshes it. Tests read only local files, so CI never depends on the network for them.
 
+## Getting the annotations
+
+Annotations aren't kept in this repo. The server's `annotations.db` is the master copy (see **Annotations database** below); `deploy/pull.sh` copies a snapshot of it here, and every command below reads it with `--annotations` (default `annotations.db`, which git ignores). `cargo run -- annotations export annotations.db <folder>` writes it out as plain JSON sidecars to read or diff.
+
 ## Checking sidecars
 
 ```sh
-cargo run -- check annotations --photos ~/Software/climbid-project/field/2026-12-02 --pack path/to/pack.db
+cargo run -- check annotations.db --photos ~/Software/climbid-project/field/2026-12-02 --pack path/to/pack.db
 ```
 
 Exits 1 on any error. `--json` prints machine-readable results.
@@ -74,7 +77,7 @@ Exits 1 on any error. `--json` prints machine-readable results.
 ## Testing lines on other photos
 
 ```sh
-cargo run --release -- eval-lines ~/Software/climbid-project/field/2026-12-02 --annotations annotations --out eval-lines
+cargo run --release -- eval-lines ~/Software/climbid-project/field/2026-12-02 --annotations annotations.db --out eval-lines
 ```
 
 For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
@@ -85,7 +88,7 @@ XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https:/
 
 ```sh
 cargo run --release -- identify new-photo.jpg --photos ~/Software/climbid-project/field/2026-12-02 \
-  --annotations annotations --out identify
+  --annotations annotations.db --out identify
 ```
 
 This compares the photo with every annotated reference photo taken within 150 m of it (`--radius`), using the photos' GPS. Phone fixes under the bluff can be kilometres off, so when nothing nearby matches it tries every reference. It picks the references that show the same rock and carries their lines over, one per climb, keeping the most confident.
@@ -121,7 +124,7 @@ Scripts and the evals call `POST /v1/identify` with a JPEG and its GPS fix, and 
 
 ```sh
 CLIMBID_ENGINE_API_KEYS=dev-key cargo run --release -- serve \
-  --photos ~/Software/climbid-project/field/2026-12-02 --annotations annotations
+  --photos ~/Software/climbid-project/field/2026-12-02 --annotations annotations.db
 # listening on http://127.0.0.1:8080/v1/identify
 
 curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
@@ -145,7 +148,7 @@ The server runs on one $6 DigitalOcean Droplet (1 vCPU, 1 GB, Ubuntu 24.04): abo
 
 **Merging to main deploys.** After publishing, the workflow pipes a bundle (binary, service, Caddyfile, backup timer) over SSH to the Droplet, where `deploy/remote-update.sh` installs it, restarts, and checks health. If the new version isn't healthy it puts the previous one back and the workflow fails. The deploy key can run only that one command.
 
-**The Droplet holds the master copy** of reference photos and annotations in `/srv/climbid-engine`. Deploys ship code and config only and never copy or delete data. DigitalOcean daily backups cover the whole Droplet (7 days), and a nightly timer keeps 14 days of the small text data (inventory and annotations) in `/srv/climbid-engine/backups`.
+**The Droplet holds the master copy** of reference photos and annotations in `/srv/climbid-engine`. Deploys ship code and config only and never copy or delete data. DigitalOcean daily backups cover the whole Droplet (7 days), and a nightly timer keeps 14 days of the small data in `/srv/climbid-engine/backups`: a consistent copy of every database (annotations, accounts, reports, suggestions; taken with `climbid-engine backup-db`, safe while the server writes) and the photo inventories. To restore a database, stop the server, put the copy from `databases/` in a backup in place, and start it.
 
 From the Mac, with `doctl` and `gh` signed in:
 
@@ -153,9 +156,9 @@ From the Mac, with `doctl` and `gh` signed in:
 deploy/create-droplet.sh                       # once: makes the "climbid" project and Droplet, prints its IP
 # Cloudflare: A record api.climbid.app -> that IP, DNS only (grey cloud)
 deploy/deploy.sh <ip> api.climbid.app          # first install, or a manual update
-deploy/seed.sh <ip> ~/Software/climbid-project/field/2026-12-02 ./annotations   # new Droplet only
+deploy/seed.sh <ip> ~/Software/climbid-project/field/2026-12-02 <annotations-folder>   # new Droplet only
 deploy/setup-deploy-key.sh <ip> api.climbid.app  # once: turns on deploy-on-merge
-deploy/pull.sh <ip> ~/Software/climbid-project/field/server ./annotations       # copy the master data back here
+deploy/pull.sh <ip> ~/Software/climbid-project/field/server ~/Software/climbid-project/annotations.db   # copy the master data back here
 ```
 
 `seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key for `/v1/identify` in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.

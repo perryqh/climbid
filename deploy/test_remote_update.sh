@@ -77,9 +77,15 @@ echo "-- the server reads web captures next to the photos"
 grep -q -- '--captures /srv/climbid-engine/captures' "$HERE/climbid-engine.service" \
   || fail "the unit doesn't pass --captures"
 
-echo "-- nightly backup keeps text data, captures included, and no photos"
+echo "-- nightly backup keeps the databases and text data, captures included, and no photos"
 S="$T/srv"
+# Stands in for `climbid-engine backup-db SRC DEST`; fails like it would on a bad file.
+printf '#!/bin/sh\n[ "$1" = backup-db ] || exit 2\ngrep -q BROKEN "$2" && exit 1\n[ ! -e "$3" ] || exit 1\ncp "$2" "$3"\n' > "$T/stub/engine"
+chmod +x "$T/stub/engine"
+export CLIMBID_ENGINE_BIN="$T/stub/engine"
 mkdir -p "$S/photos/files/photos" "$S/annotations/.history" "$S/captures/photos"
+for db in annotations accounts reports suggestions pack; do echo "$db data" > "$S/$db.db"; done
+echo wal > "$S/annotations.db-wal"
 echo '{}' > "$S/photos/inventory.json"; echo jpeg > "$S/photos/files/photos/a.jpg"
 echo '{}' > "$S/annotations/a.json"; echo '{}' > "$S/annotations/.history/a.1.json"
 echo '{}' > "$S/captures/inventory.json"; echo jpeg > "$S/captures/photos/web_1_abcdefgh.jpg"
@@ -87,11 +93,21 @@ echo half > "$S/captures/photos/web_2_abcdefgh.jpg.tmp"
 CLIMBID_ENGINE_SRV="$S" sh "$HERE/backup.sh"
 B=$(ls "$S"/backups/data-*.tar.gz)
 LIST=$(tar -tzf "$B")
-for f in photos/inventory.json annotations/a.json annotations/.history/a.1.json captures/inventory.json; do
+for f in databases/annotations.db databases/accounts.db databases/reports.db databases/suggestions.db \
+         photos/inventory.json annotations/a.json annotations/.history/a.1.json captures/inventory.json; do
   grep -qx "$f" <<<"$LIST" || fail "backup is missing $f"
 done
+[ "$(tar -xzOf "$B" databases/annotations.db)" = "annotations data" ] || fail "database copy differs"
+grep -q 'pack\.db' <<<"$LIST" && fail "backup holds pack.db (climbid-data rebuilds it)"
+grep -q -- '-wal' <<<"$LIST" && fail "backup holds a raw WAL file"
+[ -e "$S/backups/.snapshot" ] && fail "snapshot folder left behind"
 grep -q '\.jpg' <<<"$LIST" && fail "backup holds photos"
 grep -q '\.tmp' <<<"$LIST" && fail "backup holds half-written files"
+echo "-- a database that can't be copied fails the backup"
+echo BROKEN > "$S/reports.db"
+if CLIMBID_ENGINE_SRV="$S" sh "$HERE/backup.sh" 2>/dev/null; then fail "backup passed over a database it couldn't copy"; fi
+[ -e "$S/backups/.snapshot" ] && fail "snapshot folder left behind after a failure"
+echo "reports data" > "$S/reports.db"
 echo "-- backup works before the first capture, and keeps 14 nights"
 rm -rf "$S/captures" "$S/backups"
 mkdir -p "$S/backups"

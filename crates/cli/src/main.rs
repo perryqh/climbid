@@ -1,6 +1,7 @@
 //! `climbid-engine`: tools for climbid-engine's reference photos.
 //!
 //! - `climbid-engine check <annotations>`: validate route-line sidecars.
+//! - `climbid-engine backup-db <src> <dest>`: copy a database while the server runs.
 //! - `climbid-engine annotations import|export`: move annotations between the
 //!   database and the older folder layout.
 //! - `climbid-engine desk <photos>`: draw route lines in the browser.
@@ -192,6 +193,9 @@ enum Command {
         #[command(subcommand)]
         action: UsersAction,
     },
+    /// Write a consistent copy of a SQLite database (annotations, accounts,
+    /// reports, suggestions), safe while `serve` is running. DEST must not exist.
+    BackupDb { src: PathBuf, dest: PathBuf },
     /// Move annotations between the database and the older folder layout.
     Annotations {
         #[command(subcommand)]
@@ -596,6 +600,11 @@ fn main() -> anyhow::Result<()> {
                     println!("Removed {email} and ended their sessions");
                 }
             }
+            Ok(())
+        }
+        Command::BackupDb { src, dest } => {
+            climbid_engine_topo::store::snapshot(&src, &dest)?;
+            println!("Copied {} to {}", src.display(), dest.display());
             Ok(())
         }
         Command::Annotations { action } => {
