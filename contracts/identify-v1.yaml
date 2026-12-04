@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 1.1.1
+  version: 1.2.0
   description: |
     Authentication: the app signs the climber in with Google, trades the Google
     ID token for a session token at `POST /v1/session`, and sends that token as
@@ -144,6 +144,7 @@ paths:
                     status: match
                     image: { width: 3000, height: 4000 }
                     area_uuid: 0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10
+                    area_name: Example Buttress
                     climbs:
                       - climb_uuid: 6c2d1e4a-9b3f-5a7e-8c1d-2e4f6a8b0c12
                         name: Example Crack
@@ -151,6 +152,8 @@ paths:
                         line:
                           points: [[0.41, 0.93], [0.43, 0.61], [0.47, 0.22]]
                           dashed: [false, false]
+                        grade: "5.7"
+                        mountain_project_url: https://www.mountainproject.com/route/105732012
                       - climb_uuid: 1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d
                         name: Example Face
                         tier: legend_only
@@ -164,6 +167,7 @@ paths:
                     area_uuid: null
                     climbs: []
                     suggestions: []
+                    retake: different_angle
                     photo_kept: false
                 not_sure:
                   summary: Not recognised for certain, but maybe one of these walls
@@ -175,7 +179,9 @@ paths:
                     climbs: []
                     suggestions:
                       - area_uuid: 0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10
+                        name: Example Buttress
                       - area_uuid: 7e6d5c4b-3a2f-5e1d-8c9b-0a1f2e3d4c5b
+                    retake: step_back
                     photo_kept: false
         "400":
           description: "Malformed request: no `photo` part, a photo that is not a readable JPEG, `lat` without `lng`, or a value out of range."
@@ -259,6 +265,9 @@ components:
         area_uuid:
           type: [string, "null"]
           description: OpenBeta area (wall or boulder) of the best-matching reference photo, when it was tagged with one.
+        area_name:
+          type: string
+          description: Added in 1.2.0. The name of the `area_uuid` wall, when the service knows it. Absent otherwise.
         climbs:
           type: array
           description: One entry per climb, ordered left to right by where the line starts.
@@ -272,6 +281,17 @@ components:
             show, most likely first, one entry per wall. The app looks each one up in its
             pack to show its name and offer it as "Not sure. Is it one of these?".
           items: { $ref: "#/components/schemas/Suggestion" }
+        retake:
+          type: string
+          enum: [more_rock, step_back, no_location, poor_location, different_angle]
+          description: |
+            Added in 1.2.0; absent from older servers and for `match`. What to change
+            in the next photo when nothing matched. Unknown values mean "try again".
+            - `more_rock`: little rock in the photo (sky, trees, blur). Fill the frame with the wall.
+            - `step_back`: close to a match ("not sure"). Step back for more of the wall, straight on.
+            - `no_location`: neither the request nor the photo had a location. Turn on location.
+            - `poor_location`: no reference photos near a poor fix. Wait for a better fix and retry.
+            - `different_angle`: try from another spot, with distinctive features (roofs, cracks, corners) in frame.
         photo_kept:
           type: boolean
           description: "`true` only when `keep_photo=true` was sent and the photo was stored."
@@ -282,6 +302,9 @@ components:
         area_uuid:
           type: string
           description: OpenBeta area (wall or boulder) the photo might show.
+        name:
+          type: string
+          description: Added in 1.2.0. The wall's name, when the service knows it.
     Climb:
       type: object
       required: [climb_uuid, name, tier, line]
@@ -303,6 +326,13 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Line"
             - type: "null"
+        grade:
+          type: string
+          description: Added in 1.2.0. YDS grade, when the service knows it.
+        mountain_project_url:
+          type: string
+          pattern: "^https://www\\.mountainproject\\.com/route/[0-9]+$"
+          description: Added in 1.2.0. The climb's Mountain Project page, when the service knows its id.
     Line:
       type: object
       required: [points, dashed]

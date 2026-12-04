@@ -10,7 +10,10 @@
 --   max_depth        deepest area depth below the root
 --
 -- Version 2 removed version 1's trail_nodes, trail_edges, pois and approaches
--- tables (and the basemaps beside pack.db). The tables below are unchanged.
+-- tables (and the basemaps beside pack.db). The area, climb, climb_fts and
+-- pack_meta tables are unchanged. mountain_project was added later within
+-- version 2 (a new table doesn't bump the version): packs built before it
+-- don't have it, so check for the table before reading it.
 --
 -- See docs/pack-format.md for what each version guarantees and when it bumps.
 
@@ -46,4 +49,16 @@ CREATE TABLE pack_meta (
   key   TEXT NOT NULL,
   value TEXT,
   PRIMARY KEY(key)
+);
+
+-- Mountain Project's id for an area or climb, when OpenBeta has one. One row per
+-- OpenBeta uuid that has an id; most have none outside Mountain Project's data.
+--   kind   'area' or 'climb' (which table uuid is in)
+--   mp_id  digits only; links are https://www.mountainproject.com/area/<mp_id>
+--          and https://www.mountainproject.com/route/<mp_id>
+CREATE TABLE mountain_project (
+  uuid  TEXT NOT NULL,
+  kind  TEXT NOT NULL,
+  mp_id TEXT NOT NULL,
+  PRIMARY KEY(uuid)
 );

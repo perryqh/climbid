@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/web/app.css">
 <script src="/web/common.js" defer></script>
 <script src="/web/sensors.js" defer></script>
+<script src="/web/store.js" defer></script>
 <script src="/web/identify.js" defer></script>
 </head>
 <body>
@@ -26,11 +27,15 @@
   <input id="library" type="file" accept="image/jpeg,image/*" hidden>
   <p id="fix" class="muted">Location: asking…</p>
   <p id="status" role="status"></p>
+  <p id="hint" class="hint" hidden></p>
+  <ul id="suggestions" class="suggestions" hidden></ul>
   <p id="waiting" class="muted" hidden></p>
   <figure id="result" hidden>
     <div class="photo-wrap"><img id="shot" alt="Your photo"><svg id="lines" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
     <figcaption><ol id="climbs"></ol></figcaption>
   </figure>
+  <div id="report-slot"></div>
+  <p class="muted"><a href="/history">History</a>: walls you identified, kept on this phone.</p>
 </main>
 </body>
 </html>

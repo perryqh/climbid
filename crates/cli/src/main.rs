@@ -15,6 +15,7 @@ mod capture;
 mod check;
 mod desk;
 mod limit;
+mod reports;
 mod serve;
 mod web;
 
@@ -416,7 +417,7 @@ fn main() -> anyhow::Result<()> {
             let server = serve::Server::new(
                 index,
                 &keys,
-                keep_dir,
+                keep_dir.clone(),
                 radius,
                 max_inflight,
                 Some(rate_per_hour),
@@ -443,8 +444,23 @@ fn main() -> anyhow::Result<()> {
                         desk.photo_count(),
                         if desk.has_pack() { "" } else { ", no pack" }
                     );
+                    // Reports sit beside the accounts; photos climbers chose to share
+                    // with a report go with the other opted-in photos.
+                    let reports_db = accounts_db.with_file_name("reports.db");
+                    let report_photos = keep_dir.as_ref().map(|k| k.join("reports"));
+                    let reports = reports::Reports::open(&reports_db, report_photos)?;
+                    println!(
+                        "reports at /reports for editors: {}{}",
+                        reports_db.display(),
+                        if reports.keeps_photos() {
+                            ""
+                        } else {
+                            ", photos never kept (no --keep-dir)"
+                        }
+                    );
                     let server = server
                         .with_web(web::WebConfig::new(web_origin, id))?
+                        .with_reports(reports)?
                         .with_desk(desk, cache.clone())?;
                     match captures {
                         Some(store) => {

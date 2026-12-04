@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/web/app.css">
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script src="/web/common.js" defer></script>
+<script src="/web/store.js" defer></script>
 <script src="/web/index.js" defer></script>
 </head>
 <body>
@@ -26,8 +27,10 @@
     <h1>What do you want to do?</h1>
     <nav class="tiles">
       <a class="tile" href="/identify"><strong>Identify a wall</strong><span>Take a photo and see its climbs.</span></a>
+      <a class="tile" href="/history"><strong>History</strong><span id="history-sub">Walls you identified, kept on this phone.</span></a>
       <a class="tile editor-only" href="/capture" hidden><strong>Add reference photos</strong><span>Photograph a wall for the desk.</span></a>
       <a class="tile editor-only" href="/desk/" hidden><strong>Draw lines</strong><span>Edit route lines on reference photos.</span></a>
+      <a class="tile editor-only" href="/reports" hidden><strong>Reports</strong><span>Answers climbers flagged as wrong.</span></a>
       <a class="tile super-admin-only" href="/admin" hidden><strong>People</strong><span>Invite people and choose what they can do.</span></a>
     </nav>
     <button id="sign-out" class="link">Sign out</button>

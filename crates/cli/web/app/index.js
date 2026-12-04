@@ -7,8 +7,17 @@ async function show() {
   document.getElementById("who").textContent = me ? me.email : "";
   document.querySelectorAll(".editor-only").forEach((el) => { el.hidden = !(me && me.editor); });
   document.querySelectorAll(".super-admin-only").forEach((el) => { el.hidden = !(me && me.role === "super_admin"); });
-  if (!me) await googleButton();
+  if (!me) { await googleButton(); return; }
+  // Photos that waited for signal get identified from here too.
+  waitingQueue.onChange = (n) => {
+    document.getElementById("history-sub").textContent = n
+      ? `${n} photo${n === 1 ? "" : "s"} waiting for signal. Answers show up here.`
+      : "Walls you identified, kept on this phone.";
+  };
+  if (!queueStarted) { queueStarted = true; waitingQueue.start(); }
 }
+
+let queueStarted = false;
 
 async function googleButton() {
   const { google_client_id } = await climbid.call("/web/config");

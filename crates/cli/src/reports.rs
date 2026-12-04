@@ -1,0 +1,566 @@
+//! "This is wrong": climbers flag a bad identify answer, and crag admins and super
+//! admins review the flags at `/reports`.
+//!
+//! - `POST /web/reports` (anyone signed in): what the answer was (request id,
+//!   status, wall, climbs), where the phone was, what's wrong and a note.
+//! - `GET /web/reports` (editors): open reports, newest first; `?all=true` adds
+//!   resolved ones.
+//! - `PUT /web/reports/{id}` `{"resolved": true}` (editors): mark one done or open again.
+//! - `GET /web/reports/{id}/photo` (editors): the photo, when the climber shared it.
+//!
+//! Privacy: a report holds the answer's details, not the photo. The photo is kept
+//! only when the climber ticks "send my photo too" (`share_photo=true`), and only
+//! on a server with a keep folder for opted-in photos.
+
+use crate::serve::{ApiError, MAX_PHOTO_BYTES, Server, number};
+use crate::web::{asset, not_found, page, web, web_editor, web_user};
+use anyhow::{Context, Result};
+use axum::extract::multipart::{Multipart, MultipartRejection};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const REPORTS_HTML: &str = include_str!("../web/app/reports.html");
+const REPORTS_JS: &str = include_str!("../web/app/reports.js");
+
+/// What the climber says is wrong.
+pub const WHAT: &[&str] = &["wrong_wall", "wrong_lines", "missing_climbs", "other"];
+const MAX_NOTE_CHARS: usize = 1000;
+const MAX_CLIMBS: usize = 60;
+
+pub fn routes() -> Router<Arc<Server>> {
+    Router::new()
+        .route("/reports", get(reports_page))
+        .route(
+            "/web/reports.js",
+            get(|s| asset(s, "text/javascript", REPORTS_JS)),
+        )
+        .route("/web/reports", post(create).get(list))
+        .route("/web/reports/{id}", put(resolve))
+        .route("/web/reports/{id}/photo", get(photo))
+}
+
+/// Reports in SQLite, and shared photos as `<photos>/<id>.jpg`.
+pub struct Reports {
+    db: Mutex<Connection>,
+    /// None: photos are never kept, whatever the climber ticks.
+    photos: Option<PathBuf>,
+}
+
+/// One report as the climber sent it.
+#[derive(Debug, Default, Clone)]
+pub struct NewReport {
+    pub reporter: String,
+    pub request_id: String,
+    pub what: String,
+    pub note: String,
+    pub status: String,
+    pub area_uuid: Option<String>,
+    pub climbs: Vec<String>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
+    pub accuracy_m: Option<f64>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Report {
+    pub id: String,
+    pub created_unix: i64,
+    pub reporter: String,
+    pub request_id: String,
+    pub what: String,
+    pub note: String,
+    pub status: String,
+    pub area_uuid: Option<String>,
+    /// Filled from the pack when the server has one.
+    pub area_name: Option<String>,
+    pub climbs: Vec<ReportClimb>,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
+    pub accuracy_m: Option<f64>,
+    pub has_photo: bool,
+    pub resolved_unix: Option<i64>,
+    pub resolved_by: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct ReportClimb {
+    pub climb_uuid: String,
+    pub name: Option<String>,
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
+}
+
+fn new_id() -> Result<String> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Ids, uuids and codes: short, and nothing that could be a path or markup.
+fn token_ok(s: &str, max: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
+impl NewReport {
+    pub fn check(&self) -> Result<(), String> {
+        if !token_ok(&self.request_id, 64) {
+            return Err("request_id is missing or malformed".into());
+        }
+        if !WHAT.contains(&self.what.as_str()) {
+            return Err(format!("what must be one of {}", WHAT.join(", ")));
+        }
+        if !matches!(self.status.as_str(), "match" | "no_match" | "no_coverage") {
+            return Err("status must be match, no_match or no_coverage".into());
+        }
+        if self.note.chars().count() > MAX_NOTE_CHARS {
+            return Err(format!(
+                "the note is longer than {MAX_NOTE_CHARS} characters"
+            ));
+        }
+        if self.area_uuid.as_deref().is_some_and(|a| !token_ok(a, 80)) {
+            return Err("area_uuid is malformed".into());
+        }
+        if self.climbs.len() > MAX_CLIMBS || self.climbs.iter().any(|c| !token_ok(c, 80)) {
+            return Err("climbs is malformed".into());
+        }
+        if self.lat.is_some() != self.lng.is_some() {
+            return Err("send lat and lng together".into());
+        }
+        Ok(())
+    }
+}
+
+impl Reports {
+    /// Opens (or creates) the reports database. `photos`: where shared photos go.
+    pub fn open(db: &std::path::Path, photos: Option<PathBuf>) -> Result<Self> {
+        let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS reports (
+               id            TEXT PRIMARY KEY,
+               created_unix  INTEGER NOT NULL,
+               reporter      TEXT NOT NULL,
+               request_id    TEXT NOT NULL,
+               what          TEXT NOT NULL,
+               note          TEXT NOT NULL,
+               status        TEXT NOT NULL,
+               area_uuid     TEXT,
+               climbs        TEXT NOT NULL,
+               lat           REAL,
+               lng           REAL,
+               accuracy_m    REAL,
+               has_photo     INTEGER NOT NULL,
+               resolved_unix INTEGER,
+               resolved_by   TEXT
+             );",
+        )?;
+        Ok(Self {
+            db: Mutex::new(conn),
+            photos,
+        })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn keeps_photos(&self) -> bool {
+        self.photos.is_some()
+    }
+
+    /// Saves a checked report and, when given and this store keeps photos, its
+    /// photo. Returns the new id and whether the photo was kept.
+    pub fn add(&self, r: &NewReport, photo: Option<&[u8]>) -> Result<(String, bool)> {
+        let id = new_id()?;
+        let mut kept = false;
+        if let (Some(dir), Some(bytes)) = (&self.photos, photo) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            let tmp = dir.join(format!("{id}.jpg.tmp"));
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, dir.join(format!("{id}.jpg")))?;
+            kept = true;
+        }
+        self.conn().execute(
+            "INSERT INTO reports (id, created_unix, reporter, request_id, what, note, status,
+                                  area_uuid, climbs, lat, lng, accuracy_m, has_photo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                id,
+                now_unix(),
+                r.reporter,
+                r.request_id,
+                r.what,
+                r.note,
+                r.status,
+                r.area_uuid,
+                serde_json::to_string(&r.climbs)?,
+                r.lat,
+                r.lng,
+                r.accuracy_m,
+                kept,
+            ],
+        )?;
+        Ok((id, kept))
+    }
+
+    /// Newest first; resolved ones too when `all`.
+    pub fn list(&self, all: bool) -> Result<Vec<Report>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, created_unix, reporter, request_id, what, note, status, area_uuid,
+                    climbs, lat, lng, accuracy_m, has_photo, resolved_unix, resolved_by
+             FROM reports WHERE ?1 OR resolved_unix IS NULL
+             ORDER BY created_unix DESC, rowid DESC LIMIT 500",
+        )?;
+        let rows = stmt.query_map([all], |r| {
+            let climbs: String = r.get(8)?;
+            let climbs: Vec<String> = serde_json::from_str(&climbs).unwrap_or_default();
+            Ok(Report {
+                id: r.get(0)?,
+                created_unix: r.get(1)?,
+                reporter: r.get(2)?,
+                request_id: r.get(3)?,
+                what: r.get(4)?,
+                note: r.get(5)?,
+                status: r.get(6)?,
+                area_uuid: r.get(7)?,
+                area_name: None,
+                climbs: climbs
+                    .into_iter()
+                    .map(|climb_uuid| ReportClimb {
+                        climb_uuid,
+                        name: None,
+                    })
+                    .collect(),
+                lat: r.get(9)?,
+                lng: r.get(10)?,
+                accuracy_m: r.get(11)?,
+                has_photo: r.get(12)?,
+                resolved_unix: r.get(13)?,
+                resolved_by: r.get(14)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Marks a report resolved (or open again). False when there's no such report.
+    pub fn resolve(&self, id: &str, by: &str, resolved: bool) -> Result<bool> {
+        let n = if resolved {
+            self.conn().execute(
+                "UPDATE reports SET resolved_unix = ?2, resolved_by = ?3 WHERE id = ?1",
+                params![id, now_unix(), by],
+            )?
+        } else {
+            self.conn().execute(
+                "UPDATE reports SET resolved_unix = NULL, resolved_by = NULL WHERE id = ?1",
+                params![id],
+            )?
+        };
+        Ok(n == 1)
+    }
+
+    /// The shared photo of report `id`, if it has one.
+    pub fn photo(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let has: Option<bool> = self
+            .conn()
+            .query_row("SELECT has_photo FROM reports WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let (Some(true), Some(dir)) = (has, &self.photos) else {
+            return Ok(None);
+        };
+        match std::fs::read(dir.join(format!("{id}.jpg"))) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+fn store(st: &Server) -> Option<&Reports> {
+    web(st)?;
+    st.reports.as_deref()
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn reports_page(s: State<Arc<Server>>) -> Response {
+    if store(&s).is_none() {
+        return not_found();
+    }
+    page(s, REPORTS_HTML).await
+}
+
+#[derive(Serialize)]
+struct Created {
+    id: String,
+    photo_kept: bool,
+}
+
+async fn create(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    mp: Result<Multipart, MultipartRejection>,
+) -> Result<Response, ApiError> {
+    let Some(reports) = store(&st) else {
+        return Ok(not_found());
+    };
+    let who = web_user(&st, &headers, true)?;
+    // Shares the account's identify bucket, so a loop can't fill the table.
+    let key: [u8; 32] = Sha256::digest(format!("google:{}", who.sub).as_bytes()).into();
+    st.take(key, Instant::now())
+        .map_err(ApiError::rate_limited)?;
+    let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let mut r = NewReport {
+        reporter: who.email.clone(),
+        ..Default::default()
+    };
+    let mut share_photo = false;
+    let mut photo: Option<Vec<u8>> = None;
+    while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "photo" {
+            let bytes = field.bytes().await.map_err(ApiError::multipart)?;
+            if bytes.len() > MAX_PHOTO_BYTES {
+                return Err(ApiError::too_large());
+            }
+            photo = Some(bytes.to_vec());
+            continue;
+        }
+        let text = field.text().await.map_err(ApiError::multipart)?;
+        let t = text.trim();
+        match name.as_str() {
+            "request_id" => r.request_id = t.to_string(),
+            "what" => r.what = t.to_string(),
+            "note" => r.note = t.to_string(),
+            "status" => r.status = t.to_string(),
+            "area_uuid" if !t.is_empty() => r.area_uuid = Some(t.to_string()),
+            "climbs" => {
+                r.climbs = t
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "lat" => r.lat = Some(number("lat", t, -90.0, 90.0)?),
+            "lng" => r.lng = Some(number("lng", t, -180.0, 180.0)?),
+            "accuracy_m" => r.accuracy_m = Some(number("accuracy_m", t, 0.0, f64::MAX)?),
+            // Only an explicit "true" shares the photo.
+            "share_photo" => share_photo = t == "true",
+            _ => {} // Unknown fields are ignored, so the page can send more later.
+        }
+    }
+    r.check().map_err(ApiError::bad_request)?;
+    // Without consent the photo isn't looked at, only dropped.
+    let photo = photo.filter(|_| share_photo);
+    if let Some(p) = &photo
+        && !(p.starts_with(&[0xFF, 0xD8, 0xFF])
+            && climbid_engine_topo::photo::PhotoFacts::from_bytes(p).is_ok())
+    {
+        return Err(ApiError::bad_request("the photo must be a readable JPEG"));
+    }
+    let (id, photo_kept) = reports
+        .add(&r, photo.as_deref())
+        .map_err(ApiError::internal)?;
+    eprintln!("report {id}: {} photo={photo_kept}", r.what);
+    Ok((StatusCode::CREATED, Json(Created { id, photo_kept })).into_response())
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Serialize)]
+struct ListOut {
+    reports: Vec<Report>,
+}
+
+async fn list(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    q: Result<Query<ListQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Some(reports) = store(&st) else {
+        return Ok(not_found());
+    };
+    editor(&st, &headers, false)?;
+    let all = q.is_ok_and(|Query(q)| q.all);
+    let mut out = reports.list(all).map_err(ApiError::internal)?;
+    if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
+        for r in &mut out {
+            r.area_name = r
+                .area_uuid
+                .as_deref()
+                .and_then(|a| pack.areas.get(a))
+                .map(|a| a.name.clone());
+            for c in &mut r.climbs {
+                c.name = pack.climbs.get(&c.climb_uuid).map(|p| p.name.clone());
+            }
+        }
+    }
+    Ok(no_store(Json(ListOut { reports: out }).into_response()))
+}
+
+/// Crag admins and super admins. Reads don't need our `Origin`; writes do.
+fn editor(st: &Server, headers: &HeaderMap, write: bool) -> Result<(), ApiError> {
+    if write {
+        web_editor(st, headers)?;
+    } else if !web_user(st, headers, false)?.can_edit() {
+        return Err(ApiError::not_allowed());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    resolved: bool,
+}
+
+async fn resolve(
+    State(st): State<Arc<Server>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<Resolve>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Some(reports) = store(&st) else {
+        return Ok(not_found());
+    };
+    let who = web_editor(&st, &headers)?;
+    let Json(Resolve { resolved }) =
+        body.map_err(|_| ApiError::bad_request("send {\"resolved\": true | false}"))?;
+    if !reports
+        .resolve(&id, &who.email, resolved)
+        .map_err(ApiError::internal)?
+    {
+        return Err(ApiError::not_found("no such report"));
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn photo(
+    State(st): State<Arc<Server>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(reports) = store(&st) else {
+        return Ok(not_found());
+    };
+    editor(&st, &headers, false)?;
+    let bytes = reports
+        .photo(&id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("this report has no photo"))?;
+    let mut r = bytes.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> NewReport {
+        NewReport {
+            reporter: "friend@example.com".into(),
+            request_id: "3f9c2a7e61b04d0c".into(),
+            what: "wrong_wall".into(),
+            note: "This is the Pedestal, not the Flatiron".into(),
+            status: "match".into(),
+            area_uuid: Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10".into()),
+            climbs: vec!["6c2d1e4a-9b3f-5a7e-8c1d-2e4f6a8b0c12".into()],
+            lat: Some(43.41),
+            lng: Some(-89.71),
+            accuracy_m: Some(12.0),
+        }
+    }
+
+    #[test]
+    fn checks_what_a_climber_sends() {
+        assert_eq!(report().check(), Ok(()));
+        let bad = |f: fn(&mut NewReport)| {
+            let mut r = report();
+            f(&mut r);
+            r.check().is_err()
+        };
+        assert!(bad(|r| r.request_id.clear()));
+        assert!(bad(|r| r.request_id = "../../etc".into()));
+        assert!(bad(|r| r.what = "rude".into()));
+        assert!(bad(|r| r.status = "maybe".into()));
+        assert!(bad(|r| r.note = "x".repeat(MAX_NOTE_CHARS + 1)));
+        assert!(bad(|r| r.area_uuid = Some("<script>".into())));
+        assert!(bad(|r| r.climbs = vec!["a b".into()]));
+        assert!(bad(|r| r.lng = None));
+    }
+
+    #[test]
+    fn stores_lists_and_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Reports::open(&dir.path().join("reports.db"), Some(dir.path().join("p"))).unwrap();
+        let (a, kept) = s.add(&report(), None).unwrap();
+        assert!(!kept);
+        let (b, kept) = s.add(&report(), Some(b"\xFF\xD8\xFFjpeg")).unwrap();
+        assert!(kept);
+        let ids: Vec<_> = s.list(false).unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&a) && ids.contains(&b));
+        assert_eq!(s.photo(&a).unwrap(), None);
+        assert_eq!(
+            s.photo(&b).unwrap().as_deref(),
+            Some(&b"\xFF\xD8\xFFjpeg"[..])
+        );
+
+        assert!(s.resolve(&a, "crag@example.com", true).unwrap());
+        assert!(!s.resolve("nope", "crag@example.com", true).unwrap());
+        let open: Vec<_> = s.list(false).unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(open, std::slice::from_ref(&b));
+        let all = s.list(true).unwrap();
+        let done = all.iter().find(|r| r.id == a).unwrap();
+        assert_eq!(done.resolved_by.as_deref(), Some("crag@example.com"));
+        assert!(s.resolve(&a, "crag@example.com", false).unwrap());
+        assert_eq!(s.list(false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn without_a_photo_folder_no_photo_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Reports::open(&dir.path().join("reports.db"), None).unwrap();
+        let (id, kept) = s.add(&report(), Some(b"\xFF\xD8\xFFjpeg")).unwrap();
+        assert!(!kept);
+        assert_eq!(s.photo(&id).unwrap(), None);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1); // just the db
+    }
+}

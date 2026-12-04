@@ -45,6 +45,9 @@ const APP_CSS: &str = include_str!("../web/app/app.css");
 const COMMON_JS: &str = include_str!("../web/app/common.js");
 const INDEX_JS: &str = include_str!("../web/app/index.js");
 const IDENTIFY_JS: &str = include_str!("../web/app/identify.js");
+const HISTORY_HTML: &str = include_str!("../web/app/history.html");
+const HISTORY_JS: &str = include_str!("../web/app/history.js");
+const STORE_JS: &str = include_str!("../web/app/store.js");
 const CAPTURE_HTML: &str = include_str!("../web/app/capture.html");
 const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
 const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
@@ -110,6 +113,15 @@ pub fn routes() -> Router<Arc<Server>> {
         )
         .route(APP_HOME, get(|s| page(s, INDEX_HTML)))
         .route("/identify", get(|s| page(s, IDENTIFY_HTML)))
+        .route("/history", get(|s| page(s, HISTORY_HTML)))
+        .route(
+            "/web/history.js",
+            get(|s| asset(s, "text/javascript", HISTORY_JS)),
+        )
+        .route(
+            "/web/store.js",
+            get(|s| asset(s, "text/javascript", STORE_JS)),
+        )
         .route("/web/app.css", get(|s| asset(s, "text/css", APP_CSS)))
         .route(
             "/web/common.js",
@@ -146,6 +158,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/me", get(me))
         .route("/web/identify", post(identify))
         .merge(crate::admin::routes())
+        .merge(crate::reports::routes())
 }
 
 /// The desk at `/desk/`, when the server has one: editors only. Reads need an
@@ -645,7 +658,7 @@ mod tests {
         let s = Server::new(
             Index { references },
             &["app-key".into()],
-            o.keep_dir,
+            o.keep_dir.clone(),
             150.0,
             1,
             o.rate_per_hour,
@@ -654,7 +667,11 @@ mod tests {
         .unwrap();
         let s = if o.web {
             let origins = o.origins.iter().map(|x| x.to_string()).collect();
+            let photos = o.keep_dir.as_ref().map(|k| k.join("reports"));
+            let reports = crate::reports::Reports::open(Path::new(":memory:"), photos).unwrap();
             s.with_web(WebConfig::new(origins, CLIENT_ID.into()))
+                .unwrap()
+                .with_reports(reports)
                 .unwrap()
         } else {
             s
@@ -766,6 +783,12 @@ mod tests {
             "/web/common.js",
             "/web/index.js",
             "/web/identify.js",
+            "/history",
+            "/web/history.js",
+            "/web/store.js",
+            "/reports",
+            "/web/reports.js",
+            "/web/reports",
             "/capture",
             "/web/capture.js",
             "/web/sensors.js",
@@ -849,7 +872,14 @@ mod tests {
     #[tokio::test]
     async fn pages_have_no_inline_scripts_or_handlers() {
         // The CSP forbids them; this catches one before a browser silently drops it.
-        for html in [LANDING_HTML, INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
+        for html in [
+            LANDING_HTML,
+            INDEX_HTML,
+            IDENTIFY_HTML,
+            HISTORY_HTML,
+            include_str!("../web/app/reports.html"),
+            CAPTURE_HTML,
+        ] {
             for tag in html.split("<script").skip(1) {
                 assert!(
                     tag.trim_start().starts_with("src="),
@@ -923,11 +953,11 @@ mod tests {
             "a fixed worker reaches phones"
         );
         let shell = sw_list("SHELL");
-        for page in [APP_HOME, "/identify", "/capture"] {
+        for page in [APP_HOME, "/identify", "/history", "/capture"] {
             assert!(shell.iter().any(|p| p == page), "{page}");
         }
         // Every file the pages load is kept, and every kept path exists.
-        for html in [INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
+        for html in [INDEX_HTML, IDENTIFY_HTML, HISTORY_HTML, CAPTURE_HTML] {
             for part in html.split("=\"/").skip(1) {
                 let path = format!("/{}", &part[..part.find('"').unwrap()]);
                 if path.starts_with("/web/") || path.ends_with(".webmanifest") {
@@ -947,6 +977,7 @@ mod tests {
             "/v1/",
             "/web/identify\"",
             "/web/captures",
+            "/web/reports",
             "/desk/api/photos",
         ] {
             assert!(!SW_JS.contains(never), "{never}");
@@ -1747,8 +1778,10 @@ mod tests {
         assert!(js.contains("if (!fromLibrary && fix)"));
         assert!(js.contains("if (!fromLibrary && heading != null)"));
         // With no signal the photo waits on the phone and goes when signal is back.
-        assert!(js.contains(r#"indexedDB.open("climbid-identify", 1)"#));
-        assert!(js.contains(r#"window.addEventListener("online", flush)"#));
+        assert!(js.contains("await waitingQueue.add(item)"));
+        assert!(js.contains("await waitingQueue.start()"));
+        assert!(STORE_JS.contains(r#"indexedDB.open("climbid-identify", 2)"#));
+        assert!(STORE_JS.contains(r#"window.addEventListener("online", () => this.flush())"#));
         assert!(html.contains(r#"<p id="waiting" class="muted" hidden></p>"#));
         // Originals stay under the server's photo limit, or get shrunk.
         let limit = format!(
@@ -2865,5 +2898,202 @@ mod tests {
         assert!(index.contains(r#"<a class="tile super-admin-only" href="/admin" hidden>"#));
         let js = include_str!("../web/app/admin.js");
         assert!(js.contains("requireSignIn({ superAdmin: true })"));
+    }
+
+    // ---- "This is wrong" reports ----
+
+    fn report_req(
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        photo: Option<&[u8]>,
+        fs: &[(&str, &str)],
+    ) -> Request<Body> {
+        let (ct, body) = form(photo, fs);
+        let mut b = Request::post("/web/reports").header(header::CONTENT_TYPE, ct);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(body)).unwrap()
+    }
+
+    const REPORT: &[(&str, &str)] = &[
+        ("request_id", "3f9c2a7e61b04d0c"),
+        ("status", "match"),
+        ("what", "wrong_wall"),
+        ("note", "It's the Pedestal"),
+        ("area_uuid", AREA),
+        (
+            "climbs",
+            "6c2d1e4a-9b3f-5a7e-8c1d-2e4f6a8b0c12,local:new-one",
+        ),
+        ("lat", "43.41"),
+        ("lng", "-89.71"),
+        ("accuracy_m", "12"),
+    ];
+
+    #[tokio::test]
+    async fn anyone_signed_in_can_report_and_only_editors_review() {
+        let app = server();
+        let friend = signed_in(&app, FRIEND).await;
+        let crag = signed_in(&app, CRAG).await;
+        // Signed out, or from another site: refused.
+        let (s, _, _) = send(&app, report_req(None, Some(ORIGIN), None, REPORT)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send(&app, report_req(Some(&friend), Some(EVIL), None, REPORT)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, body) = send(&app, report_req(Some(&friend), Some(ORIGIN), None, REPORT)).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        assert_eq!(json(&body)["photo_kept"], false);
+
+        // A regular climber can't read reports.
+        let (s, _, _) = send(&app, get("/web/reports", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, _) = send(&app, get("/reports", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, h, body) = send(&app, get("/web/reports", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        let r = &json(&body)["reports"][0];
+        assert_eq!(r["id"], id.as_str());
+        assert_eq!(r["reporter"], FRIEND);
+        assert_eq!(r["what"], "wrong_wall");
+        assert_eq!(r["climbs"][1]["climb_uuid"], "local:new-one");
+        assert_eq!(r["has_photo"], false);
+
+        // Resolving: editors only, from our origin.
+        let path = format!("/web/reports/{id}");
+        let done = serde_json::json!({"resolved": true});
+        let (s, _, _) = send(
+            &app,
+            admin_req(
+                "PUT",
+                &path,
+                Some(&friend),
+                Some(ORIGIN),
+                Some(done.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, _) = send(
+            &app,
+            admin_req("PUT", &path, Some(&crag), Some(EVIL), Some(done.clone())),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, _) = send(
+            &app,
+            admin_req("PUT", &path, Some(&crag), Some(ORIGIN), Some(done.clone())),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = send(
+            &app,
+            admin_req(
+                "PUT",
+                "/web/reports/nope",
+                Some(&crag),
+                Some(ORIGIN),
+                Some(done),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (_, _, body) = send(&app, get("/web/reports", Some(&crag))).await;
+        assert_eq!(json(&body)["reports"], serde_json::json!([]));
+        let (_, _, body) = send(&app, get("/web/reports?all=true", Some(&crag))).await;
+        assert_eq!(json(&body)["reports"][0]["resolved_by"], CRAG);
+    }
+
+    #[tokio::test]
+    async fn reports_refuse_bad_fields() {
+        let app = server();
+        let friend = signed_in(&app, FRIEND).await;
+        for (k, v) in [
+            ("what", "rude"),
+            ("status", "maybe"),
+            ("request_id", "../../x"),
+            ("area_uuid", "<b>"),
+            ("lat", "123"),
+        ] {
+            let mut fs: Vec<(&str, &str)> =
+                REPORT.iter().filter(|(n, _)| *n != k).copied().collect();
+            fs.push((k, v));
+            let (s, _, body) = send(&app, report_req(Some(&friend), Some(ORIGIN), None, &fs)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{k}={v}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reports_photo_is_kept_only_when_the_climber_shares_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = build(Opts {
+            keep_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        let friend = signed_in(&app, FRIEND).await;
+        let crag = signed_in(&app, CRAG).await;
+        let photo = jpeg(7);
+        // Sent without the tick: dropped.
+        let (s, _, body) = send(
+            &app,
+            report_req(Some(&friend), Some(ORIGIN), Some(&photo), REPORT),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["photo_kept"], false);
+        let kept_dir = dir.path().join("reports");
+        assert!(!kept_dir.exists() || std::fs::read_dir(&kept_dir).unwrap().count() == 0);
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let (s, _, _) = send(&app, get(&format!("/web/reports/{id}/photo"), Some(&crag))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        // With it: kept, and only editors see it.
+        let mut fs = REPORT.to_vec();
+        fs.push(("share_photo", "true"));
+        let (s, _, body) = send(
+            &app,
+            report_req(Some(&friend), Some(ORIGIN), Some(&photo), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["photo_kept"], true);
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let path = format!("/web/reports/{id}/photo");
+        let (s, _, _) = send(&app, get(&path, Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let res = app.clone().oneshot(get(&path, Some(&crag))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&bytes[..], &photo[..]);
+
+        // A shared "photo" that isn't a JPEG is refused, and nothing is stored.
+        let (s, _, _) = send(
+            &app,
+            report_req(Some(&friend), Some(ORIGIN), Some(b"not a jpeg"), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_dir(&kept_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_identify_page_flags_wrong_answers_without_the_photo_unless_ticked() {
+        let store = STORE_JS;
+        assert!(store.contains("\"/web/reports\""));
+        // The photo is attached only inside the tick's branch.
+        let tick = store.find("if (tick.checked && entry.blob) {").unwrap();
+        let photo = store.rfind("form.append(\"photo\"").unwrap();
+        let close = tick + store[tick..].find('}').unwrap();
+        assert!(photo > tick && photo < close);
+        assert_eq!(store.matches("form.append(\"photo\"").count(), 2); // identify + report
+        for html in [IDENTIFY_HTML, HISTORY_HTML] {
+            assert!(html.contains("/web/store.js"));
+        }
     }
 }

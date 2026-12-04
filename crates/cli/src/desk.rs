@@ -117,6 +117,11 @@ impl State {
         self.pack.is_some()
     }
 
+    /// The climbid-data pack, when the server was started with one.
+    pub fn pack(&self) -> Option<&Pack> {
+        self.pack.as_ref()
+    }
+
     fn entry(&self, id: &str) -> Result<PhotoEntry, ApiError> {
         self.folder()
             .photos

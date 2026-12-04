@@ -1,0 +1,339 @@
+// What the phone keeps for the climber, in IndexedDB: photos waiting for signal,
+// and the history of walls they identified (photo, lines and climbs), so a past
+// answer opens with no signal. Nothing here leaves the phone except a waiting
+// photo, sent for identification once there's signal.
+"use strict";
+
+/** Most identifies kept in the history; the oldest go first. About 0.5 MB each. */
+const HISTORY_MAX = 60;
+/** How often to retry the waiting photos while a page is open. */
+const RETRY_MS = 30000;
+
+const store = {
+  db: null,
+
+  async open() {
+    if (this.db) return this.db;
+    try {
+      this.db = await new Promise((ok, fail) => {
+        // Version 1 had only "waiting"; version 2 adds "history".
+        const r = indexedDB.open("climbid-identify", 2);
+        r.onupgradeneeded = () => {
+          const db = r.result;
+          if (!db.objectStoreNames.contains("waiting")) db.createObjectStore("waiting", { keyPath: "id" });
+          if (!db.objectStoreNames.contains("history")) db.createObjectStore("history", { keyPath: "id" });
+        };
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => fail(r.error);
+        r.onblocked = () => fail(new Error("blocked"));
+      });
+    } catch (_) {
+      this.db = null; // private mode: nothing is kept
+    }
+    return this.db;
+  },
+
+  tx(name, mode, fn) {
+    return new Promise((ok, fail) => {
+      const t = this.db.transaction(name, mode);
+      const r = fn(t.objectStore(name));
+      t.oncomplete = () => ok(r && r.result);
+      t.onerror = () => fail(t.error);
+      t.onabort = () => fail(t.error);
+    });
+  },
+
+  async put(name, item) { if (await this.open()) await this.tx(name, "readwrite", (s) => s.put(item)); },
+  async remove(name, id) { if (await this.open()) await this.tx(name, "readwrite", (s) => s.delete(id)); },
+  async get(name, id) { return (await this.open()) ? this.tx(name, "readonly", (s) => s.get(id)) : undefined; },
+  async all(name) {
+    if (!(await this.open())) return [];
+    return (await this.tx(name, "readonly", (s) => s.getAll())).sort((a, b) => a.at - b.at);
+  },
+
+  /** Saves an answer to the history, then trims it to HISTORY_MAX. */
+  async remember(item, resp) {
+    if (!(await this.open())) return;
+    const entry = {
+      id: item.id, at: item.at, blob: item.blob, resp,
+      lat: item.lat, lng: item.lng, accuracy_m: item.accuracy_m, heading_deg: item.heading_deg,
+      fromLibrary: !!item.fromLibrary,
+    };
+    try {
+      await this.put("history", entry);
+    } catch (_) {
+      // Full: drop the oldest few and try once more.
+      for (const old of (await this.all("history")).slice(0, 5)) await this.remove("history", old.id);
+      try { await this.put("history", entry); } catch (_) { return; }
+    }
+    const all = await this.all("history");
+    for (const old of all.slice(0, Math.max(0, all.length - HISTORY_MAX))) await this.remove("history", old.id);
+  },
+};
+
+/** The form the identify endpoint takes, from a kept request. */
+function identifyForm(item) {
+  const form = new FormData();
+  form.append("photo", item.blob, "photo.jpg");
+  for (const k of ["lat", "lng", "accuracy_m", "heading_deg"]) {
+    if (item[k] != null) form.append(k, String(item[k]));
+  }
+  return form;
+}
+
+/**
+ * Sends one request. Resolves {kind: "done", resp}, {kind: "refused", error}
+ * (a retry won't help, or not yet: busy) or {kind: "offline"} (no answer at all).
+ * A done answer is saved to the history.
+ */
+async function sendIdentify(item) {
+  try {
+    const resp = await climbid.call("/web/identify", { method: "POST", body: identifyForm(item) });
+    await store.remember(item, resp);
+    return { kind: "done", resp };
+  } catch (e) {
+    if (e.status) return { kind: "refused", error: e };
+    return { kind: "offline" };
+  }
+}
+
+const waitingQueue = {
+  timer: null,
+  busy: false,
+  /** Called after each photo that was waiting gets its answer: (item, resp). */
+  onDone: null,
+  /** Called whenever the number waiting may have changed: (count). */
+  onChange: null,
+
+  async add(item) {
+    await store.put("waiting", item);
+    await this.changed();
+    this.later();
+  },
+
+  later() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), RETRY_MS);
+  },
+
+  async changed() {
+    if (this.onChange) this.onChange((await store.all("waiting")).length);
+  },
+
+  /** Sends the photos that waited for signal, oldest first. */
+  async flush() {
+    if (this.busy || !(await store.open())) return;
+    this.busy = true;
+    clearTimeout(this.timer);
+    try {
+      for (const item of await store.all("waiting")) {
+        const r = await sendIdentify(item);
+        if (r.kind === "offline") { this.later(); break; }
+        if (r.kind === "refused" && r.error.status === 503) { this.later(); break; } // busy: keep it
+        if (r.kind === "refused" && r.error.status === 401) break; // signed out: keep it for after sign-in
+        await store.remove("waiting", item.id);
+        if (r.kind === "done" && this.onDone) this.onDone(item, r.resp);
+      }
+    } finally {
+      this.busy = false;
+      await this.changed();
+    }
+  },
+
+  /** Retries now and whenever signal comes back, while this page is open. */
+  start() {
+    window.addEventListener("online", () => this.flush());
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) this.flush(); });
+    return this.flush();
+  },
+};
+
+// ---- Showing an answer: the photo with its lines, and the climbs under it ----
+
+const LINE_COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f472b6", "#facc15", "#818cf8", "#34d399", "#fb7185"];
+
+function svgEl(name, attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+/** A link to the climb on Mountain Project: its page when known, else a search. */
+function mountainProjectLink(c, areaName) {
+  const a = document.createElement("a");
+  a.className = "mp";
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  if (c.mountain_project_url && /^https:\/\/www\.mountainproject\.com\/route\/\d+$/.test(c.mountain_project_url)) {
+    a.href = c.mountain_project_url;
+    a.textContent = "Mountain Project";
+  } else {
+    // Pack names number the walls ("05: Pedestal Buttress"); Mountain Project's don't.
+    const wall = (areaName || "").replace(/^\s*\d+[.:]\s*/, "");
+    const q = [c.name, wall].filter(Boolean).join(" ");
+    a.href = `https://www.mountainproject.com/search?q=${encodeURIComponent(q)}`;
+    a.textContent = "Search Mountain Project";
+  }
+  a.addEventListener("click", (e) => e.stopPropagation()); // don't also select the line
+  return a;
+}
+
+/** Draws `resp`'s lines on `svg` and lists its climbs in `list`. */
+function drawAnswer(resp, svg, list) {
+  svg.replaceChildren();
+  list.replaceChildren();
+  resp.climbs.forEach((c, i) => {
+    const color = LINE_COLORS[i % LINE_COLORS.length];
+    const li = document.createElement("li");
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = color;
+    const text = document.createElement("span");
+    text.className = "climb";
+    const name = document.createElement("span");
+    name.textContent = c.name;
+    text.append(name);
+    if (c.grade) {
+      const g = document.createElement("span");
+      g.className = "grade";
+      g.textContent = ` ${c.grade}`;
+      text.append(g);
+    }
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = c.tier === "legend_only" ? "on this wall" : c.tier === "dashed" ? "approximate line" : "";
+    li.append(sw, text, tag, mountainProjectLink(c, resp.area_name));
+    list.append(li);
+    if (!c.line) return;
+    const pts = c.line.points.map(([x, y]) => `${x},${y}`).join(" ");
+    const dash = c.tier === "dashed" ? { "stroke-dasharray": "8 6" } : {};
+    const halo = svgEl("polyline", { points: pts, class: "halo" });
+    const line = svgEl("polyline", { points: pts, stroke: color, ...dash });
+    svg.append(halo, line);
+    const select = () => {
+      list.querySelectorAll("li").forEach((x) => x.classList.remove("selected"));
+      svg.querySelectorAll("polyline").forEach((x) => x.classList.remove("selected"));
+      li.classList.add("selected");
+      line.classList.add("selected");
+      svg.append(halo, line); // on top
+    };
+    li.addEventListener("click", select);
+    line.addEventListener("click", select);
+  });
+}
+
+/** "4:05 PM" today, else "Sat 4:05 PM", else "Nov 28". */
+function whenText(at) {
+  const d = new Date(at);
+  const now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return time;
+  if (now - d < 6 * 86400000) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** One line naming what an answer found. */
+function answerTitle(resp) {
+  if (resp.status === "match") {
+    const n = resp.climbs.length;
+    const climbs = `${n} climb${n === 1 ? "" : "s"}`;
+    return resp.area_name ? `${resp.area_name} · ${climbs}` : climbs;
+  }
+  return resp.status === "no_coverage" ? "No reference photos here yet" : "No match";
+}
+
+// ---- "This is wrong" ----
+
+const REPORT_CHOICES = [
+  ["wrong_wall", "Wrong wall"],
+  ["wrong_lines", "Lines in the wrong place"],
+  ["missing_climbs", "Climbs missing or misnamed"],
+  ["other", "Something else"],
+];
+
+/**
+ * A small form under an answer for flagging it. Sends the answer's details and,
+ * only if the climber ticks the box, the photo. `entry` is a history entry.
+ */
+function reportForm(entry) {
+  const box = document.createElement("form");
+  box.className = "field report";
+  const legend = document.createElement("p");
+  legend.className = "muted";
+  legend.textContent = "What's wrong? Crag admins see this and fix the reference photos.";
+  box.append(legend);
+  REPORT_CHOICES.forEach(([value, label], i) => {
+    const l = document.createElement("label");
+    l.className = "choice";
+    const r = document.createElement("input");
+    r.type = "radio";
+    r.name = "what";
+    r.value = value;
+    r.checked = i === 0;
+    l.append(r, ` ${label}`);
+    box.append(l);
+  });
+  const note = document.createElement("textarea");
+  note.name = "note";
+  note.maxLength = 1000;
+  note.rows = 2;
+  note.placeholder = "Optional: what is it really? (e.g. \"this is the Pedestal\")";
+  const share = document.createElement("label");
+  share.className = "choice";
+  const tick = document.createElement("input");
+  tick.type = "checkbox";
+  tick.name = "share_photo";
+  share.append(tick, " Also send my photo. It's kept to improve ClimbID. Without this, only the match details and your location are sent.");
+  const send = document.createElement("button");
+  send.type = "submit";
+  send.className = "button primary";
+  send.textContent = "Send report";
+  const status = document.createElement("p");
+  status.className = "muted";
+  status.setAttribute("role", "status");
+  box.append(note, share, send, status);
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const resp = entry.resp;
+    const form = new FormData();
+    form.append("request_id", resp.request_id);
+    form.append("status", resp.status);
+    form.append("what", box.querySelector("input[name=what]:checked").value);
+    form.append("note", note.value);
+    if (resp.area_uuid) form.append("area_uuid", resp.area_uuid);
+    form.append("climbs", resp.climbs.map((c) => c.climb_uuid).join(","));
+    for (const k of ["lat", "lng", "accuracy_m"]) if (entry[k] != null) form.append(k, String(entry[k]));
+    if (tick.checked && entry.blob) {
+      form.append("share_photo", "true");
+      form.append("photo", entry.blob, "photo.jpg");
+    }
+    send.disabled = true;
+    status.textContent = "Sending…";
+    try {
+      const out = await climbid.call("/web/reports", { method: "POST", body: form });
+      entry.reported = true;
+      await store.put("history", entry).catch(() => {});
+      box.replaceChildren(Object.assign(document.createElement("p"), {
+        className: "muted",
+        textContent: `Thanks, report sent${out.photo_kept ? " with your photo" : ""}.`,
+      }));
+    } catch (err) {
+      send.disabled = false;
+      status.textContent = err.status ? `Couldn't send: ${err.message}` : "No signal. Try again from History when you have a bar.";
+    }
+  });
+  return box;
+}
+
+/** A "This is wrong" button that opens the form once, inside `slot`. */
+function reportButton(entry, slot) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "link report-open";
+  b.textContent = entry.reported ? "Reported. Send another report" : "This is wrong";
+  b.addEventListener("click", () => {
+    b.hidden = true;
+    slot.append(reportForm(entry));
+  });
+  return b;
+}

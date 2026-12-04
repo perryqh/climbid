@@ -22,6 +22,7 @@ use axum::{Extension, Json, Router};
 use climbid_engine_project::identify::{Candidate, Identification, Index, identify};
 use climbid_engine_project::matcher::{Extracted, Kind};
 use climbid_engine_project::transfer::{Params, Tier};
+use climbid_engine_topo::pack::Pack;
 use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -63,6 +64,8 @@ pub struct Server {
     pub(crate) desk: Option<Arc<crate::desk::State>>,
     /// Where the capture page's photos go, when configured: needs the desk.
     pub(crate) captures: Option<Arc<crate::capture::Store>>,
+    /// "This is wrong" reports, when configured: needs the web pages.
+    pub(crate) reports: Option<Arc<crate::reports::Reports>>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -107,6 +110,7 @@ impl Server {
             web: None,
             desk: None,
             captures: None,
+            reports: None,
         })
     }
 
@@ -128,6 +132,14 @@ impl Server {
         );
         let hook = index_updater(self.index.clone(), self.slots.clone(), cache);
         self.desk = Some(Arc::new(desk.with_history().with_on_save(hook)));
+        Ok(self)
+    }
+
+    /// Turns on "This is wrong" reports from the identify page, and the review
+    /// page at `/reports` for crag admins and super admins.
+    pub fn with_reports(mut self, reports: crate::reports::Reports) -> Result<Self> {
+        anyhow::ensure!(self.web.is_some(), "reports need the web pages");
+        self.reports = Some(Arc::new(reports));
         Ok(self)
     }
 
@@ -358,7 +370,7 @@ impl ApiError {
     }
     /// Over the key's hourly allowance. The contract has no 429 yet, so this is a 503
     /// `busy` too, with the wait until the next request is allowed.
-    fn rate_limited(wait_s: u32) -> Self {
+    pub(crate) fn rate_limited(wait_s: u32) -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "busy",
@@ -429,7 +441,7 @@ impl Form {
     }
 }
 
-fn number(name: &str, text: &str, min: f64, max: f64) -> Result<f64, ApiError> {
+pub(crate) fn number(name: &str, text: &str, min: f64, max: f64) -> Result<f64, ApiError> {
     let v: f64 = text
         .trim()
         .parse()
@@ -488,8 +500,14 @@ pub struct IdentifyResponse {
     pub status: &'static str,
     pub image: ImageSize,
     pub area_uuid: Option<String>,
+    /// The wall's name, from the pack (contract 1.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area_name: Option<String>,
     pub climbs: Vec<ClimbOut>,
     pub suggestions: Vec<SuggestionOut>,
+    /// When nothing matched, what to change in the next photo (contract 1.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retake: Option<&'static str>,
     pub photo_kept: bool,
 }
 
@@ -497,6 +515,9 @@ pub struct IdentifyResponse {
 #[derive(Debug, Serialize)]
 pub struct SuggestionOut {
     pub area_uuid: String,
+    /// The wall's name, from the pack (contract 1.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -511,6 +532,12 @@ pub struct ClimbOut {
     pub name: String,
     pub tier: &'static str,
     pub line: Option<LineOut>,
+    /// YDS grade, from the pack (contract 1.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<String>,
+    /// The climb's Mountain Project page, when the pack has its id (contract 1.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mountain_project_url: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -568,6 +595,8 @@ pub fn shape(id: &Identification, radius_m: f64) -> Shaped {
                 name: p.climb_name.clone(),
                 tier,
                 line,
+                grade: None,
+                mountain_project_url: None,
             }
         })
         .collect();
@@ -579,6 +608,7 @@ pub fn shape(id: &Identification, radius_m: f64) -> Shaped {
         {
             suggestions.push(SuggestionOut {
                 area_uuid: a.clone(),
+                name: None,
             });
         }
     }
@@ -588,6 +618,56 @@ pub fn shape(id: &Identification, radius_m: f64) -> Shaped {
         climbs,
         suggestions,
     }
+}
+
+/// Fills in what the pack knows: the wall's name, each climb's grade and
+/// Mountain Project page, and the names of "not sure" walls.
+pub fn enrich(resp: &mut IdentifyResponse, pack: &Pack) {
+    let area_name = |uuid: &str| pack.areas.get(uuid).map(|a| a.name.clone());
+    resp.area_name = resp.area_uuid.as_deref().and_then(area_name);
+    for c in &mut resp.climbs {
+        c.grade = pack.climbs.get(&c.climb_uuid).and_then(|p| p.grade.clone());
+        c.mountain_project_url = pack.climb_url(&c.climb_uuid);
+    }
+    for s in &mut resp.suggestions {
+        s.name = area_name(&s.area_uuid);
+    }
+}
+
+/// Below this many keypoints the photo holds little rock texture: mostly sky,
+/// trees or blur.
+const FEW_FEATURES: usize = 400;
+/// A fix worse than this may put the phone at the wrong wall.
+const POOR_ACCURACY_M: f64 = 75.0;
+
+/// What to change in the next photo when nothing matched, as a code the page
+/// turns into words. None for a match, and for `no_coverage` with a good fix
+/// (a retake won't help: there's nothing to match yet).
+pub fn retake_hint(
+    status: &str,
+    unsure: bool,
+    features: usize,
+    gps: Option<[f64; 2]>,
+    accuracy_m: Option<f64>,
+) -> Option<&'static str> {
+    if status == "match" {
+        return None;
+    }
+    if features < FEW_FEATURES {
+        return Some("more_rock");
+    }
+    if unsure {
+        return Some("step_back");
+    }
+    if gps.is_none() {
+        return Some("no_location");
+    }
+    if status == "no_coverage" {
+        return accuracy_m
+            .is_some_and(|a| a > POOR_ACCURACY_M)
+            .then_some("poor_location");
+    }
+    Some("different_angle")
 }
 
 fn request_id() -> String {
@@ -723,6 +803,7 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let query = Extracted::from_bytes(photo, Kind::Xfeat)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    let features = query.len();
     let index = st.index.read().unwrap_or_else(|e| e.into_inner());
     let id = identify(
         &index,
@@ -738,6 +819,13 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         climbs,
         suggestions,
     } = shape(&id, st.radius_m);
+    let retake = retake_hint(
+        status,
+        !suggestions.is_empty(),
+        features,
+        gps.or(facts.gps),
+        form.accuracy_m,
+    );
     let mut resp = IdentifyResponse {
         request_id,
         status,
@@ -746,10 +834,15 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
             height: facts.height,
         },
         area_uuid,
+        area_name: None,
         climbs,
         suggestions,
+        retake,
         photo_kept: false,
     };
+    if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
+        enrich(&mut resp, pack);
+    }
     if form.keep_photo
         && let Some(dir) = &st.keep_dir
     {
@@ -1035,8 +1128,10 @@ pub(crate) mod tests {
                 height: 4,
             },
             area_uuid: s.area_uuid,
+            area_name: None,
             climbs: s.climbs,
             suggestions: s.suggestions,
+            retake: None,
             photo_kept: false,
         })
         .unwrap();
@@ -1052,6 +1147,124 @@ pub(crate) mod tests {
                 {"area_uuid": "7e6d5c4b-3a2f-5e1d-8c9b-0a1f2e3d4c5b"}
             ])
         );
+    }
+
+    #[test]
+    fn the_pack_names_walls_and_links_climbs_to_mountain_project() {
+        use climbid_engine_topo::pack::testing::*;
+        let mut pack = Pack::from_connection(&connection()).unwrap();
+        pack.mountain_project
+            .insert(BIG_FLAT_IRON.into(), "105732012".into());
+        let climb = |uuid: &str| ClimbOut {
+            climb_uuid: uuid.into(),
+            name: "From the sidecar".into(),
+            tier: "legend_only",
+            line: None,
+            grade: None,
+            mountain_project_url: None,
+        };
+        let mut resp = IdentifyResponse {
+            request_id: "r".into(),
+            status: "match",
+            image: ImageSize {
+                width: 3,
+                height: 4,
+            },
+            area_uuid: Some(FLATIRON.into()),
+            area_name: None,
+            climbs: vec![
+                climb(BIG_FLAT_IRON),
+                climb(THE_FLATIRON),
+                climb("local:new"),
+            ],
+            suggestions: vec![],
+            retake: None,
+            photo_kept: false,
+        };
+        enrich(&mut resp, &pack);
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_fits("IdentifyResponse", &v);
+        assert_eq!(v["area_name"], "4. Flatiron");
+        assert_eq!(
+            v["climbs"][0]["mountain_project_url"],
+            "https://www.mountainproject.com/route/105732012"
+        );
+        assert_eq!(v["climbs"][0]["grade"], "5.4");
+        // No id in the pack, or a climb the pack doesn't list: no link, no grade.
+        assert!(v["climbs"][1].get("mountain_project_url").is_none());
+        assert_eq!(v["climbs"][1]["grade"], "5.6");
+        assert!(v["climbs"][2].get("grade").is_none());
+
+        resp.status = "no_match";
+        resp.area_uuid = None;
+        resp.climbs.clear();
+        resp.suggestions = vec![
+            SuggestionOut {
+                area_uuid: PEDESTAL.into(),
+                name: None,
+            },
+            SuggestionOut {
+                area_uuid: "not-in-the-pack".into(),
+                name: None,
+            },
+        ];
+        enrich(&mut resp, &pack);
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_fits("IdentifyResponse", &v);
+        assert!(v.get("area_name").is_none());
+        assert_eq!(
+            v["suggestions"],
+            serde_json::json!([
+                {"area_uuid": PEDESTAL, "name": "05: Pedestal Buttress"},
+                {"area_uuid": "not-in-the-pack"}
+            ])
+        );
+    }
+
+    #[test]
+    fn retake_hints_say_what_to_change() {
+        let fix = Some(AT);
+        let many = 2000;
+        assert_eq!(retake_hint("match", false, 10, None, None), None);
+        assert_eq!(
+            retake_hint("no_match", false, 120, fix, None),
+            Some("more_rock")
+        );
+        assert_eq!(
+            retake_hint("no_match", true, many, fix, None),
+            Some("step_back")
+        );
+        assert_eq!(
+            retake_hint("no_match", false, many, None, None),
+            Some("no_location")
+        );
+        assert_eq!(
+            retake_hint("no_coverage", false, many, fix, Some(300.0)),
+            Some("poor_location")
+        );
+        // Nothing near a good fix: a retake won't help.
+        assert_eq!(
+            retake_hint("no_coverage", false, many, fix, Some(8.0)),
+            None
+        );
+        assert_eq!(
+            retake_hint("no_match", false, many, fix, Some(8.0)),
+            Some("different_angle")
+        );
+        // Every code is one the contract lists.
+        for code in [
+            "more_rock",
+            "step_back",
+            "no_location",
+            "poor_location",
+            "different_angle",
+        ] {
+            let v = serde_json::json!({
+                "request_id": "r", "status": "no_match", "image": {"width": 1, "height": 1},
+                "area_uuid": null, "climbs": [], "suggestions": [], "retake": code, "photo_kept": false
+            });
+            assert_fits("IdentifyResponse", &v);
+        }
     }
 
     #[tokio::test]
