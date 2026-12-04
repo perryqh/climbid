@@ -10,38 +10,70 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only by default: pull-request runs only test and build. Only the publish
+# job, which runs for pushes to main, may write releases.
 permissions:
-  contents: write
+  contents: read
 
 # One deploy at a time; a newer push waits rather than cancelling one mid-install.
 concurrency:
   group: server-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    env:
-      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release --workspace
-      - run: cargo build --release -p climbid-engine
-      - name: Publish server-latest
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # rustup reads rust-toolchain.toml, so the shipped binary is built with the
+      # same pinned toolchain ci.yml tests with.
+      - name: Install pinned toolchain
+        run: rustup toolchain install || rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --release --workspace --locked
+      - run: cargo build --release -p climbid-engine --locked
+      - name: Name the binary
         run: |
           cp target/release/climbid-engine climbid-engine-x86_64-linux
           sha256sum climbid-engine-x86_64-linux > climbid-engine-x86_64-linux.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server
+          path: |
+            climbid-engine-x86_64-linux
+            climbid-engine-x86_64-linux.sha256
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: server
+      - name: Check the binary
+        run: sha256sum -c climbid-engine-x86_64-linux.sha256 && chmod +x climbid-engine-x86_64-linux
+      - name: Publish server-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh release view server-latest >/dev/null 2>&1 || \
             gh release create server-latest --title "Server (latest main)" --notes "Built from main by the server workflow." --prerelease
           gh release upload server-latest climbid-engine-x86_64-linux climbid-engine-x86_64-linux.sha256 --clobber
           gh release edit server-latest --notes "Built from ${GITHUB_SHA} by the server workflow."
       - name: Deploy to the Droplet
-        if: github.ref == 'refs/heads/main' && env.DEPLOY_HOST != ''
+        if: env.DEPLOY_HOST != ''
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
