@@ -21,3 +21,4 @@ serde_json.workspace = true
 testing = []
 
 [dev-dependencies]
+climbid-engine-topo = { path = "../topo", features = ["testing"] }
