@@ -35,10 +35,17 @@ async function onCredential(resp) {
   }
 }
 
-document.getElementById("sign-out").addEventListener("click", async () => {
-  await climbid.call("/web/session", { method: "DELETE" });
+async function signOut(path) {
+  await climbid.call(path, { method: "DELETE" });
   if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
   await show();
+}
+
+document.getElementById("sign-out").addEventListener("click", () => signOut("/web/session"));
+document.getElementById("sign-out-everywhere").addEventListener("click", () => {
+  if (confirm("Sign out of ClimbID on every device, including the app?")) {
+    signOut("/web/session?everywhere=true");
+  }
 });
 
 show();

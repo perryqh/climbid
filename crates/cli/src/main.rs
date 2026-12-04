@@ -6,6 +6,7 @@
 //! - `climbid-engine identify <photo>`: find which reference photo a new photo shows and draw its lines.
 //! - `climbid-engine eval-identify <photos>`: measure false matches and answer rate.
 //! - `climbid-engine serve`: the identify API the app calls (`POST /v1/identify`).
+//! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
 
 mod auth;
 mod capture;
@@ -151,6 +152,10 @@ enum Command {
         /// SQLite file holding sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
+        /// Days a sign-in session may go unused before it ends.
+        #[arg(long, default_value_t = auth::SESSION_MAX_IDLE.as_secs() / 86_400,
+              value_parser = clap::value_parser!(u64).range(1..=3650))]
+        session_max_idle_days: u64,
         /// Requests each API key may make per hour, after a burst of 10. 0: no limit.
         #[arg(long, default_value_t = 120)]
         rate_per_hour: u32,
@@ -158,6 +163,14 @@ enum Command {
         host: String,
         #[arg(long, default_value_t = 8080)]
         port: u16,
+    },
+    /// List or end sign-in sessions. Safe to run while `serve` is running.
+    Sessions {
+        /// SQLite file holding sign-in sessions (as for `serve`).
+        #[arg(long, default_value = "accounts.db")]
+        accounts_db: PathBuf,
+        #[command(subcommand)]
+        action: SessionsAction,
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
@@ -175,6 +188,16 @@ enum Command {
         #[arg(long, default_value_t = 8787)]
         port: u16,
     },
+}
+
+#[derive(Subcommand)]
+enum SessionsAction {
+    /// Live sessions per email, most recently used first (counting sessions idle
+    /// longer than the default limit as ended).
+    List,
+    /// End every session of an email, on every device (for a lost phone or a
+    /// leaked token). The account can sign in again while its email is invited.
+    Revoke { email: String },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -297,6 +320,7 @@ fn main() -> anyhow::Result<()> {
             pack,
             captures,
             accounts_db,
+            session_max_idle_days,
             host,
             port,
         } => {
@@ -341,7 +365,10 @@ fn main() -> anyhow::Result<()> {
                     &accounts_db,
                     &auth::read_emails_file(file)?,
                     &editor_emails,
-                )?;
+                )?
+                .with_max_idle(std::time::Duration::from_secs(
+                    session_max_idle_days * 86_400,
+                ));
                 println!(
                     "Google sign-in on: {} invited email(s), {} editor(s)",
                     accounts.allowed_count(),
@@ -396,6 +423,42 @@ fn main() -> anyhow::Result<()> {
                 (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
             };
             tokio::runtime::Runtime::new()?.block_on(serve::serve(server, &host, port))
+        }
+        Command::Sessions {
+            accounts_db,
+            action,
+        } => {
+            anyhow::ensure!(
+                accounts_db.exists(),
+                "{} doesn't exist; pass --accounts-db",
+                accounts_db.display()
+            );
+            // The allowlist doesn't matter here: these commands read and delete rows.
+            let accounts = auth::Accounts::open(&accounts_db, &[], &[])?;
+            match action {
+                SessionsAction::List => {
+                    let rows = accounts.summaries()?;
+                    if rows.is_empty() {
+                        println!("No live sessions.");
+                    }
+                    for r in rows {
+                        let ago_days = (std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)?
+                            .as_secs() as i64
+                            - r.last_used_unix)
+                            / 86_400;
+                        println!(
+                            "{}  {} session(s)  last used {} day(s) ago",
+                            r.email, r.sessions, ago_days
+                        );
+                    }
+                }
+                SessionsAction::Revoke { email } => {
+                    let n = accounts.revoke_email(&email)?;
+                    println!("Ended {n} session(s) for {}", email.trim().to_lowercase());
+                }
+            }
+            Ok(())
         }
         Command::Desk {
             photos,
