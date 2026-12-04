@@ -1,9 +1,9 @@
 // Browser test for /suggest/: the desk cut down to the one photo a climber just
 // identified. The photo and the answer come from the phone's identify history
 // (IndexedDB), and nothing is sent until the climber agrees to keep the photo.
-// The server is faked with Playwright routes, so this needs only crates/cli/web.
+// The server is faked with Playwright routes, so this needs only crates/server/web.
 //
-//   node crates/cli/web/tests/suggest_page.cjs
+//   node crates/server/web/tests/suggest_page.cjs
 'use strict';
 
 const assert = require('node:assert/strict');

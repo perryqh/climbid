@@ -56,10 +56,10 @@ jobs:
           npm install --no-save --no-package-lock playwright@1.63.0
           npx playwright install --with-deps chromium
       - name: Desk touch tests
-        run: node crates/cli/web/tests/desk_touch.cjs
+        run: node crates/server/web/tests/desk_touch.cjs
       - name: Desk photo name, delete and restore tests
-        run: node crates/cli/web/tests/desk_photos.cjs
+        run: node crates/server/web/tests/desk_photos.cjs
       - name: Suggest page (one photo, consent before sending) tests
-        run: node crates/cli/web/tests/suggest_page.cjs
+        run: node crates/server/web/tests/suggest_page.cjs
       - name: Invite links (people page and /join) tests
-        run: node crates/cli/web/tests/invite_links.cjs
+        run: node crates/server/web/tests/invite_links.cjs

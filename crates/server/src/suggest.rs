@@ -742,8 +742,8 @@ fn spread_now(
     only: Option<&[String]>,
     set_aside: bool,
 ) -> Result<Vec<Spread>> {
-    use climbid_engine_project::canonical::{Carried, carry};
-    use climbid_engine_project::identify::Reference;
+    use climbid_engine_matcher::canonical::{Carried, carry};
+    use climbid_engine_matcher::identify::Reference;
     let (Some(desk), Some(cache)) = (st.desk.as_ref(), st.cache.as_ref()) else {
         return Ok(vec![]);
     };

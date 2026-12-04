@@ -1,8 +1,8 @@
 // Browser tests for naming, deleting and restoring photos on the desk. The
 // server is faked with Playwright routes that keep state like the real one, so
-// this needs only the files in crates/cli/web.
+// this needs only the files in crates/server/web.
 //
-//   node crates/cli/web/tests/desk_photos.cjs
+//   node crates/server/web/tests/desk_photos.cjs
 //
 // Needs the `playwright` package and its Chromium (CI installs both).
 'use strict';

@@ -6,7 +6,7 @@ A climber photographs a wall or boulder. The web app (installable on a phone's h
 
 ## What lives here
 
-- **The web app**: landing page, sign-in, identify, capture and the desk, served by the same binary (`crates/cli/web`).
+- **The web app**: landing page, sign-in, identify, capture and the desk, served by the same binary (`crates/server/web`).
 - **Reference photos** captured on the web capture page (or imported from the retired Android app's Edit Mode exports), with their GPS, heading, shot type and climb tags.
 - **Desk annotation tool** for drawing each climb's line on reference photos.
 - **Index build:** global descriptors and local features for every reference photo.
@@ -24,12 +24,13 @@ A climber photographs a wall or boulder. The web app (installable on a phone's h
 | Path | What |
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a climbid-data `pack.db` |
-| `crates/project` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
-| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (the identify API) |
+| `crates/matcher` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
+| `crates/server` | The identify API and the web app's routes: sign-in, roles, invites, desk, capture, suggestions, reports, rate limits |
+| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (runs `crates/server`) |
 | `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus a pinned copy of climbid-data's `pack-v2.sql`. Tests check against them |
-| `crates/cli/web` | The desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
+| `crates/server/web` | The web app's pages (`app/`) and the desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
 | `docs/annotation-format.md` | The sidecar format and what the check enforces |
 
 ## Checks
@@ -80,7 +81,7 @@ For every pair of annotated photos that share a climb, this projects the climb's
 
 Matching uses XFeat by default (`--matcher xfeat`). `--matcher brief` runs the older FAST + BRIEF baseline, which is fast but falls apart across real changes in viewpoint and light.
 
-XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/project/models/LICENSE-xfeat`. `crates/project/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
+XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/matcher/models/LICENSE-xfeat`. `crates/matcher/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
 
 ## Identifying a wall from one photo
 
@@ -166,7 +167,7 @@ deploy/import-field-export.sh <ip> field_export.zip   # put an Android Edit Mode
 
 ## Web app
 
-With `--web-origin https://climbid.app` (plus Google sign-in) the same server also serves a small web app: the public landing page at `/`, the sign-in page at `/app`, and web identify at `/identify`. It is plain HTML, CSS and JavaScript in `crates/cli/web/app/` (the landing page is `landing.html`), embedded in the binary. The landing page is public, so it says nothing about how identify works; a test checks it for engine terms. The browser keeps its session in an `HttpOnly`, `SameSite=Strict` cookie, and every request that changes something must carry an `Origin` from `--web-origin`. `--editors` lists the invited emails to add as crag admins.
+With `--web-origin https://climbid.app` (plus Google sign-in) the same server also serves a small web app: the public landing page at `/`, the sign-in page at `/app`, and web identify at `/identify`. It is plain HTML, CSS and JavaScript in `crates/server/web/app/` (the landing page is `landing.html`), embedded in the binary. The landing page is public, so it says nothing about how identify works; a test checks it for engine terms. The browser keeps its session in an `HttpOnly`, `SameSite=Strict` cookie, and every request that changes something must carry an `Origin` from `--web-origin`. `--editors` lists the invited emails to add as crag admins.
 
 **Roles.** Each invited person has one role, checked on the server on every request:
 

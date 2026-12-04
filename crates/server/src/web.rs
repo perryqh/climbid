@@ -675,7 +675,7 @@ pub(crate) mod tests {
     use crate::serve::tests::{AT, assert_fits, fields, form, jpeg, near, reference};
     use axum::body::Body;
     use axum::http::Request;
-    use climbid_engine_project::identify::Index;
+    use climbid_engine_matcher::identify::Index;
     use climbid_engine_topo::photo::PhotoFacts;
     use http_body_util::BodyExt;
     use std::path::{Path, PathBuf};

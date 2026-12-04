@@ -1,10 +1,10 @@
 //! Sanity check on a real photo: warp it with a known perspective change, then see
 //! whether matching + RANSAC recovers the warp.
-//! `cargo run --release -p climbid-engine-project --example warp_check -- photo.jpg`
-use climbid_engine_project::features::load_upright;
-use climbid_engine_project::homography::{Homography, ransac};
-use climbid_engine_project::matcher::{Extracted, Kind, match_pair};
-use climbid_engine_project::transfer::Params;
+//! `cargo run --release -p climbid-engine-matcher --example warp_check -- photo.jpg`
+use climbid_engine_matcher::features::load_upright;
+use climbid_engine_matcher::homography::{Homography, ransac};
+use climbid_engine_matcher::matcher::{Extracted, Kind, match_pair};
+use climbid_engine_matcher::transfer::Params;
 use image::DynamicImage;
 use imageproc::geometric_transformations::{Border, Interpolation, Projection, warp};
 use nalgebra::Matrix3;

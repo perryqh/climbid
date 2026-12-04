@@ -1,0 +1,23 @@
+//! The identify API and the web app at climbid.app, served by `climbid-engine serve`.
+//!
+//! - [`serve`]: the server, the identify API (`POST /v1/identify`) and the router.
+//! - [`web`]: the web app pages and their routes (`web/app/`).
+//! - [`auth`]: Google sign-in, sessions, accounts and roles.
+//! - [`invites`]: invite links.
+//! - [`admin`]: the people page for super admins.
+//! - [`desk`]: drawing route lines on reference photos (`web/desk.*`).
+//! - [`capture`]: reference photos uploaded from the web capture page.
+//! - [`suggest`]: lines suggested by everyone, and canonical lines.
+//! - [`reports`]: problem reports from climbers.
+//! - [`limit`]: rate limits.
+
+pub mod admin;
+pub mod auth;
+pub mod capture;
+pub mod desk;
+pub mod invites;
+pub mod limit;
+pub mod reports;
+pub mod serve;
+pub mod suggest;
+pub mod web;

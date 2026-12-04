@@ -1,9 +1,9 @@
 // Browser test for invite links: a super admin makes, copies and turns off a
 // link on the people page, and a friend opens /join#<code> and signs in with it.
 // The server and Google's sign-in script are faked with Playwright routes, so
-// this needs only crates/cli/web.
+// this needs only crates/server/web.
 //
-//   node crates/cli/web/tests/invite_links.cjs
+//   node crates/server/web/tests/invite_links.cjs
 'use strict';
 
 const assert = require('node:assert/strict');
