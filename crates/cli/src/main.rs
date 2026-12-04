@@ -7,7 +7,9 @@
 //! - `climbid-engine eval-identify <photos>`: measure false matches and answer rate.
 //! - `climbid-engine serve`: the identify API the app calls (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
+//! - `climbid-engine users list|set|remove`: see and change who is invited, and their roles.
 
+mod admin;
 mod auth;
 mod capture;
 mod check;
@@ -131,11 +133,14 @@ enum Command {
         /// (repeat for more than one). Turns on POST /v1/session.
         #[arg(long)]
         google_client_id: Vec<String>,
-        /// Emails allowed to sign in with Google, one per line (# comments allowed).
+        /// Emails to invite with Google sign-in, one per line (# comments allowed).
+        /// Only adds people not yet in --accounts-db, as regular; after that, super
+        /// admins manage people at /admin (or `climbid-engine users`).
         #[arg(long)]
         allowed_emails: Option<PathBuf>,
-        /// Invited emails that may also change the reference set (web desk and
-        /// capture), one per line. Without it nobody can edit from the web.
+        /// Emails from --allowed-emails to add as crag admins (desk and capture), one
+        /// per line. Only adds people not yet in --accounts-db; while nobody is a
+        /// super admin, these become super admins instead.
         #[arg(long)]
         editors: Option<PathBuf>,
         /// Origin the web app is served from, e.g. https://climbid.app (repeat for
@@ -150,7 +155,7 @@ enum Command {
         /// a field export. Read alongside --photos. Ignored without the web app.
         #[arg(long)]
         captures: Option<PathBuf>,
-        /// SQLite file holding sign-in sessions.
+        /// SQLite file holding invited people, their roles and sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
         /// Days a sign-in session may go unused before it ends.
@@ -172,6 +177,15 @@ enum Command {
         accounts_db: PathBuf,
         #[command(subcommand)]
         action: SessionsAction,
+    },
+    /// List invited people, or change their roles, from the server (super admins do
+    /// the same on the web at /admin). Safe to run while `serve` is running.
+    Users {
+        /// SQLite file holding people and sessions (as for `serve`).
+        #[arg(long, default_value = "accounts.db")]
+        accounts_db: PathBuf,
+        #[command(subcommand)]
+        action: UsersAction,
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
@@ -199,6 +213,16 @@ enum SessionsAction {
     /// End every session of an email, on every device (for a lost phone or a
     /// leaked token). The account can sign in again while its email is invited.
     Revoke { email: String },
+}
+
+#[derive(Subcommand)]
+enum UsersAction {
+    /// Everyone invited, with their role.
+    List,
+    /// Invite an email, or change its role: super_admin, crag_admin or regular.
+    Set { email: String, role: auth::Role },
+    /// Remove an email: it can't sign in, and its sessions end.
+    Remove { email: String },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -370,11 +394,23 @@ fn main() -> anyhow::Result<()> {
                 .with_max_idle(std::time::Duration::from_secs(
                     session_max_idle_days * 86_400,
                 ));
-                println!(
-                    "Google sign-in on: {} invited email(s), {} editor(s)",
-                    accounts.allowed_count(),
-                    accounts.editor_count()
-                );
+                let seeded = accounts.seeded();
+                if seeded.added > 0 {
+                    println!(
+                        "added {} invited email(s) from the config files",
+                        seeded.added
+                    );
+                }
+                for e in &seeded.first_super_admins {
+                    println!("no super admin yet: made editor {e} one");
+                }
+                let counts = accounts
+                    .role_counts()?
+                    .iter()
+                    .map(|(r, n)| format!("{n} {r}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("Google sign-in on: {counts}");
                 Some((auth::GoogleVerifier::new(google_client_id)?, accounts))
             };
             let server = serve::Server::new(
@@ -434,7 +470,7 @@ fn main() -> anyhow::Result<()> {
                 "{} doesn't exist; pass --accounts-db",
                 accounts_db.display()
             );
-            // The allowlist doesn't matter here: these commands read and delete rows.
+            // No config files here: these commands only read and delete sessions.
             let accounts = auth::Accounts::open(&accounts_db, &[], &[])?;
             match action {
                 SessionsAction::List => {
@@ -457,6 +493,37 @@ fn main() -> anyhow::Result<()> {
                 SessionsAction::Revoke { email } => {
                     let n = accounts.revoke_email(&email)?;
                     println!("Ended {n} session(s) for {}", email.trim().to_lowercase());
+                }
+            }
+            Ok(())
+        }
+        Command::Users {
+            accounts_db,
+            action,
+        } => {
+            anyhow::ensure!(
+                accounts_db.exists(),
+                "{} doesn't exist; pass --accounts-db",
+                accounts_db.display()
+            );
+            let accounts = auth::Accounts::open(&accounts_db, &[], &[])?;
+            match action {
+                UsersAction::List => {
+                    let users = accounts.users()?;
+                    if users.is_empty() {
+                        println!("Nobody is invited.");
+                    }
+                    for u in users {
+                        println!("{}  {}  (set by {})", u.email, u.role, u.updated_by);
+                    }
+                }
+                UsersAction::Set { email, role } => {
+                    let email = accounts.set_role("cli", &email, role)?;
+                    println!("{email} is now {role}");
+                }
+                UsersAction::Remove { email } => {
+                    let email = accounts.remove_user("cli", &email)?;
+                    println!("Removed {email} and ended their sessions");
                 }
             }
             Ok(())

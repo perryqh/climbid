@@ -315,6 +315,23 @@ impl ApiError {
             retry_after: None,
         }
     }
+    /// Signed in, but the account's role doesn't allow this.
+    pub(crate) fn forbidden(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "not_allowed",
+            message: m.into(),
+            retry_after: None,
+        }
+    }
+    pub(crate) fn not_found(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: m.into(),
+            retry_after: None,
+        }
+    }
     pub(crate) fn unauthorized() -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,

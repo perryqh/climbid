@@ -6,7 +6,9 @@
 //! `SameSite=Strict` cookie so page scripts never hold it. Every request that
 //! changes something must also carry an `Origin` from `--web-origin`.
 //!
-//! Editors also get the capture page, which uploads reference photos to
+//! Super admins also get the people page at `/admin` (see `admin.rs`).
+//!
+//! Editors (crag admins and super admins) also get the capture page, which uploads reference photos to
 //! `POST /web/captures` (see `capture.rs`) for the desk.
 //!
 //! None of these routes are part of the identify API contract: only the pages
@@ -143,6 +145,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/session", post(sign_in).delete(sign_out))
         .route("/web/me", get(me))
         .route("/web/identify", post(identify))
+        .merge(crate::admin::routes())
 }
 
 /// The desk at `/desk/`, when the server has one: editors only. Reads need an
@@ -166,7 +169,7 @@ async fn desk_guard(State(st): State<Arc<Server>>, req: Request, next: Next) -> 
         web_editor(&st, req.headers())
     };
     match who {
-        Ok(w) if w.editor => {}
+        Ok(w) if w.can_edit() => {}
         Ok(_) => return ApiError::not_allowed().into_response(),
         Err(_) if page => return Redirect::to(APP_HOME).into_response(),
         Err(e) => return e.into_response(),
@@ -210,11 +213,11 @@ async fn desk_guard(State(st): State<Arc<Server>>, req: Request, next: Next) -> 
 const DESK_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; \
     base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn web(st: &Server) -> Option<&WebConfig> {
+pub(crate) fn web(st: &Server) -> Option<&WebConfig> {
     st.web.as_ref()
 }
 
@@ -245,14 +248,14 @@ fn with_headers(mut r: Response, content_type: &'static str, html: bool) -> Resp
     r
 }
 
-async fn page(State(st): State<Arc<Server>>, html: &'static str) -> Response {
+pub(crate) async fn page(State(st): State<Arc<Server>>, html: &'static str) -> Response {
     if web(&st).is_none() {
         return not_found();
     }
     with_headers(html.into_response(), "text/html; charset=utf-8", true)
 }
 
-async fn asset(
+pub(crate) async fn asset(
     State(st): State<Arc<Server>>,
     content_type: &'static str,
     body: &'static str,
@@ -336,20 +339,47 @@ pub(crate) fn web_user(st: &Server, headers: &HeaderMap, write: bool) -> Result<
         .ok_or_else(ApiError::unauthorized)
 }
 
-/// Like [`web_user`], for a request that changes the reference set: editors only.
+/// Like [`web_user`], for a request that changes the reference set: crag admins
+/// and super admins only.
 pub(crate) fn web_editor(st: &Server, headers: &HeaderMap) -> Result<Who, ApiError> {
     let who = web_user(st, headers, true)?;
-    if who.editor {
+    if who.can_edit() {
         Ok(who)
     } else {
         Err(ApiError::not_allowed())
     }
 }
 
+/// Like [`web_user`], for the people list: super admins only.
+pub(crate) fn web_super_admin(
+    st: &Server,
+    headers: &HeaderMap,
+    write: bool,
+) -> Result<Who, ApiError> {
+    let who = web_user(st, headers, write)?;
+    if who.is_super_admin() {
+        Ok(who)
+    } else {
+        Err(ApiError::forbidden("only super admins can manage people"))
+    }
+}
+
 #[derive(Serialize)]
 struct MeOut {
     email: String,
+    role: crate::auth::Role,
+    /// May change the reference set: the pages show the capture and desk tiles.
     editor: bool,
+}
+
+impl From<Who> for MeOut {
+    fn from(w: Who) -> Self {
+        Self {
+            editor: w.can_edit(),
+            role: w.role,
+            email: w.email,
+        }
+    }
 }
 
 fn cookie(w: &WebConfig, value: &str, max_age: u32) -> HeaderValue {
@@ -399,11 +429,7 @@ async fn sign_in(
     };
     let who = accounts.who(&token).ok_or_else(ApiError::unauthorized)?;
     eprintln!("web session: signed in");
-    let mut r = Json(MeOut {
-        email: who.email,
-        editor: who.editor,
-    })
-    .into_response();
+    let mut r = Json(MeOut::from(who)).into_response();
     r.headers_mut()
         .insert(header::SET_COOKIE, cookie(w, &token, COOKIE_MAX_AGE_S));
     Ok(r)
@@ -447,11 +473,7 @@ async fn me(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Respons
         return Ok(not_found());
     }
     let who = web_user(&st, &headers, false)?;
-    Ok(Json(MeOut {
-        email: who.email,
-        editor: who.editor,
-    })
-    .into_response())
+    Ok(Json(MeOut::from(who)).into_response())
 }
 
 async fn identify(
@@ -588,8 +610,9 @@ mod tests {
 
     const ORIGIN: &str = "https://climbid.app";
     const EVIL: &str = "https://evil.example";
-    const PERRY: &str = "perry@example.com"; // invited editor
-    const FRIEND: &str = "friend@example.com"; // invited, not an editor
+    const PERRY: &str = "perry@example.com"; // super admin (the first editor)
+    const CRAG: &str = "crag@example.com"; // crag admin: edits, can't manage people
+    const FRIEND: &str = "friend@example.com"; // regular: identify only
     const AREA: &str = "0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10";
 
     struct Opts {
@@ -613,12 +636,7 @@ mod tests {
     }
 
     fn build(o: Opts) -> Router {
-        let accounts = Accounts::open(
-            Path::new(":memory:"),
-            &[PERRY.into(), FRIEND.into()],
-            &[PERRY.into()],
-        )
-        .unwrap();
+        let accounts = test_accounts();
         let references = if o.references {
             vec![reference("wall", 7, Some(AREA))]
         } else {
@@ -646,6 +664,19 @@ mod tests {
 
     fn server() -> Router {
         build(Opts::default())
+    }
+
+    /// PERRY super admin, CRAG crag admin, FRIEND regular.
+    fn test_accounts() -> Accounts {
+        let a = Accounts::open(
+            Path::new(":memory:"),
+            &[PERRY.into(), CRAG.into(), FRIEND.into()],
+            &[PERRY.into()],
+        )
+        .unwrap();
+        a.set_role(PERRY, CRAG, crate::auth::Role::CragAdmin)
+            .unwrap();
+        a
     }
 
     async fn send(app: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
@@ -1224,7 +1255,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK, "{body}");
         assert_eq!(
             json(&body),
-            serde_json::json!({ "email": PERRY, "editor": true })
+            serde_json::json!({ "email": PERRY, "role": "super_admin", "editor": true })
         );
         let c = h[header::SET_COOKIE].to_str().unwrap();
         assert!(c.starts_with("climbid_session="), "{c}");
@@ -1376,13 +1407,19 @@ mod tests {
         let (_, _, body) = send(&app, get("/web/me", Some(&perry))).await;
         assert_eq!(
             json(&body),
-            serde_json::json!({ "email": PERRY, "editor": true })
+            serde_json::json!({ "email": PERRY, "role": "super_admin", "editor": true })
+        );
+        let crag = signed_in(&app, CRAG).await;
+        let (_, _, body) = send(&app, get("/web/me", Some(&crag))).await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "email": CRAG, "role": "crag_admin", "editor": true })
         );
         let friend = signed_in(&app, FRIEND).await;
         let (_, _, body) = send(&app, get("/web/me", Some(&friend))).await;
         assert_eq!(
             json(&body),
-            serde_json::json!({ "email": FRIEND, "editor": false })
+            serde_json::json!({ "email": FRIEND, "role": "regular", "editor": false })
         );
     }
 
@@ -1910,12 +1947,7 @@ mod tests {
         let annotations = dir.path().join("annotations");
         std::fs::create_dir_all(&photos).unwrap();
         std::fs::write(photos.join("wall.jpg"), jpeg(7)).unwrap();
-        let accounts = Accounts::open(
-            Path::new(":memory:"),
-            &[PERRY.into(), FRIEND.into()],
-            &[PERRY.into()],
-        )
-        .unwrap();
+        let accounts = test_accounts();
         let s = Server::new(
             Index { references: vec![] },
             &["app-key".into()],
@@ -2033,6 +2065,7 @@ mod tests {
     async fn desk_is_for_editors_only() {
         let d = desk_server(true);
         let perry = signed_in(&d.app, PERRY).await;
+        let crag = signed_in(&d.app, CRAG).await;
         let friend = signed_in(&d.app, FRIEND).await;
         let reads = [
             "/desk/desk.js",
@@ -2052,7 +2085,9 @@ mod tests {
             let (s, _, _) = send(&d.app, get(path, Some(&friend))).await;
             assert_eq!(s, StatusCode::FORBIDDEN, "not an editor: {path}");
             let (s, _, _) = send(&d.app, get(path, Some(&perry))).await;
-            assert_eq!(s, StatusCode::OK, "editor: {path}");
+            assert_eq!(s, StatusCode::OK, "super admin: {path}");
+            let (s, _, _) = send(&d.app, get(path, Some(&crag))).await;
+            assert_eq!(s, StatusCode::OK, "crag admin: {path}");
         }
         // The app's API key is not a way in either.
         let req = Request::get("/desk/api/photos")
@@ -2390,6 +2425,14 @@ mod tests {
         assert_eq!(send(&d.app, req).await.0, StatusCode::UNAUTHORIZED);
         assert!(captured(&d).is_empty(), "nothing written");
         assert_eq!(desk_photo_ids(&d, &perry).await, ["wall"]);
+        // A crag admin may add reference photos.
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&crag), Some(ORIGIN), Some(&jpeg(21)), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
     }
 
     #[tokio::test]
@@ -2601,5 +2644,226 @@ mod tests {
         // The app's home page offers it to editors only.
         let (_, _, index) = send(&app, get(APP_HOME, None)).await;
         assert!(index.contains(r#"<a class="tile editor-only" href="/capture" hidden>"#));
+    }
+
+    // ---- People (super admins) ----
+
+    fn admin_req(
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> Request<Body> {
+        let mut b = Request::builder().method(method).uri(path);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        match body {
+            Some(v) => b
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    }
+
+    fn roles(body: &str) -> Vec<(String, String)> {
+        json(body)["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| {
+                (
+                    u["email"].as_str().unwrap().to_string(),
+                    u["role"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn only_super_admins_see_the_people_list() {
+        let app = server();
+        let (s, h, body) = send(&app, get("/admin", None)).await;
+        assert_eq!(s, StatusCode::OK, "the page itself is static: {body}");
+        assert!(
+            h[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("default-src 'self'")
+        );
+        let (s, _, _) = send(&app, get("/web/admin/users", None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        for who in [CRAG, FRIEND] {
+            let c = signed_in(&app, who).await;
+            let (s, _, _) = send(&app, get("/web/admin/users", Some(&c))).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{who}");
+        }
+        let perry = signed_in(&app, PERRY).await;
+        let (s, h, body) = send(&app, get("/web/admin/users", Some(&perry))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        assert_eq!(json(&body)["me"], PERRY);
+        assert_eq!(
+            roles(&body),
+            vec![
+                (PERRY.into(), "super_admin".into()),
+                (CRAG.into(), "crag_admin".into()),
+                (FRIEND.into(), "regular".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_super_admins_change_roles_and_only_from_our_origin() {
+        let app = server();
+        let perry = signed_in(&app, PERRY).await;
+        let crag = signed_in(&app, CRAG).await;
+        let friend = signed_in(&app, FRIEND).await;
+        let promote = || Some(serde_json::json!({ "role": "super_admin" }));
+        let path = "/web/admin/users/friend%40example.com";
+        let cases = [
+            (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (Some(friend.as_str()), Some(ORIGIN), StatusCode::FORBIDDEN),
+            (Some(crag.as_str()), Some(ORIGIN), StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), Some(EVIL), StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), None, StatusCode::FORBIDDEN),
+        ];
+        for (cookie, origin, want) in cases {
+            let (s, _, body) = send(&app, admin_req("PUT", path, cookie, origin, promote())).await;
+            assert_eq!(s, want, "{cookie:?} {origin:?}: {body}");
+            let (s, _, body) = send(&app, admin_req("DELETE", path, cookie, origin, None)).await;
+            assert_eq!(s, want, "delete {cookie:?} {origin:?}: {body}");
+        }
+        // Nothing changed: friend is still regular.
+        let (_, _, body) = send(&app, get("/web/me", Some(&friend))).await;
+        assert_eq!(json(&body)["role"], "regular");
+
+        // Perry makes friend a crag admin; it counts on friend's next request.
+        let (s, _, body) = send(
+            &app,
+            admin_req(
+                "PUT",
+                path,
+                Some(&perry),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "role": "crag_admin" })),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "email": FRIEND, "role": "crag_admin" })
+        );
+        let (_, _, body) = send(&app, get("/web/me", Some(&friend))).await;
+        assert_eq!(json(&body)["editor"], true);
+
+        // A role that doesn't exist, or no body.
+        let (s, _, _) = send(
+            &app,
+            admin_req(
+                "PUT",
+                path,
+                Some(&perry),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "role": "owner" })),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _, _) = send(
+            &app,
+            admin_req("PUT", path, Some(&perry), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_super_admin_invites_and_removes_people() {
+        let app = server();
+        let perry = signed_in(&app, PERRY).await;
+        let (s, _, _) = send(&app, sign_in_req("new@example.com", Some(ORIGIN))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "not invited yet");
+        let path = "/web/admin/users/New%40Example.com";
+        let (s, _, body) = send(
+            &app,
+            admin_req(
+                "PUT",
+                path,
+                Some(&perry),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "role": "regular" })),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let new = signed_in(&app, "new@example.com").await;
+        let (s, _, _) = send(
+            &app,
+            admin_req("DELETE", path, Some(&perry), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = send(&app, get("/web/me", Some(&new))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "signed out at once");
+        let (s, _, _) = send(
+            &app,
+            admin_req("DELETE", path, Some(&perry), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _, _) = send(
+            &app,
+            admin_req(
+                "PUT",
+                "/web/admin/users/not-an-email",
+                Some(&perry),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "role": "regular" })),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_last_super_admin_cant_step_down() {
+        let app = server();
+        let perry = signed_in(&app, PERRY).await;
+        let me = "/web/admin/users/perry%40example.com";
+        let (s, _, body) = send(
+            &app,
+            admin_req(
+                "PUT",
+                me,
+                Some(&perry),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "role": "regular" })),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{body}");
+        let (s, _, _) = send(
+            &app,
+            admin_req("DELETE", me, Some(&perry), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        let (_, _, body) = send(&app, get("/web/me", Some(&perry))).await;
+        assert_eq!(json(&body)["role"], "super_admin");
+    }
+
+    #[test]
+    fn the_home_page_offers_people_to_super_admins_only() {
+        let index = include_str!("../web/app/index.html");
+        assert!(index.contains(r#"<a class="tile super-admin-only" href="/admin" hidden>"#));
+        let js = include_str!("../web/app/admin.js");
+        assert!(js.contains("requireSignIn({ superAdmin: true })"));
     }
 }

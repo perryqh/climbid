@@ -16,12 +16,15 @@
 #
 # Google sign-in (optional): set GOOGLE_CLIENT_ID to the web OAuth client ID and
 # ALLOWED_EMAILS to a comma-separated list of invited emails; both are written to
-# the Droplet. Leave them unset on a redeploy to keep what is there.
+# the Droplet. Leave them unset on a redeploy to keep what is there. The emails
+# only seed the server's people list: after that, super admins manage people at
+# https://<web domain>/admin, and removing an email here removes nobody.
 #
 # Web app (optional, needs sign-in): set WEB_DOMAINS to the web app's hostname,
 # then any hostnames that should redirect to it (comma-separated, e.g.
-# "climbid.app,getclimbid.com"), and EDITORS to the invited emails that may edit
-# the reference set from the web. Leave them unset on a redeploy to keep them.
+# "climbid.app,getclimbid.com"), and EDITORS to the invited emails to add as crag
+# admins (they edit the reference set from the web; while nobody is a super admin
+# yet, they become super admins). Leave them unset on a redeploy to keep them.
 set -euo pipefail
 HOST=${1:?droplet ip}
 DOMAIN=${2:?domain, e.g. api.climbid.app}
