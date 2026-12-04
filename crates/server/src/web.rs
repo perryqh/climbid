@@ -1852,6 +1852,14 @@ pub(crate) mod tests {
             crate::serve::MAX_PHOTO_BYTES >> 20
         );
         assert!(js.contains(&limit), "{limit}");
+        // Uploads are shrunk to the size the matcher works at: bigger only costs signal.
+        let edge = format!(
+            "const MAX_EDGE = {};",
+            climbid_engine_matcher::features::WORK_SIZE
+        );
+        assert!(js.contains(&edge), "{edge}");
+        // A library photo's own location survives the shrinking, sent beside it.
+        assert!(js.contains("if (fromLibrary && own)"));
     }
 
     #[tokio::test]

@@ -1,21 +1,102 @@
 "use strict";
 
-// Upload about 2 MP: plenty for matching, and quick on two bars of signal.
-const MAX_EDGE = 2048;
+// Long side of the photo we upload, in pixels. The matcher works at this size
+// (WORK_SIZE in its features code) and scales anything bigger down to it, so a
+// bigger upload only costs signal. A test keeps the two equal.
+const MAX_EDGE = 1600;
+// JPEG quality of that copy. On the 2026-12-02 field photos, 0.75 and 0.85 gave
+// the same answers as the originals, at about a tenth of the bytes.
+const QUALITY = 0.8;
 // The server's limit for one photo (MAX_PHOTO_BYTES).
 const MAX_ORIGINAL = 15 * 1024 * 1024;
 // Mean brightness (0 to 255) below which a photo is too dark to match.
 const TOO_DARK = 35;
 
+/** The photo upright (browsers apply EXIF orientation), at most MAX_EDGE on its long side. */
 async function shrink(file) {
-  const bmp = await createImageBitmap(file); // upright: browsers apply EXIF orientation
+  const bmp = await createImageBitmap(file);
   const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bmp.width * scale);
   canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const ctx = canvas.getContext("2d");
+  // The default ("low") aliases a 4000 px photo badly on the way down to 1600.
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
   bmp.close();
-  return new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.88));
+  return new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error("toBlob"))), "image/jpeg", QUALITY));
+}
+
+/**
+ * The GPS position in a JPEG's EXIF, as {lat, lng}, or null if it has none.
+ * Re-encoding drops EXIF, so a library photo's own location is read here and
+ * sent beside the smaller copy. Reads only the first 128 KB, where EXIF lives.
+ */
+async function exifGps(file) {
+  try {
+    return parseExifGps(new DataView(await file.slice(0, 128 * 1024).arrayBuffer()));
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseExifGps(v) {
+  if (v.getUint16(0) !== 0xffd8) return null;
+  let at = 2;
+  while (at + 4 <= v.byteLength) {
+    const marker = v.getUint16(at);
+    const len = v.getUint16(at + 2);
+    if (marker === 0xffda || (marker & 0xff00) !== 0xff00) return null; // image data: no EXIF before it
+    // APP1 holding "Exif\0\0", then a TIFF header.
+    if (marker === 0xffe1 && v.getUint32(at + 4) === 0x45786966 && v.getUint16(at + 8) === 0) {
+      return tiffGps(v, at + 10);
+    }
+    at += 2 + len;
+  }
+  return null;
+}
+
+function tiffGps(v, tiff) {
+  const order = v.getUint16(tiff);
+  if (order !== 0x4949 && order !== 0x4d4d) return null;
+  const le = order === 0x4949;
+  const u16 = (o) => v.getUint16(tiff + o, le);
+  const u32 = (o) => v.getUint32(tiff + o, le);
+  /** Entries of the IFD at `o`, by tag: the offset of each 12-byte entry. */
+  const ifd = (o) => {
+    const out = new Map();
+    const n = u16(o);
+    for (let i = 0; i < n; i++) out.set(u16(o + 2 + 12 * i), o + 2 + 12 * i);
+    return out;
+  };
+  const gpsAt = ifd(u32(4)).get(0x8825);
+  if (gpsAt == null) return null;
+  const gps = ifd(u32(gpsAt + 8));
+  /** Degrees from three RATIONALs (degrees, minutes, seconds). */
+  const dms = (tag) => {
+    const e = gps.get(tag);
+    if (e == null || u16(e + 2) !== 5 || u32(e + 4) !== 3) return null;
+    const data = u32(e + 8);
+    let deg = 0;
+    for (let i = 0; i < 3; i++) {
+      const den = u32(data + 8 * i + 4);
+      if (den === 0) return null;
+      deg += u32(data + 8 * i) / den / 60 ** i;
+    }
+    return deg;
+  };
+  /** The one-letter reference (N, S, E or W), stored in the entry itself. */
+  const ref = (tag) => {
+    const e = gps.get(tag);
+    return e == null ? null : String.fromCharCode(v.getUint8(tiff + e + 8));
+  };
+  let lat = dms(2);
+  let lng = dms(4);
+  if (lat == null || lng == null || (lat === 0 && lng === 0)) return null;
+  if (ref(1) === "S") lat = -lat;
+  if (ref(3) === "W") lng = -lng;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { lat, lng };
 }
 
 /** Mean brightness of the photo, from a 32 x 32 copy. Null if it can't be read. */
@@ -50,19 +131,35 @@ const MESSAGES = {
   no_coverage: "No reference photos near here yet.",
 };
 
-// A photo from the library was taken somewhere else, maybe days ago, so where the
-// phone is now says nothing about it. Send the original JPEG, which keeps its own
-// EXIF location for the server to use, and none of ours. Re-encoding would drop it.
-async function prepare(file, fromLibrary) {
-  if (fromLibrary && file.type === "image/jpeg" && file.size <= MAX_ORIGINAL) return file;
-  return shrink(file);
+/**
+ * The photo to send, at most MAX_EDGE on its long side. If the browser can't
+ * shrink it, or the original is already smaller, the original goes (when the
+ * server would take it).
+ */
+async function prepare(file) {
+  let small = null;
+  try {
+    small = await shrink(file);
+  } catch (_) {
+    // An image the browser can't decode; the server will say what's wrong with it.
+  }
+  const original = file.type === "image/jpeg" && file.size <= MAX_ORIGINAL;
+  if (small && !(original && file.size <= small.size)) return small;
+  return file;
 }
 
-/** One identify request, everything it needs taken when the photo was taken. */
+/**
+ * One identify request, everything it needs taken when the photo was taken.
+ *
+ * A photo from the library was taken somewhere else, maybe days ago, so where the
+ * phone is now says nothing about it: it goes with its own EXIF location, read
+ * here because the smaller copy loses its EXIF, and none of ours.
+ */
 async function request(file, fromLibrary) {
-  const blob = await prepare(file, fromLibrary);
+  const [blob, own] = await Promise.all([prepare(file), fromLibrary ? exifGps(file) : null]);
   const { fix, heading } = sensors;
   const item = { id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), blob, fromLibrary };
+  if (fromLibrary && own) Object.assign(item, { lat: own.lat, lng: own.lng });
   if (!fromLibrary && fix) Object.assign(item, { lat: fix.lat, lng: fix.lng, accuracy_m: fix.accuracy_m });
   if (!fromLibrary && heading != null) item.heading_deg = heading;
   return item;
@@ -120,13 +217,105 @@ function show(item, resp, secs, dark) {
   if (resp.status !== "no_coverage") slot.append(reportButton(entry, slot));
 }
 
+// What the scan's caption says, and from how many seconds into the wait.
+const SCAN_STEPS = [
+  [0, "Sending your photo…"],
+  [1.5, "Reading the rock…"],
+  [4, "Looking for the wall…"],
+  [8, "Tracing the climbs…"],
+  [15, "Still working. Two bars can take a while…"],
+];
+
+/**
+ * While a photo is being identified: the photo itself, a terracotta beam
+ * sweeping over it, the points the matcher might find popping up, and a route
+ * line drawing itself up the wall. Built once, on first use, under #status.
+ */
+const scan = {
+  el: null,
+  timers: [],
+  url: null,
+
+  build() {
+    const fig = document.createElement("figure");
+    fig.id = "scan";
+    fig.className = "scan";
+    fig.hidden = true;
+    fig.innerHTML = `<div class="scan-photo"><img alt=""><svg class="scan-marks" aria-hidden="true"></svg><div class="scan-beam"></div></div>
+<figcaption><svg class="scan-pin" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s-7-6.4-7-11.5a7 7 0 0 1 14 0C19 15.6 12 22 12 22z"/><path class="peak" d="M8.5 13 11 8l1.5 1.6L14 7l2 6z"/></svg><span class="scan-step"></span></figcaption>`;
+    document.getElementById("status").after(fig);
+    this.el = fig;
+    const img = fig.querySelector("img");
+    img.addEventListener("load", () => this.mark(img.naturalWidth, img.naturalHeight));
+    img.addEventListener("error", () => { fig.classList.add("no-photo"); this.mark(4, 3); });
+    return fig;
+  },
+
+  /** Points and a route line, in a viewBox shaped like the photo so circles stay round. */
+  mark(w, h) {
+    const W = 1000;
+    const H = Math.round((W * h) / w) || 750;
+    const svg = this.el.querySelector(".scan-marks");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    // A climb: from the base up and a little sideways, wandering as lines do.
+    const x0 = rnd(0.3, 0.7) * W;
+    const pts = [];
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6;
+      pts.push([x0 + Math.sin(t * 5 + x0) * W * 0.05 + t * rnd(-0.08, 0.08) * W, H * (0.92 - 0.8 * t)]);
+    }
+    const d = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(0)} ${y.toFixed(0)}`).join(" ");
+    let dots = "";
+    for (let i = 0; i < 28; i++) {
+      // Near the line, mostly: that's where the rock (and the texture) is.
+      const near = i % 3 !== 0;
+      const x = near ? x0 + rnd(-0.22, 0.22) * W : rnd(0.05, 0.95) * W;
+      const y = rnd(0.1, 0.92) * H;
+      dots += `<circle cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" r="7" style="animation-delay:${(i * 0.11).toFixed(2)}s"/>`;
+    }
+    svg.innerHTML = `${dots}<path class="route halo" d="${d}" pathLength="100"/><path class="route" d="${d}" pathLength="100"/>`;
+  },
+
+  start(blob) {
+    const fig = this.el || this.build();
+    this.stop();
+    fig.classList.remove("no-photo");
+    this.url = URL.createObjectURL(blob);
+    fig.querySelector("img").src = this.url;
+    const step = fig.querySelector(".scan-step");
+    for (const [at, text] of SCAN_STEPS) {
+      this.timers.push(setTimeout(() => { step.textContent = text; }, at * 1000));
+    }
+    step.textContent = SCAN_STEPS[0][1];
+    fig.hidden = false;
+    // On a phone it opens below the photo buttons: bring it into view.
+    fig.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  },
+
+  stop() {
+    for (const t of this.timers) clearTimeout(t);
+    this.timers = [];
+    if (!this.el) return;
+    this.el.hidden = true;
+    if (this.url) URL.revokeObjectURL(this.url);
+    this.url = null;
+  },
+};
+
 /** Sends `item` and shows the answer. Returns the sendIdentify result's kind. */
 async function send(item) {
   const status = document.getElementById("status");
-  const where = item.fromLibrary ? ", with the photo's own location" : "";
+  const where = item.fromLibrary && item.lat != null ? ", with the photo's own location" : "";
   status.textContent = `Identifying (${Math.round(item.blob.size / 1024)} KB${where})…`;
   const started = performance.now();
-  const [r, light] = await Promise.all([sendIdentify(item), brightness(item.blob)]);
+  scan.start(item.blob);
+  let r, light;
+  try {
+    [r, light] = await Promise.all([sendIdentify(item), brightness(item.blob)]);
+  } finally {
+    scan.stop();
+  }
   if (r.kind === "done") {
     show(item, r.resp, ((performance.now() - started) / 1000).toFixed(1), light != null && light < TOO_DARK);
   } else if (r.kind === "refused") {
