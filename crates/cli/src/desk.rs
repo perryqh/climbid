@@ -223,6 +223,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         )
         .route(&at("/api/photos/{id}/climbs"), get(photo_climbs))
         .route(&at("/api/climbs"), get(search_climbs))
+        .route(&at("/api/climbs/all"), get(all_climbs))
         .with_state(state)
 }
 
@@ -616,6 +617,32 @@ async fn search_climbs(AxState(st): Shared, Query(q): Query<SearchQuery>) -> Jso
     Json(out)
 }
 
+/// Every climb the capture page can tag, by name, so it can search with no
+/// signal. With no pack, the climbs already tagged somewhere in the folder.
+async fn all_climbs(AxState(st): Shared) -> Json<Vec<ClimbOut>> {
+    let mut out: Vec<ClimbOut> = match &st.pack {
+        Some(pack) => pack.climbs.values().map(ClimbOut::from).collect(),
+        None => {
+            let mut v: Vec<ClimbOut> = Vec::new();
+            for p in st.folder().photos.values() {
+                for t in &p.tagged_climbs {
+                    if !v.iter().any(|c| c.uuid == t.uuid) {
+                        v.push(ClimbOut {
+                            uuid: t.uuid.clone(),
+                            name: t.name.clone(),
+                            grade: None,
+                            left_right_index: None,
+                        });
+                    }
+                }
+            }
+            v
+        }
+    };
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.uuid.cmp(&b.uuid)));
+    Json(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,6 +825,16 @@ mod tests {
         assert!(c["areas"][1]["distance_m"].as_f64().unwrap() < 40.0);
         let (_, s) = call(&f.app, "GET", "/api/climbs?q=pedestal", None).await;
         assert_eq!(s[0]["name"], "Pedestal Route");
+        // The whole list, for searching on the phone with no signal.
+        let (_, all) = call(&f.app, "GET", "/api/climbs/all", None).await;
+        let names: Vec<&str> = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"Pedestal Route"), "{names:?}");
+        assert!(names.windows(2).all(|w| w[0] <= w[1]), "sorted by name");
     }
 
     #[tokio::test]

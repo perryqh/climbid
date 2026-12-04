@@ -46,6 +46,10 @@ const IDENTIFY_JS: &str = include_str!("../web/app/identify.js");
 const CAPTURE_HTML: &str = include_str!("../web/app/capture.html");
 const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
 const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
+const SW_JS: &str = include_str!("../web/app/sw.js");
+const MANIFEST: &str = include_str!("../web/app/manifest.webmanifest");
+const ICON_192: &[u8] = include_bytes!("../web/app/icons/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../web/app/icons/icon-512.png");
 
 /// Pages may load Google's sign-in script and frame, and nothing else off-site.
 const CSP: &str = "default-src 'self'; \
@@ -126,6 +130,14 @@ pub fn routes() -> Router<Arc<Server>> {
             "/web/sensors.js",
             get(|s| asset(s, "text/javascript", SENSORS_JS)),
         )
+        // The service worker must be served from the root to cover every page.
+        .route("/sw.js", get(service_worker))
+        .route(
+            "/manifest.webmanifest",
+            get(|s| asset(s, "application/manifest+json", MANIFEST)),
+        )
+        .route("/web/icon-192.png", get(|s| image(s, ICON_192)))
+        .route("/web/icon-512.png", get(|s| image(s, ICON_512)))
         .route("/web/captures", post(capture))
         .route("/web/config", get(config))
         .route("/web/session", post(sign_in).delete(sign_out))
@@ -249,6 +261,30 @@ async fn asset(
         return not_found();
     }
     with_headers(body.into_response(), content_type, false)
+}
+
+async fn image(State(st): State<Arc<Server>>, body: &'static [u8]) -> Response {
+    if web(&st).is_none() {
+        return not_found();
+    }
+    let mut r = with_headers(body.into_response(), "image/png", false);
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    r
+}
+
+/// Browsers check for a new worker on every visit; `no-cache` makes sure that
+/// check reaches us, so a fix to the worker itself is never stuck behind a stale copy.
+async fn service_worker(State(st): State<Arc<Server>>) -> Response {
+    if web(&st).is_none() {
+        return not_found();
+    }
+    let mut r = with_headers(SW_JS.into_response(), "text/javascript", false);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
 }
 
 #[derive(Serialize)]
@@ -697,6 +733,10 @@ mod tests {
             "/capture",
             "/web/capture.js",
             "/web/sensors.js",
+            "/sw.js",
+            "/manifest.webmanifest",
+            "/web/icon-192.png",
+            "/web/icon-512.png",
             "/web/config",
             "/web/me",
         ] {
@@ -782,6 +822,98 @@ mod tests {
             }
             assert!(!html.contains(" onclick="), "inline handler");
             assert!(!html.contains("<style"), "inline style block");
+        }
+    }
+
+    // ---- Installable, and opens with no signal ----
+
+    /// The quoted paths in the service worker's `name = [ ... ];` list.
+    fn sw_list(name: &str) -> Vec<String> {
+        let start = SW_JS.find(&format!("const {name} = [")).expect(name);
+        let body = &SW_JS[start..start + SW_JS[start..].find("];").unwrap()];
+        body.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(String::from)
+            .collect()
+    }
+
+    fn png_size(png: &[u8]) -> (u32, u32) {
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let n = |i: usize| u32::from_be_bytes(png[i..i + 4].try_into().unwrap());
+        (n(16), n(20))
+    }
+
+    #[tokio::test]
+    async fn the_app_is_installable() {
+        let app = server();
+        let (s, _, body) = send(&app, get("/manifest.webmanifest", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        let m = json(&body);
+        assert_eq!(m["name"], "ClimbID");
+        assert_eq!(m["start_url"], APP_HOME);
+        assert_eq!(m["scope"], "/");
+        assert_eq!(m["display"], "standalone");
+        let mut sizes = vec![];
+        for icon in m["icons"].as_array().unwrap() {
+            let src = icon["src"].as_str().unwrap();
+            let (s, h, _) = send(&app, get(src, None)).await;
+            assert_eq!(s, StatusCode::OK, "{src}");
+            assert_eq!(h[header::CONTENT_TYPE], "image/png");
+            let png = if src.ends_with("192.png") {
+                ICON_192
+            } else {
+                ICON_512
+            };
+            let (w, ht) = png_size(png);
+            assert_eq!(icon["sizes"], format!("{w}x{ht}"), "{src}");
+            sizes.push(w);
+        }
+        assert!(sizes.contains(&192) && sizes.contains(&512));
+        for html in [LANDING_HTML, INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
+            assert!(html.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
+        }
+        assert!(COMMON_JS.contains(r#"navigator.serviceWorker.register("/sw.js")"#));
+    }
+
+    #[tokio::test]
+    async fn the_service_worker_keeps_the_pages_and_nothing_private_or_written() {
+        let app = server();
+        let (s, h, _) = send(&app, get("/sw.js", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            h[header::CACHE_CONTROL],
+            "no-cache",
+            "a fixed worker reaches phones"
+        );
+        let shell = sw_list("SHELL");
+        for page in [APP_HOME, "/identify", "/capture"] {
+            assert!(shell.iter().any(|p| p == page), "{page}");
+        }
+        // Every file the pages load is kept, and every kept path exists.
+        for html in [INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
+            for part in html.split("=\"/").skip(1) {
+                let path = format!("/{}", &part[..part.find('"').unwrap()]);
+                if path.starts_with("/web/") || path.ends_with(".webmanifest") {
+                    assert!(shell.contains(&path), "not kept offline: {path}");
+                }
+            }
+        }
+        for path in &shell {
+            let (s, _, _) = send(&app, get(path, None)).await;
+            assert_eq!(s, StatusCode::OK, "{path}");
+        }
+        // Answers kept: who is signed in and the climb list. Never photos, the
+        // identify API, uploads or the desk's photos.
+        assert_eq!(sw_list("DATA"), ["/web/me", "/desk/api/climbs/all"]);
+        assert!(SW_JS.contains(r#"if (req.method !== "GET") return;"#));
+        for never in [
+            "/v1/",
+            "/web/identify\"",
+            "/web/captures",
+            "/desk/api/photos",
+        ] {
+            assert!(!SW_JS.contains(never), "{never}");
         }
     }
 
@@ -1048,6 +1180,10 @@ mod tests {
             ("/web/common.js", "text/javascript"),
             ("/web/index.js", "text/javascript"),
             ("/web/identify.js", "text/javascript"),
+            ("/sw.js", "text/javascript"),
+            ("/manifest.webmanifest", "application/manifest+json"),
+            ("/web/icon-192.png", "image/png"),
+            ("/web/icon-512.png", "image/png"),
         ] {
             let (s, h, body) = send(&app, get(path, None)).await;
             assert_eq!(s, StatusCode::OK, "{path}");
@@ -1890,6 +2026,7 @@ mod tests {
             "/desk/api/photos/wall/annotation",
             "/desk/api/photos/wall/climbs",
             "/desk/api/climbs?q=left",
+            "/desk/api/climbs/all",
         ];
         for path in reads {
             let (s, _, _) = send(&d.app, get(path, None)).await;
@@ -2401,6 +2538,10 @@ mod tests {
         }
         let (_, _, js) = send(&app, get("/web/capture.js", None)).await;
         assert!(js.contains(r#"climbid.call("/web/captures""#));
+        assert!(
+            js.contains(r#"climbid.call("/desk/api/climbs/all")"#),
+            "searches a kept list, so it works with no signal"
+        );
         assert!(js.contains("requireSignIn({ editor: true })"));
         // Every field the page sends is one the server reads, and the id matches.
         for f in [

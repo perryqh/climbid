@@ -4,8 +4,12 @@
 const climbid = {
   /** The signed-in user ({email, editor}), or null. */
   async me() {
-    const r = await fetch("/web/me", { credentials: "same-origin" });
-    return r.ok ? r.json() : null;
+    try {
+      const r = await fetch("/web/me", { credentials: "same-origin" });
+      return r.ok ? r.json() : null;
+    } catch (_) {
+      return null; // no signal and nothing kept from an earlier visit
+    }
   },
 
   /** Sends to this server; the session cookie and Origin go with it. */
@@ -35,3 +39,8 @@ const climbid = {
     return me;
   },
 };
+
+// Installed or not, the service worker keeps the pages for when there's no signal.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => { /* still works online */ });
+}
