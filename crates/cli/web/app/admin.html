@@ -27,6 +27,40 @@
     <button type="submit" class="button primary">Invite</button>
   </form>
   <p id="error" class="error" hidden></p>
+  <h2>Invite links</h2>
+  <p class="muted">Send a link to friends: whoever opens it and signs in with Google joins. A link can't make anyone a super admin.</p>
+  <form id="new-link" class="field invite links-form">
+    <label for="link-note">Who it's for (optional)</label>
+    <input id="link-note" type="text" maxlength="80" placeholder="e.g. Tuesday crew" autocomplete="off">
+    <select id="link-role" aria-label="Role for people who join">
+      <option value="regular">Regular</option>
+      <option value="crag_admin">Crag admin</option>
+    </select>
+    <select id="link-days" aria-label="Link works for">
+      <option value="1">Works for 1 day</option>
+      <option value="7" selected>Works for 7 days</option>
+      <option value="30">Works for 30 days</option>
+      <option value="">Never expires</option>
+    </select>
+    <select id="link-uses" aria-label="How many people can use it">
+      <option value="1">1 person</option>
+      <option value="5">Up to 5 people</option>
+      <option value="10" selected>Up to 10 people</option>
+      <option value="50">Up to 50 people</option>
+      <option value="">No limit</option>
+    </select>
+    <button type="submit" class="button primary">Make a link</button>
+  </form>
+  <div id="link-made" class="link-made" hidden>
+    <label for="link-url">Your new link. Copy it now: for safety it isn't shown again.</label>
+    <input id="link-url" type="text" readonly>
+    <div class="buttons">
+      <button type="button" id="link-copy" class="button">Copy</button>
+      <button type="button" id="link-share" class="button">Share</button>
+    </div>
+  </div>
+  <ul id="links" class="people links"></ul>
+  <h2>People</h2>
   <ul id="people" class="people"></ul>
 </main>
 </body>

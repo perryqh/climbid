@@ -219,7 +219,7 @@ impl std::fmt::Display for Role {
 
 /// A removed person keeps a row with this role, so the config files don't add
 /// them back on the next restart. Never a [`Role`].
-const REMOVED: &str = "removed";
+pub(crate) const REMOVED: &str = "removed";
 
 /// Why a change to the people list was refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -360,6 +360,7 @@ impl Accounts {
             );",
         )?;
         migrate_last_used(&conn)?;
+        crate::invites::create_tables(&conn)?;
         let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
             db: Mutex::new(conn),
@@ -388,7 +389,7 @@ impl Accounts {
             .collect())
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -689,14 +690,14 @@ fn migrate_last_used(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
 }
 
-fn sha_hex(s: &str) -> String {
+pub(crate) fn sha_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -705,7 +706,12 @@ fn sha_hex(s: &str) -> String {
 
 /// 32 random bytes from the OS, hex.
 fn random_token() -> Result<String> {
-    let mut b = [0u8; 32];
+    random_hex::<32>()
+}
+
+/// `N` random bytes from the OS, hex.
+pub(crate) fn random_hex<const N: usize>() -> Result<String> {
+    let mut b = [0u8; N];
     getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
