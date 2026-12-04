@@ -46,6 +46,7 @@ const store = {
   async put(name, item) { if (await this.open()) await this.tx(name, "readwrite", (s) => s.put(item)); },
   async remove(name, id) { if (await this.open()) await this.tx(name, "readwrite", (s) => s.delete(id)); },
   async get(name, id) { return (await this.open()) ? this.tx(name, "readonly", (s) => s.get(id)) : undefined; },
+  async count(name) { return (await this.open()) ? this.tx(name, "readonly", (s) => s.count()) : 0; },
   async all(name) {
     if (!(await this.open())) return [];
     return (await this.tx(name, "readonly", (s) => s.getAll())).sort((a, b) => a.at - b.at);
