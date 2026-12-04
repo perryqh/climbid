@@ -3871,4 +3871,74 @@ mod tests {
             ]
         );
     }
+
+    async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+        for _ in 0..1200 {
+            if ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn a_line_moved_on_the_desk_follows_onto_matching_photos_and_leaves_the_rest() {
+        // "wall" and "twin" show the same rock; "other" doesn't.
+        let (d, _) = suggest_server_over(true, &[("wall", 7), ("twin", 7), ("other", 99)]);
+        let crag = signed_in(&d.app, CRAG).await;
+        let refs = |d: &Desk| d.server.index.read().unwrap().references.len();
+        draw(
+            &d,
+            &crag,
+            "wall",
+            &[("Left Crack", 0.3), ("Right Face", 0.6)],
+        )
+        .await;
+        wait_until("wall in the index", || refs(&d) == 1).await;
+        // Drawing Left Crack on "twin" already redraws it on "wall" (simplified to two points).
+        draw(&d, &crag, "twin", &[("Left Crack", 0.3), ("Pine", 0.7)]).await;
+        wait_until("wall's Left Crack redrawn from twin", || {
+            saved_lines(&d, "wall")[0].1.len() == 2
+        })
+        .await;
+        draw(&d, &crag, "other", &[("Left Crack", 0.2)]).await;
+        wait_until("three references", || refs(&d) == 3).await;
+
+        // Move Left Crack on "wall"; Right Face is saved again unchanged.
+        draw(
+            &d,
+            &crag,
+            "wall",
+            &[("Left Crack", 0.5), ("Right Face", 0.6)],
+        )
+        .await;
+        wait_until("twin's Left Crack to follow", || {
+            saved_lines(&d, "twin")[0].1[0][0] > 0.45
+        })
+        .await;
+        let twin = saved_lines(&d, "twin");
+        let left = &twin[0].1;
+        assert!(
+            (left[0][0] - 0.5).abs() < 0.02 && (left[0][1] - 0.9).abs() < 0.02,
+            "{left:?}"
+        );
+        assert_eq!(
+            twin[1].1,
+            vec![[0.7, 0.9], [0.7 + 0.05, 0.5], [0.7 + 0.1, 0.1]],
+            "Pine untouched"
+        );
+        // The photo that doesn't match keeps its own line, and nothing is flagged.
+        assert_eq!(
+            saved_lines(&d, "other")[0].1,
+            vec![[0.2, 0.9], [0.2 + 0.05, 0.5], [0.2 + 0.1, 0.1]]
+        );
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&crag))).await;
+        assert_eq!(json(&body)["reports"], serde_json::json!([]));
+        // The edited photo keeps exactly what was drawn on it.
+        assert_eq!(
+            saved_lines(&d, "wall")[0].1,
+            vec![[0.5, 0.9], [0.5 + 0.05, 0.5], [0.5 + 0.1, 0.1]]
+        );
+    }
 }

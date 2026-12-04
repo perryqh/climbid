@@ -526,7 +526,7 @@ async fn create(
 
     if who.can_edit() {
         let issues = apply(&st, f.capture, photo, lines).await?;
-        tokio::spawn(spread(st.clone(), id.clone()));
+        tokio::spawn(spread(st.clone(), id.clone(), None, true));
         eprintln!("suggest {id}: applied by an editor");
         return Ok((
             StatusCode::CREATED,
@@ -676,19 +676,27 @@ pub struct Spread {
     pub what: &'static str,
 }
 
-/// Canonical lines: the lines just approved on photo `id` win. Each of its climbs
+/// Canonical lines: the lines just approved or drawn on photo `id` win (all of
+/// them, or just the climbs in `only`). With `set_aside` (lines from Identify)
+/// an old line that can't be redrawn is set aside and flagged; without it (desk
+/// saves) it is left alone. Each of its climbs
 /// is redrawn on every other reference photo that has a line for it, by carrying
 /// the new line across the way identify does. Where that can't be done, the old
 /// line is set aside and a report tells the crag admins. Earlier versions of
 /// every sidecar changed are kept in `.history/`.
-pub async fn spread(st: Arc<Server>, id: String) -> Vec<Spread> {
+pub async fn spread(
+    st: Arc<Server>,
+    id: String,
+    only: Option<Vec<String>>,
+    set_aside: bool,
+) -> Vec<Spread> {
     let Ok(permit) = st.slots.clone().acquire_owned().await else {
         return vec![];
     };
     let st2 = st.clone();
     let out = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        spread_now(&st2, &id)
+        spread_now(&st2, &id, only.as_deref(), set_aside)
     })
     .await;
     match out {
@@ -704,7 +712,12 @@ pub async fn spread(st: Arc<Server>, id: String) -> Vec<Spread> {
     }
 }
 
-fn spread_now(st: &Server, id: &str) -> Result<Vec<Spread>> {
+fn spread_now(
+    st: &Server,
+    id: &str,
+    only: Option<&[String]>,
+    set_aside: bool,
+) -> Result<Vec<Spread>> {
     use climbid_engine_project::canonical::{Carried, carry};
     use climbid_engine_project::identify::Reference;
     let (Some(desk), Some(cache)) = (st.desk.as_ref(), st.cache.as_ref()) else {
@@ -721,6 +734,7 @@ fn spread_now(st: &Server, id: &str) -> Result<Vec<Spread>> {
         .lines
         .iter()
         .filter(|l| l.points.len() >= 2)
+        .filter(|l| only.is_none_or(|o| o.contains(&l.climb_uuid)))
         .collect();
     // Carry the lines onto each other reference photo that has one of these climbs.
     let mut plans: Vec<(String, Vec<(String, Carried)>)> = Vec::new();
@@ -764,6 +778,10 @@ fn spread_now(st: &Server, id: &str) -> Result<Vec<Spread>> {
         for l in current.lines {
             match carried.iter().find(|(c, _)| *c == l.climb_uuid) {
                 None => lines.push(l),
+                // From the desk: a line that can't follow stays as it is, unflagged.
+                // Photos of one wall from far apart often don't match each other,
+                // and drawing on one shouldn't strip the others.
+                Some((_, Carried::Unplaced)) if !set_aside => lines.push(l),
                 Some((_, Carried::Redrawn(new))) => {
                     out.push(Spread {
                         photo: photo.clone(),
@@ -954,7 +972,7 @@ async fn approve(
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("the suggestion's photo is missing"))?;
     apply(&st, pending.capture, photo, pending.lines).await?;
-    tokio::spawn(spread(st.clone(), id.clone()));
+    tokio::spawn(spread(st.clone(), id.clone(), None, true));
     suggestions
         .decide(&id, &by, "approved")
         .map_err(ApiError::internal)?;
