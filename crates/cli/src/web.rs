@@ -5,6 +5,9 @@
 //! `SameSite=Strict` cookie so page scripts never hold it. Every request that
 //! changes something must also carry an `Origin` from `--web-origin`.
 //!
+//! Editors also get the capture page, which uploads reference photos to
+//! `POST /web/captures` (see `capture.rs`) for the desk.
+//!
 //! None of these routes are part of the identify API contract: only the pages
 //! served here call them. With no `--web-origin` they all answer 404.
 
@@ -32,6 +35,9 @@ const APP_CSS: &str = include_str!("../web/app/app.css");
 const COMMON_JS: &str = include_str!("../web/app/common.js");
 const INDEX_JS: &str = include_str!("../web/app/index.js");
 const IDENTIFY_JS: &str = include_str!("../web/app/identify.js");
+const CAPTURE_HTML: &str = include_str!("../web/app/capture.html");
+const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
+const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
 
 /// Pages may load Google's sign-in script and frame, and nothing else off-site.
 const CSP: &str = "default-src 'self'; \
@@ -94,6 +100,16 @@ pub fn routes() -> Router<Arc<Server>> {
             "/web/identify.js",
             get(|s| asset(s, "text/javascript", IDENTIFY_JS)),
         )
+        .route("/capture", get(|s| page(s, CAPTURE_HTML)))
+        .route(
+            "/web/capture.js",
+            get(|s| asset(s, "text/javascript", CAPTURE_JS)),
+        )
+        .route(
+            "/web/sensors.js",
+            get(|s| asset(s, "text/javascript", SENSORS_JS)),
+        )
+        .route("/web/captures", post(capture))
         .route("/web/config", get(config))
         .route("/web/session", post(sign_in).delete(sign_out))
         .route("/web/me", get(me))
@@ -368,6 +384,111 @@ async fn identify(
     identify_as(st, key, mp).await
 }
 
+#[derive(Serialize)]
+struct CaptureOut {
+    id: String,
+    /// False when this was a retry of a photo already saved.
+    created: bool,
+}
+
+/// Saves a reference photo from the capture page and adds it to the desk.
+/// Editors only. The page picks the id, so a retry is safe.
+async fn capture(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+    mp: Result<Multipart, MultipartRejection>,
+) -> Response {
+    let (Some(store), Some(desk)) = (st.captures.clone(), st.desk.clone()) else {
+        return not_found();
+    };
+    match save_capture(&st, &headers, mp, store, desk).await {
+        Ok((status, out)) => (status, Json(out)).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn save_capture(
+    st: &Server,
+    headers: &HeaderMap,
+    mp: Result<Multipart, MultipartRejection>,
+    store: Arc<crate::capture::Store>,
+    desk: Arc<crate::desk::State>,
+) -> Result<(StatusCode, CaptureOut), ApiError> {
+    use crate::capture::{NewCapture, SaveError, Saved, now_millis};
+    web_editor(st, headers)?;
+    let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let mut c = NewCapture::default();
+    let mut photo: Option<Vec<u8>> = None;
+    let mut captured_at = None;
+    while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "photo" {
+            let bytes = field.bytes().await.map_err(ApiError::multipart)?;
+            if bytes.len() > crate::serve::MAX_PHOTO_BYTES {
+                return Err(ApiError::too_large());
+            }
+            photo = Some(bytes.to_vec());
+            continue;
+        }
+        let text = field.text().await.map_err(ApiError::multipart)?;
+        let text = text.trim();
+        let num = |what: &str| {
+            text.parse::<f64>()
+                .map_err(|_| ApiError::bad_request(format!("{what} is not a number")))
+        };
+        let int = |what: &str| {
+            text.parse::<i64>()
+                .map_err(|_| ApiError::bad_request(format!("{what} is not a whole number")))
+        };
+        match name.as_str() {
+            "client_id" => c.client_id = text.to_string(),
+            "captured_at_millis" => captured_at = Some(int("captured_at_millis")?),
+            "lat" => c.lat = Some(num("lat")?),
+            "lng" => c.lng = Some(num("lng")?),
+            "accuracy_m" => c.accuracy_m = Some(num("accuracy_m")?),
+            "fix_age_ms" => c.fix_age_ms = Some(int("fix_age_ms")?),
+            "heading_deg" => c.heading_deg = Some(num("heading_deg")?),
+            "shot_type" if !text.is_empty() => c.shot_type = Some(text.to_string()),
+            "targets" if !text.is_empty() => {
+                c.targets = serde_json::from_str(text)
+                    .map_err(|e| ApiError::bad_request(format!("targets: {e}")))?;
+            }
+            _ => {} // Unknown fields are ignored, so the page can send more later.
+        }
+    }
+    c.captured_at_millis =
+        captured_at.ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
+    c.check(now_millis()).map_err(ApiError::bad_request)?;
+    let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
+    if !photo.starts_with(&[0xFF, 0xD8, 0xFF])
+        || climbid_engine_topo::photo::PhotoFacts::from_bytes(&photo).is_err()
+    {
+        return Err(ApiError::bad_request("the photo must be a readable JPEG"));
+    }
+    let id = c.id();
+    let saved = tokio::task::spawn_blocking(move || store.save(&c, &photo))
+        .await
+        .map_err(ApiError::internal)?;
+    match saved {
+        Ok(Saved::Created(entry)) => {
+            eprintln!("capture: saved {id}");
+            desk.add_photo(entry);
+            Ok((StatusCode::CREATED, CaptureOut { id, created: true }))
+        }
+        Ok(Saved::Again(entry)) => {
+            // Listed already unless the server restarted without it; either way, list it.
+            if !desk.has_photo(&id) {
+                desk.add_photo(entry);
+            }
+            Ok((StatusCode::OK, CaptureOut { id, created: false }))
+        }
+        Err(SaveError::Conflict) => Err(ApiError::conflict(format!(
+            "{id} is already a different photo"
+        ))),
+        Err(SaveError::Internal(e)) => Err(ApiError::internal(e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,6 +649,9 @@ mod tests {
             "/web/common.js",
             "/web/index.js",
             "/web/identify.js",
+            "/capture",
+            "/web/capture.js",
+            "/web/sensors.js",
             "/web/config",
             "/web/me",
         ] {
@@ -584,7 +708,7 @@ mod tests {
     #[tokio::test]
     async fn pages_carry_security_headers() {
         let app = server();
-        for path in ["/", "/identify"] {
+        for path in ["/", "/identify", "/capture"] {
             let (s, h, body) = send(&app, get(path, None)).await;
             assert_eq!(s, StatusCode::OK, "{path}");
             assert!(body.contains("ClimbID"), "{path}");
@@ -1256,12 +1380,20 @@ mod tests {
         _dir: tempfile::TempDir,
         server: Arc<Server>,
         app: Router,
+        photos: PathBuf,
         annotations: PathBuf,
+        captures: PathBuf,
+        cache: PathBuf,
     }
 
     /// A server with the web app and the desk over one reference photo
     /// (`wall.jpg`, no lines yet), and an empty index.
     fn desk_server(with_desk: bool) -> Desk {
+        desk_server_with(with_desk, false)
+    }
+
+    /// As [`desk_server`], with the capture page's store too when `with_captures`.
+    fn desk_server_with(with_desk: bool, with_captures: bool) -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         let annotations = dir.path().join("annotations");
@@ -1285,9 +1417,17 @@ mod tests {
         .unwrap()
         .with_web(WebConfig::new(vec![ORIGIN.into()], CLIENT_ID.into()))
         .unwrap();
+        let captures = dir.path().join("captures");
+        let cache = dir.path().join("cache");
         let s = if with_desk {
             let desk = crate::desk::State::load(&photos, &annotations, None).unwrap();
-            s.with_desk(desk, dir.path().join("cache")).unwrap()
+            s.with_desk(desk, cache.clone()).unwrap()
+        } else {
+            s
+        };
+        let s = if with_captures {
+            s.with_captures(crate::capture::Store::open(&captures).unwrap())
+                .unwrap()
         } else {
             s
         };
@@ -1295,7 +1435,10 @@ mod tests {
         Desk {
             app: crate::serve::app(server.clone()),
             server,
+            photos,
             annotations,
+            captures,
+            cache,
             _dir: dir,
         }
     }
@@ -1529,5 +1672,406 @@ mod tests {
         assert!(!d.annotations.join("wall.json").exists());
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(index_lines(&d.server).is_empty());
+    }
+
+    // ---- Capture ----
+
+    const CLIENT: &str = "k3x9q2m7";
+
+    fn capture_fields(millis: i64) -> Vec<(&'static str, String)> {
+        vec![
+            ("client_id", CLIENT.to_string()),
+            ("captured_at_millis", millis.to_string()),
+            ("lat", AT[0].to_string()),
+            ("lng", AT[1].to_string()),
+            ("accuracy_m", "9".to_string()),
+            ("fix_age_ms", "1200".to_string()),
+            ("heading_deg", "250".to_string()),
+            ("shot_type", "base".to_string()),
+            (
+                "targets",
+                serde_json::json!([
+                    {"uuid": AREA, "type": "area", "name": "East Rampart"},
+                    {"uuid": "local:pedestal-crack", "type": "climb", "name": "Pedestal Crack"}
+                ])
+                .to_string(),
+            ),
+        ]
+    }
+
+    fn capture_req(
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        photo: Option<&[u8]>,
+        fs: &[(&'static str, String)],
+    ) -> Request<Body> {
+        let (ct, body) = form(photo, &fields(fs));
+        let mut b = Request::post("/web/captures").header(header::CONTENT_TYPE, ct);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(body)).unwrap()
+    }
+
+    fn now_ms() -> i64 {
+        crate::capture::now_millis()
+    }
+
+    fn captured(d: &Desk) -> Vec<String> {
+        climbid_engine_topo::folder::Folder::open(&d.captures)
+            .unwrap()
+            .photos
+            .into_keys()
+            .collect()
+    }
+
+    async fn desk_photo_ids(d: &Desk, cookie: &str) -> Vec<String> {
+        let (s, _, body) = send(&d.app, get("/desk/api/photos", Some(cookie))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn capture_saves_a_photo_for_the_desk_and_a_retry_changes_nothing() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let photo = jpeg(21);
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&photo),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body), serde_json::json!({"id": id, "created": true}));
+
+        // On the desk straight away, with its image.
+        assert_eq!(
+            desk_photo_ids(&d, &c).await,
+            ["wall".to_string(), id.clone()]
+        );
+        let (s, _, img) = send(
+            &d.app,
+            get(&format!("/desk/api/photos/{id}/image"), Some(&c)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(img.len(), String::from_utf8_lossy(&photo).len());
+        assert_eq!(captured(&d), std::slice::from_ref(&id));
+
+        // The page retries after a dropped connection: same answer, nothing new.
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&photo),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body), serde_json::json!({"id": id, "created": false}));
+        assert_eq!(
+            desk_photo_ids(&d, &c).await,
+            ["wall".to_string(), id.clone()]
+        );
+        assert_eq!(captured(&d), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_captured_photo_drawn_on_the_desk_joins_the_index_now_and_after_a_restart() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&jpeg(7)),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+
+        // The desk's template carries the phone's fix (the photo has no EXIF) and
+        // the area tagged on the capture page.
+        let path = format!("/desk/api/photos/{id}/annotation");
+        let (s, _, body) = send(&d.app, get(&path, Some(&c))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let mut sc = json(&body)["sidecar"].clone();
+        assert_eq!(sc["photo"]["gps"], serde_json::json!(AT));
+        assert_eq!(sc["photo"]["area_uuid"], AREA);
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": "local:pedestal-crack", "climb_name": "Pedestal Crack",
+            "points": [[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]
+        }]);
+        let req = Request::put(path.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &c)
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::from(sc.to_string()))
+            .unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert!(s.is_success(), "{s}: {body}");
+        wait_for_index(&d.server, &["Pedestal Crack"]).await;
+
+        // A restart reads the captures folder next to the photos.
+        let folder =
+            climbid_engine_topo::folder::Folder::open_all(&d.photos, &[d.captures.as_path()])
+                .unwrap();
+        assert!(folder.photos.contains_key(&id) && folder.photos.contains_key("wall"));
+        let ix = Index::build_from(&folder, &d.annotations, &d.cache).unwrap();
+        let ids: Vec<&str> = ix.references.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, [id.as_str()]);
+        let desk = crate::desk::State::from_folder(folder, &d.annotations, None).unwrap();
+        assert_eq!(desk.photo_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn capture_is_for_editors_from_our_origin() {
+        let d = desk_server_with(true, true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let fs = capture_fields(now_ms());
+        let cases = [
+            (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                Some("climbid_session=made-up"),
+                Some(ORIGIN),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (Some(friend.as_str()), Some(ORIGIN), StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), Some(EVIL), StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), None, StatusCode::FORBIDDEN),
+        ];
+        for (cookie, origin, want) in cases {
+            let (s, _, body) =
+                send(&d.app, capture_req(cookie, origin, Some(&jpeg(21)), &fs)).await;
+            assert_eq!(s, want, "{cookie:?} {origin:?}: {body}");
+        }
+        // The API key doesn't reach it either.
+        let (ct, body) = form(Some(&jpeg(21)), &fields(&fs));
+        let req = Request::post("/web/captures")
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::AUTHORIZATION, "Bearer app-key")
+            .body(Body::from(body))
+            .unwrap();
+        assert_eq!(send(&d.app, req).await.0, StatusCode::UNAUTHORIZED);
+        assert!(captured(&d).is_empty(), "nothing written");
+        assert_eq!(desk_photo_ids(&d, &perry).await, ["wall"]);
+    }
+
+    #[tokio::test]
+    async fn capture_refuses_bad_uploads_and_writes_nothing() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let now = now_ms();
+        let with = |k: &'static str, v: &str| {
+            let mut fs = capture_fields(now);
+            fs.retain(|(n, _)| *n != k);
+            fs.push((k, v.to_string()));
+            fs
+        };
+        let without = |k: &'static str| {
+            let mut fs = capture_fields(now);
+            fs.retain(|(n, _)| *n != k);
+            fs
+        };
+        let good = Some(jpeg(21));
+        type Case = (&'static str, Option<Vec<u8>>, Vec<(&'static str, String)>);
+        let cases: Vec<Case> = vec![
+            ("no photo", None, capture_fields(now)),
+            ("not a jpeg", Some(b"GIF89a".to_vec()), capture_fields(now)),
+            (
+                "jpeg header only",
+                Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0]),
+                capture_fields(now),
+            ),
+            (
+                "path in client id",
+                good.clone(),
+                with("client_id", "../../etc"),
+            ),
+            ("no client id", good.clone(), without("client_id")),
+            ("no time", good.clone(), without("captured_at_millis")),
+            (
+                "time not a number",
+                good.clone(),
+                with("captured_at_millis", "soon"),
+            ),
+            (
+                "time in 1970",
+                good.clone(),
+                with("captured_at_millis", "1000"),
+            ),
+            ("lat without lng", good.clone(), without("lng")),
+            ("lat out of range", good.clone(), with("lat", "123")),
+            (
+                "heading out of range",
+                good.clone(),
+                with("heading_deg", "400"),
+            ),
+            ("shot type", good.clone(), with("shot_type", "selfie")),
+            ("targets not json", good.clone(), with("targets", "[{")),
+            (
+                "target type",
+                good.clone(),
+                with("targets", r#"[{"uuid":"x","type":"route","name":"y"}]"#),
+            ),
+        ];
+        for (what, photo, fs) in cases {
+            let (s, _, body) = send(
+                &d.app,
+                capture_req(Some(&c), Some(ORIGIN), photo.as_deref(), &fs),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {body}");
+            assert_eq!(json(&body)["error"]["code"], "bad_request", "{what}");
+        }
+        assert!(captured(&d).is_empty());
+        let files = std::fs::read_dir(d.captures.join("photos"))
+            .unwrap()
+            .count();
+        assert_eq!(files, 0, "no stray files");
+
+        // An empty shot type or target list is fine: both are optional.
+        let mut fs = with("shot_type", "");
+        fs.retain(|(n, _)| *n != "targets");
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), good.as_deref(), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_different_photo_under_a_taken_id_is_a_conflict() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let fs = capture_fields(now_ms());
+        let (s, _, _) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(21)), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(22)), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{body}");
+        assert_eq!(json(&body)["error"]["code"], "conflict");
+        assert_eq!(captured(&d).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_capture_uploads_without_the_store() {
+        let d = desk_server_with(true, false);
+        let c = signed_in(&d.app, PERRY).await;
+        let (s, _, _) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&jpeg(21)),
+                &capture_fields(now_ms()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(!d.captures.exists());
+    }
+
+    #[test]
+    fn capture_needs_the_desk() {
+        let Desk { server, app, .. } = desk_server(false);
+        drop(app);
+        let dir = tempfile::tempdir().unwrap();
+        let server = Arc::try_unwrap(server).ok().unwrap();
+        assert!(
+            server
+                .with_captures(crate::capture::Store::open(dir.path()).unwrap())
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names() {
+        let app = server();
+        let (s, _, html) = send(&app, get("/capture", None)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(html.contains(r#"<input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>"#));
+        for script in ["/web/common.js", "/web/sensors.js", "/web/capture.js"] {
+            assert!(
+                html.contains(&format!(r#"<script src="{script}" defer></script>"#)),
+                "{script}"
+            );
+            let (s, h, _) = send(&app, get(script, None)).await;
+            assert_eq!(s, StatusCode::OK, "{script}");
+            assert_eq!(h[header::CONTENT_TYPE], "text/javascript");
+        }
+        let (_, _, js) = send(&app, get("/web/capture.js", None)).await;
+        assert!(js.contains(r#"climbid.call("/web/captures""#));
+        assert!(js.contains("requireSignIn({ editor: true })"));
+        // Every field the page sends is one the server reads, and the id matches.
+        for f in [
+            "client_id",
+            "captured_at_millis",
+            "lat",
+            "lng",
+            "accuracy_m",
+            "fix_age_ms",
+            "heading_deg",
+            "shot_type",
+            "targets",
+        ] {
+            assert!(
+                js.contains(&format!("\"{f}\"")) || js.contains(&format!("{f}:")),
+                "{f}"
+            );
+        }
+        assert!(js.contains("id: `web_${now}_${client_id}`"));
+        assert!(
+            js.contains("/^[a-z0-9]{8,32}$/"),
+            "same client id rule as the server"
+        );
+        assert!(
+            js.contains("indexedDB.open"),
+            "queued on the phone while offline"
+        );
+        let limit = format!(
+            "MAX_ORIGINAL = {} * 1024 * 1024",
+            crate::serve::MAX_PHOTO_BYTES >> 20
+        );
+        assert!(js.contains(&limit));
+        // The shot types offered are ones the server takes.
+        for v in ["wide", "base", "up"] {
+            assert!(html.contains(&format!(r#"value="{v}""#)));
+            assert!(crate::capture::SHOT_TYPES.contains(&v));
+        }
+        // The home page offers it to editors only.
+        let (_, _, index) = send(&app, get("/", None)).await;
+        assert!(index.contains(r#"<a class="tile editor-only" href="/capture" hidden>"#));
     }
 }

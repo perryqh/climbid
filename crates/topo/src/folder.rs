@@ -125,6 +125,19 @@ impl Folder {
             photos,
         })
     }
+
+    /// Opens `first` and then each of `more` that exists, merged into one set.
+    /// The server keeps imported field photos in one folder and web captures in
+    /// another. On an id clash the earlier folder's photo wins.
+    pub fn open_all(first: &Path, more: &[&Path]) -> Result<Self> {
+        let mut folder = Self::open(first)?;
+        for root in more.iter().filter(|r| r.is_dir()) {
+            for (id, entry) in Self::open(root)?.photos {
+                folder.photos.entry(id).or_insert(entry);
+            }
+        }
+        Ok(folder)
+    }
 }
 
 fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry>> {
@@ -265,7 +278,13 @@ pub fn template(entry: &PhotoEntry, facts: &PhotoFacts) -> Sidecar {
             width: facts.width,
             height: facts.height,
             captured_at: entry.captured_at.clone(),
-            gps: facts.gps,
+            // The photo's own EXIF position, else where the phone said it was. Edit
+            // Mode and the web capture page record the fix beside the photo, and a
+            // browser can strip EXIF.
+            gps: facts.gps.or_else(|| {
+                let c = entry.capture.as_ref()?;
+                c.lat.zip(c.lng).map(|(lat, lng)| [lat, lng])
+            }),
             area_uuid: entry.area.as_ref().map(|a| a.uuid.clone()),
             role: Role::Reference,
         },
@@ -293,7 +312,8 @@ pub fn now_rfc3339() -> String {
     rfc3339(secs)
 }
 
-fn rfc3339(secs: i64) -> String {
+/// UTC time `secs` after the epoch as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn rfc3339(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -444,5 +464,83 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), b"").unwrap();
         let f = Folder::open(dir.path()).unwrap();
         assert_eq!(f.photos.keys().collect::<Vec<_>>(), ["x"]);
+    }
+
+    #[test]
+    fn template_takes_exif_gps_first_then_the_recorded_fix() {
+        let facts = |gps| PhotoFacts {
+            gps,
+            ..PhotoFacts::from_bytes(&crate::photo::testing::jpeg(8, 8, None)).unwrap()
+        };
+        let mut entry = PhotoEntry {
+            id: "x".into(),
+            path: "x.jpg".into(),
+            rel: "x.jpg".into(),
+            captured_at: None,
+            area: None,
+            tagged_climbs: vec![],
+            capture: None,
+        };
+        assert_eq!(template(&entry, &facts(None)).photo.gps, None);
+        assert_eq!(
+            template(&entry, &facts(Some([1.0, 2.0]))).photo.gps,
+            Some([1.0, 2.0])
+        );
+        let capture = |lat, lng| Capture {
+            lat,
+            lng,
+            accuracy_m: Some(8.0),
+            fix_age_ms: Some(0),
+            heading_deg: None,
+            heading_reference: "magnetic".into(),
+            shot_type: None,
+        };
+        entry.capture = Some(capture(Some(43.4), Some(-89.7)));
+        assert_eq!(
+            template(&entry, &facts(None)).photo.gps,
+            Some([43.4, -89.7])
+        );
+        // EXIF wins when both are there.
+        assert_eq!(
+            template(&entry, &facts(Some([1.0, 2.0]))).photo.gps,
+            Some([1.0, 2.0])
+        );
+        // Half a fix is no fix.
+        entry.capture = Some(capture(Some(43.4), None));
+        assert_eq!(template(&entry, &facts(None)).photo.gps, None);
+    }
+
+    #[test]
+    fn open_all_merges_folders_and_skips_missing_ones() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(
+            a.path().join("one.jpg"),
+            crate::photo::testing::jpeg(8, 8, None),
+        )
+        .unwrap();
+        std::fs::write(
+            a.path().join("same.jpg"),
+            crate::photo::testing::jpeg(8, 8, None),
+        )
+        .unwrap();
+        std::fs::write(
+            b.path().join("two.jpg"),
+            crate::photo::testing::jpeg(8, 8, None),
+        )
+        .unwrap();
+        std::fs::write(
+            b.path().join("same.jpg"),
+            crate::photo::testing::jpeg(8, 8, None),
+        )
+        .unwrap();
+        let missing = a.path().join("not-there");
+        let f = Folder::open_all(a.path(), &[b.path(), &missing]).unwrap();
+        assert_eq!(f.photos.keys().collect::<Vec<_>>(), ["one", "same", "two"]);
+        assert!(
+            f.photos["same"].path.starts_with(a.path()),
+            "first folder wins"
+        );
+        assert!(f.photos["two"].path.starts_with(b.path()));
     }
 }

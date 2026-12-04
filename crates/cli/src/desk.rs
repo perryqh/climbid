@@ -17,7 +17,7 @@ use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const DESK_JS: &str = include_str!("../web/desk.js");
@@ -31,7 +31,8 @@ pub type SaveHook = Arc<dyn Fn(String, PathBuf, Sidecar) + Send + Sync>;
 pub const HISTORY_DIR: &str = ".history";
 
 pub struct State {
-    folder: Folder,
+    /// The photos. Web capture adds to it while serving.
+    folder: RwLock<Folder>,
     annotations: PathBuf,
     pack: Option<Pack>,
     /// Photo facts by id. Reading one hashes a 5 MB file, so keep them.
@@ -43,7 +44,15 @@ pub struct State {
 
 impl State {
     pub fn load(photos: &Path, annotations: &Path, pack: Option<&Path>) -> Result<Self> {
-        let mut folder = Folder::open(photos)?;
+        Self::from_folder(Folder::open(photos)?, annotations, pack)
+    }
+
+    /// Like [`State::load`], over an already opened (possibly merged) folder.
+    pub fn from_folder(
+        mut folder: Folder,
+        annotations: &Path,
+        pack: Option<&Path>,
+    ) -> Result<Self> {
         let pack = pack.map(Pack::open).transpose()?;
         if let Some(pack) = &pack {
             fill_missing_areas(&mut folder, pack);
@@ -51,7 +60,7 @@ impl State {
         std::fs::create_dir_all(annotations)
             .with_context(|| format!("creating {}", annotations.display()))?;
         Ok(Self {
-            folder,
+            folder: RwLock::new(folder),
             annotations: annotations.to_path_buf(),
             pack,
             facts: Mutex::default(),
@@ -72,17 +81,47 @@ impl State {
     }
 
     pub fn photo_count(&self) -> usize {
-        self.folder.photos.len()
+        self.folder().photos.len()
+    }
+
+    fn folder(&self) -> std::sync::RwLockReadGuard<'_, Folder> {
+        self.folder.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Adds a newly captured photo, so the desk lists it straight away. The pack
+    /// fills in its area from its climbs when it has none.
+    pub fn add_photo(&self, mut entry: PhotoEntry) {
+        if entry.area.is_none()
+            && let Some(pack) = &self.pack
+        {
+            entry.area = entry
+                .tagged_climbs
+                .iter()
+                .filter_map(|t| pack.climbs.get(&t.uuid))
+                .find_map(|c| pack.areas.get(&c.area_uuid))
+                .map(|a| folder::Tag {
+                    uuid: a.uuid.clone(),
+                    name: a.name.clone(),
+                });
+        }
+        let mut f = self.folder.write().unwrap_or_else(|e| e.into_inner());
+        f.photos.insert(entry.id.clone(), entry);
+    }
+
+    /// Whether a photo with this id is known.
+    pub fn has_photo(&self, id: &str) -> bool {
+        self.folder().photos.contains_key(id)
     }
 
     pub fn has_pack(&self) -> bool {
         self.pack.is_some()
     }
 
-    fn entry(&self, id: &str) -> Result<&PhotoEntry, ApiError> {
-        self.folder
+    fn entry(&self, id: &str) -> Result<PhotoEntry, ApiError> {
+        self.folder()
             .photos
             .get(id)
+            .cloned()
             .ok_or_else(|| ApiError::not_found(format!("no photo {id}")))
     }
 
@@ -127,13 +166,13 @@ fn fill_missing_areas(folder: &mut Folder, pack: &Pack) {
 }
 
 pub async fn serve(state: State, host: &str, port: u16) -> Result<()> {
-    let n = state.folder.photos.len();
+    let n = state.photo_count();
     let listener = tokio::net::TcpListener::bind((host, port))
         .await
         .with_context(|| format!("listening on {host}:{port}"))?;
     println!(
         "climbid-engine desk: {n} photos from {}, sidecars in {}{}",
-        state.folder.root.display(),
+        state.folder().root.display(),
         state.annotations.display(),
         if state.pack.is_some() {
             ""
@@ -216,10 +255,9 @@ struct PhotoRow {
 }
 
 async fn list_photos(AxState(st): Shared) -> Json<Vec<PhotoRow>> {
-    let rows = st
-        .folder
-        .photos
-        .values()
+    let photos: Vec<PhotoEntry> = st.folder().photos.values().cloned().collect();
+    let rows = photos
+        .iter()
         .map(|entry| {
             let (status, lines) = match st.read_sidecar(&entry.id) {
                 Ok(None) => ("none", 0),
@@ -255,7 +293,7 @@ async fn photo_image(
     AxState(st): Shared,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, ApiError> {
-    let entry = st.entry(&id)?;
+    let entry = &st.entry(&id)?;
     let bytes = tokio::fs::read(&entry.path)
         .await
         .map_err(ApiError::internal)?;
@@ -282,7 +320,7 @@ async fn get_annotation(
     AxState(st): Shared,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<AnnotationOut>, ApiError> {
-    let entry = st.entry(&id)?;
+    let entry = &st.entry(&id)?;
     let facts = st.facts(entry)?;
     match st.read_sidecar(&id) {
         Ok(Some(sidecar)) => {
@@ -322,7 +360,7 @@ async fn put_annotation(
     UrlPath(id): UrlPath<String>,
     body: String,
 ) -> Result<(StatusCode, Json<SaveOut>), ApiError> {
-    let entry = st.entry(&id)?;
+    let entry = &st.entry(&id)?;
     let mut sidecar = match Sidecar::from_json(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -446,7 +484,7 @@ async fn photo_climbs(
     AxState(st): Shared,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<PhotoClimbs>, ApiError> {
-    let entry = st.entry(&id)?;
+    let entry = &st.entry(&id)?;
     let mut tagged: Vec<ClimbOut> = match &st.pack {
         Some(pack) => {
             let mut known: Vec<&Climb> = entry
@@ -557,7 +595,13 @@ async fn search_climbs(AxState(st): Shared, Query(q): Query<SearchQuery>) -> Jso
     if needle.is_empty() {
         return Json(out);
     }
-    for t in st.folder.photos.values().flat_map(|p| &p.tagged_climbs) {
+    let tags: Vec<folder::Tag> = st
+        .folder()
+        .photos
+        .values()
+        .flat_map(|p| p.tagged_climbs.clone())
+        .collect();
+    for t in &tags {
         if t.name.to_lowercase().contains(&needle) && !out.iter().any(|c| c.uuid == t.uuid) {
             out.push(ClimbOut {
                 uuid: t.uuid.clone(),

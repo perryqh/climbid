@@ -6,37 +6,6 @@ const MAX_EDGE = 2048;
 const MAX_ORIGINAL = 15 * 1024 * 1024;
 const COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f472b6", "#facc15", "#818cf8", "#34d399", "#fb7185"];
 
-let fix = null;      // {lat, lng, accuracy_m}
-let heading = null;  // degrees from north, or null
-
-function watchLocation() {
-  const el = document.getElementById("fix");
-  if (!("geolocation" in navigator)) { el.textContent = "Location: not available in this browser."; return; }
-  navigator.geolocation.watchPosition(
-    (p) => {
-      fix = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: p.coords.accuracy };
-      el.textContent = `Location: ±${Math.round(p.coords.accuracy)} m` + (heading == null ? "" : ` · facing ${Math.round(heading)}°`);
-    },
-    (e) => { el.textContent = `Location: ${e.message}. Identify still works, more slowly.`; },
-    { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 },
-  );
-}
-
-function onOrientation(e) {
-  if (typeof e.webkitCompassHeading === "number") heading = e.webkitCompassHeading;   // iPhone
-  else if (e.absolute && typeof e.alpha === "number") heading = (360 - e.alpha) % 360; // Android
-}
-
-async function askCompass() {
-  // iPhone asks once, and only from a tap.
-  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-    try { if ((await DeviceOrientationEvent.requestPermission()) !== "granted") return; } catch (_) { return; }
-    window.addEventListener("deviceorientation", onOrientation);
-  } else {
-    window.addEventListener("deviceorientationabsolute", onOrientation);
-  }
-}
-
 async function shrink(file) {
   const bmp = await createImageBitmap(file); // upright: browsers apply EXIF orientation
   const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
@@ -111,6 +80,7 @@ async function identify(file, fromLibrary) {
   const blob = await prepare(file, fromLibrary);
   const form = new FormData();
   form.append("photo", blob, "photo.jpg");
+  const { fix, heading } = sensors;
   if (!fromLibrary && fix) {
     form.append("lat", String(fix.lat));
     form.append("lng", String(fix.lng));
@@ -136,8 +106,9 @@ async function identify(file, fromLibrary) {
 
 (async () => {
   if (!(await climbid.requireSignIn())) return;
-  watchLocation();
-  document.querySelector("label[for=camera]").addEventListener("click", askCompass);
+  const fixLine = document.getElementById("fix");
+  sensors.watch((text) => { fixLine.textContent = text; });
+  document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
   for (const id of ["camera", "library"]) {
     document.getElementById(id).addEventListener("change", (e) => {
       const f = e.target.files[0];

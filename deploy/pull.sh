@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Copies the Droplet's reference photos and annotations (the master copy) here.
-#   deploy/pull.sh <droplet-ip> <photos-folder> <annotations-folder>
+# Copies the Droplet's reference photos, web captures and annotations (the master
+# copy) here.
+#   deploy/pull.sh <droplet-ip> <photos-folder> <annotations-folder> [captures-folder]
 # e.g. deploy/pull.sh 104.236.16.201 ~/Software/climbid-project/field/server ./annotations
+# Captures default to a "captures" folder next to the photos folder. They're laid
+# out like a field export, so the desk can open that folder on its own.
 #
 # Adds and updates local files; never deletes local ones. Commit annotations/
 # afterwards to keep the repo's copy current.
@@ -9,8 +12,10 @@ set -euo pipefail
 HOST=${1:?droplet ip}
 PHOTOS=${2:?local photos folder}
 ANNOTATIONS=${3:?local annotations folder}
+CAPTURES=${4:-$(dirname "$PHOTOS")/captures}
 SRV=/srv/climbid-engine
-mkdir -p "$PHOTOS" "$ANNOTATIONS"
+mkdir -p "$PHOTOS" "$ANNOTATIONS" "$CAPTURES"
 rsync -a "root@$HOST:$SRV/photos/" "$PHOTOS"/
+rsync -a --exclude='*.tmp' "root@$HOST:$SRV/captures/" "$CAPTURES"/ || echo "(no captures on the Droplet yet)"
 rsync -a --include='*.json' --exclude='*' "root@$HOST:$SRV/annotations/" "$ANNOTATIONS"/
-echo "Pulled photos to $PHOTOS and annotations to $ANNOTATIONS."
+echo "Pulled photos to $PHOTOS, captures to $CAPTURES and annotations to $ANNOTATIONS."

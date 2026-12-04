@@ -57,6 +57,8 @@ pub struct Server {
     pub(crate) web: Option<crate::web::WebConfig>,
     /// The desk at `/desk/`, for editors, when configured: needs the web pages.
     pub(crate) desk: Option<Arc<crate::desk::State>>,
+    /// Where the capture page's photos go, when configured: needs the desk.
+    pub(crate) captures: Option<Arc<crate::capture::Store>>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -99,6 +101,7 @@ impl Server {
             sign_in,
             web: None,
             desk: None,
+            captures: None,
         })
     }
 
@@ -120,6 +123,14 @@ impl Server {
         );
         let hook = index_updater(self.index.clone(), self.slots.clone(), cache);
         self.desk = Some(Arc::new(desk.with_history().with_on_save(hook)));
+        Ok(self)
+    }
+
+    /// Turns on the capture page's uploads (`POST /web/captures`). New photos show
+    /// up on the desk straight away.
+    pub fn with_captures(mut self, store: crate::capture::Store) -> Result<Self> {
+        anyhow::ensure!(self.desk.is_some(), "capture needs the desk");
+        self.captures = Some(Arc::new(store));
         Ok(self)
     }
 
@@ -281,6 +292,14 @@ impl ApiError {
             retry_after: None,
         }
     }
+    pub(crate) fn conflict(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: m.into(),
+            retry_after: None,
+        }
+    }
     pub(crate) fn not_allowed() -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
@@ -297,7 +316,7 @@ impl ApiError {
             retry_after: None,
         }
     }
-    fn too_large() -> Self {
+    pub(crate) fn too_large() -> Self {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             code: "too_large",
@@ -332,7 +351,7 @@ impl ApiError {
             retry_after: None,
         }
     }
-    fn multipart(e: MultipartError) -> Self {
+    pub(crate) fn multipart(e: MultipartError) -> Self {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             Self::too_large()
         } else {
