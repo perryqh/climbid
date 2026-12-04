@@ -1128,6 +1128,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sign_in_copy_offers_google_and_email() {
+        // Invites aren't tied to one Google account since email links (PR 57).
+        let pages = [
+            ("landing", LANDING_HTML),
+            ("app", INDEX_HTML),
+            ("join", include_str!("../web/app/join.html")),
+            ("admin", include_str!("../web/app/admin.html")),
+        ];
+        for (name, html) in pages {
+            for stale in [
+                "Google account it was sent to",
+                "Google account email",
+                "signs in with Google joins",
+                "Google account you were invited with",
+            ] {
+                assert!(!html.contains(stale), "{name} still says {stale:?}");
+            }
+        }
+        assert!(LANDING_HTML.contains("sign in with Google or your email"));
+        assert!(INDEX_HTML.contains("Sign in with Google or your email"));
+    }
+
+    #[test]
     fn landing_keeps_how_identify_works_to_itself() {
         // Engine internals stay in this repo (AGENTS.md). "GPS and image
         // matching" is as deep as the public page goes.
