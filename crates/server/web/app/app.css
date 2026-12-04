@@ -128,3 +128,33 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
   .hero { border: 1px solid var(--line); }
 }
 .account { margin-top: 28px; text-align: center; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; }
+
+/* While Identify works: the photo, a terracotta beam sweeping it, the points the
+   matcher might find popping up, and a route line drawing itself up the wall. */
+.scan { margin: 16px 0 8px; }
+.scan-photo { position: relative; overflow: hidden; border-radius: 12px; background: var(--pine); }
+.scan-photo img { display: block; width: 100%; height: auto; filter: saturate(.75) brightness(.8); }
+.scan.no-photo .scan-photo { aspect-ratio: 4 / 3; background: linear-gradient(160deg, var(--pine), #3a5246); }
+.scan.no-photo img { display: none; }
+.scan-marks { position: absolute; inset: 0; width: 100%; height: 100%; }
+.scan-marks circle { fill: var(--pine-fg); stroke: var(--pine); stroke-width: 3; opacity: 0; transform-box: fill-box; transform-origin: center; animation: scan-dot 3.2s ease-out infinite; }
+.scan-marks .route { fill: none; stroke: var(--accent); stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 100; stroke-dashoffset: 100; animation: scan-route 3.2s ease-in-out infinite; }
+.scan-marks .route.halo { stroke: rgba(0,0,0,.45); stroke-width: 15; }
+.scan-beam { position: absolute; left: 0; right: 0; top: 0; height: 22%; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(232,196,160,0), rgba(232,196,160,.28) 85%, var(--accent) 97%, rgba(255,240,225,.9));
+  animation: scan-beam 1.6s ease-in-out infinite alternate; }
+.scan figcaption { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); font-weight: 600; }
+.scan-pin { width: 22px; height: 22px; flex: none; animation: scan-pin 1.2s ease-in-out infinite; }
+.scan-pin path { fill: var(--pine); }
+.scan-pin .peak { fill: var(--sand); }
+@keyframes scan-beam { from { transform: translateY(-100%); } to { transform: translateY(455%); } }
+@keyframes scan-dot { 0% { opacity: 0; transform: scale(.2); } 8% { opacity: 1; transform: scale(1.3); } 14% { transform: scale(1); } 80% { opacity: .9; } 100% { opacity: 0; } }
+@keyframes scan-route { 0%, 30% { stroke-dashoffset: 100; } 75%, 90% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
+@keyframes scan-pin { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@media (prefers-color-scheme: dark) { .scan-pin path { fill: var(--pine-fg); } }
+@media (prefers-reduced-motion: reduce) {
+  .scan-beam { display: none; }
+  .scan-marks circle { animation: none; opacity: .9; }
+  .scan-marks .route { animation: none; stroke-dashoffset: 0; }
+  .scan-pin { animation: none; }
+}
