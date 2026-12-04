@@ -24,7 +24,7 @@ jobs:
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Deploy script tests
-        run: deploy/test_remote_update.sh && deploy/test_import_field_export.sh
+        run: deploy/test_remote_update.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -32,8 +32,8 @@ jobs:
       - name: Tests
         run: cargo test --workspace --all-targets --locked
 
-  # contracts/pack-v2.sql is a copy of climbid-data's pack schema. This fails
-  # when it drifts from climbid-data's main: run scripts/check_contracts.sh
+  # contracts/pack-v2.sql and pack-v3.sql are copies of climbid-data's pack schemas. This fails
+  # when one drifts from climbid-data's main: run scripts/check_contracts.sh
   # --update in a PR. The other contracts are owned here.
   contracts:
     runs-on: ubuntu-latest

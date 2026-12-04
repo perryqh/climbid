@@ -1,7 +1,7 @@
 //! Sign in with Google: verify a Google ID token, and keep the sessions it opens.
 //!
-//! The app gets an ID token from Google (audience: our web OAuth client ID) and
-//! trades it at `POST /v1/session` for a session token of ours. Only people in the
+//! The web app gets an ID token from Google (audience: our web OAuth client ID)
+//! and trades it at `POST /web/session` for a session cookie. Only people in the
 //! `users` table may sign in, and each has a [`Role`]. Session tokens are random;
 //! only their SHA-256 is stored. A session ends when it goes unused for
 //! [`SESSION_MAX_IDLE`], when its person is removed, or when it is revoked

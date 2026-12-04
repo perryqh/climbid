@@ -13,8 +13,6 @@ use serde::Serialize;
 
 #[derive(Debug, Clone)]
 pub struct Params {
-    pub ratio: f32,
-    pub max_hamming: u32,
     /// Photo-wide RANSAC threshold, in working-image pixels (long side 1600).
     pub global_px: f64,
     /// Per-line RANSAC threshold, in working-image pixels.
@@ -44,8 +42,6 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Self {
-            ratio: 0.8,
-            max_hamming: 64,
             global_px: 6.0,
             local_px: 4.0,
             corridor: 0.15,
@@ -73,7 +69,7 @@ impl PairGeometry {
     pub fn new(a: &Extracted, b: &Extracted, p: &Params) -> Self {
         let a_size = (a.width as f64, a.height as f64);
         let b_size = (b.width as f64, b.height as f64);
-        let matches = match_pair(a, b, p);
+        let matches = match_pair(a, b);
         let pairs: Vec<(P2, P2)> = matches
             .iter()
             .map(|m: &Match| (to_px(m.a, a_size), to_px(m.b, b_size)))

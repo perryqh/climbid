@@ -7,7 +7,7 @@
 //! - `climbid-engine eval-lines <photos>`: project each photo's lines onto the others and score them.
 //! - `climbid-engine identify <photo>`: find which reference photo a new photo shows and draw its lines.
 //! - `climbid-engine eval-identify <photos>`: measure false matches and answer rate.
-//! - `climbid-engine serve`: the identify API the app calls (`POST /v1/identify`).
+//! - `climbid-engine serve`: the web app at climbid.app and the identify API (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
 //! - `climbid-engine users list|set|remove`: see and change who is invited, and their roles.
 
@@ -54,9 +54,6 @@ enum Command {
         /// Output folder.
         #[arg(long, default_value = "eval-lines")]
         out: PathBuf,
-        /// Feature matcher: xfeat (learned, default) or brief (baseline).
-        #[arg(long, default_value = "xfeat")]
-        matcher: String,
     },
     /// Identify the wall in a photo: match it against the annotated reference photos taken
     /// nearby and draw their route lines onto it. Writes identify.json and overlay.jpg.
@@ -107,8 +104,8 @@ enum Command {
         #[arg(long, default_value = "eval-identify")]
         out: PathBuf,
     },
-    /// Serve the identify API (POST /v1/identify) that the app calls. API keys come from
-    /// CLIMBID_ENGINE_API_KEYS (comma-separated) or --api-keys-file.
+    /// Serve the web app and the identify API (POST /v1/identify, for scripts). API keys
+    /// come from CLIMBID_ENGINE_API_KEYS (comma-separated) or --api-keys-file.
     Serve {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
@@ -138,7 +135,7 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         max_inflight: usize,
         /// Google OAuth web client ID that sign-in ID tokens must be issued for
-        /// (repeat for more than one). Turns on POST /v1/session.
+        /// (repeat for more than one). Turns on sign-in for the web app.
         #[arg(long)]
         google_client_id: Vec<String>,
         /// Emails to invite with Google sign-in, one per line (# comments allowed).
@@ -155,7 +152,7 @@ enum Command {
         /// more). Turns on the web pages; needs Google sign-in.
         #[arg(long)]
         web_origin: Vec<String>,
-        /// crag-pack pack.db for the web desk's climb list and ID checks. Skipped
+        /// climbid-data pack.db for the web desk's climb list and ID checks. Skipped
         /// with a note if the file doesn't exist.
         #[arg(long)]
         pack: Option<PathBuf>,
@@ -163,12 +160,6 @@ enum Command {
         /// a field export. Read alongside --photos. Ignored without the web app.
         #[arg(long)]
         captures: Option<PathBuf>,
-        /// Folder of imported field exports, one unzipped `field_export.zip` per
-        /// subfolder (see deploy/import-field-export.sh). Read after --photos and
-        /// --captures, so a photo already there wins. A subfolder that doesn't
-        /// read is skipped with a note.
-        #[arg(long)]
-        imports: Option<PathBuf>,
         /// SQLite file holding invited people, their roles and sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -273,17 +264,9 @@ fn main() -> anyhow::Result<()> {
             photos,
             annotations,
             out,
-            matcher,
         } => {
-            use climbid_engine_matcher::matcher::Kind;
-            let kind = match matcher.as_str() {
-                "xfeat" => Kind::Xfeat,
-                "brief" => Kind::Brief,
-                other => anyhow::bail!("unknown matcher {other:?}; use xfeat or brief"),
-            };
             let params = climbid_engine_matcher::transfer::Params::default();
-            let report =
-                climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params, kind)?;
+            let report = climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params)?;
             print!(
                 "{}",
                 climbid_engine_matcher::eval::markdown(&report)
@@ -378,7 +361,6 @@ fn main() -> anyhow::Result<()> {
             web_origin,
             pack,
             captures,
-            imports,
             accounts_db,
             session_max_idle_days,
             host,
@@ -395,21 +377,7 @@ fn main() -> anyhow::Result<()> {
             });
             // Create the captures folder first, so it's read with the photos.
             let captures = captures.as_deref().map(capture::Store::open).transpose()?;
-            let (import_dirs, notes) = imports
-                .as_deref()
-                .map(climbid_engine_topo::folder::import_folders)
-                .unwrap_or_default();
-            for n in &notes {
-                eprintln!("imports: {n}");
-            }
-            for d in &import_dirs {
-                println!("imports: reading {}", d.display());
-            }
-            let extra: Vec<&std::path::Path> = captures
-                .iter()
-                .map(|c| c.dir())
-                .chain(import_dirs.iter().map(PathBuf::as_path))
-                .collect();
+            let extra: Vec<&std::path::Path> = captures.iter().map(|c| c.dir()).collect();
             let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
             let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
                 .unwrap_or_default()

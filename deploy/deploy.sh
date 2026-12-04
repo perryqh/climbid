@@ -12,7 +12,8 @@
 #
 # Needs ssh access as root (create-droplet.sh sets it up) and `gh` signed in to
 # GitHub, to fetch the server binary the `server` workflow built from main.
-# On first install it makes an API key and prints it once; keep it for the app.
+# On first install it makes an API key for the identify API (scripts, evals) and
+# prints it once.
 #
 # Google sign-in (optional): set GOOGLE_CLIENT_ID to the web OAuth client ID and
 # ALLOWED_EMAILS to a comma-separated list of invited emails; both are written to
@@ -34,23 +35,6 @@ SSH="ssh -o StrictHostKeyChecking=accept-new root@$HOST"
 echo "Waiting for first boot to finish..."
 # Exit code 2 means "done, with warnings" (degraded); only 1 is a failure.
 $SSH cloud-init status --wait >/dev/null || [ $? -eq 2 ]
-
-echo "Moving an old crag-sight install over to climbid-engine (first run after the rename only)..."
-$SSH bash -s <<'MIGRATE'
-set -euo pipefail
-if id crag-sight >/dev/null 2>&1 && ! id climbid-engine >/dev/null 2>&1; then
-  systemctl disable --now crag-sight >/dev/null 2>&1 || true
-  rm -f /etc/systemd/system/crag-sight.service /usr/local/bin/crag-sight
-  usermod -l climbid-engine crag-sight
-  groupmod -n climbid-engine crag-sight
-  [ -d /srv/crag-sight ] && mv /srv/crag-sight /srv/climbid-engine
-  usermod -d /srv/climbid-engine climbid-engine
-  [ -d /etc/crag-sight ] && mv /etc/crag-sight /etc/climbid-engine
-  [ -f /etc/climbid-engine/sign-in.env ] && sed -i 's#/etc/crag-sight/#/etc/climbid-engine/#g' /etc/climbid-engine/sign-in.env
-  systemctl daemon-reload
-  echo "  moved user, /srv and /etc to climbid-engine"
-fi
-MIGRATE
 
 echo "Fetching the server binary..."
 TMP=$(mktemp -d)
@@ -85,11 +69,11 @@ chmod 755 /usr/local/sbin/climbid-engine-update
 install -d -o climbid-engine -g climbid-engine -m 750 /srv/climbid-engine/photos /srv/climbid-engine/annotations /srv/climbid-engine/cache /srv/climbid-engine/kept
 if [ ! -s /etc/climbid-engine/api-keys ]; then
   KEY=$(openssl rand -hex 24)
-  printf '# app builds\n%s\n' "$KEY" > /etc/climbid-engine/api-keys
+  printf '# scripts and evals\n%s\n' "$KEY" > /etc/climbid-engine/api-keys
   chown root:climbid-engine /etc/climbid-engine/api-keys
   chmod 640 /etc/climbid-engine/api-keys
   echo
-  echo "New API key (shown once; put it in the app build):"
+  echo "New API key for /v1/identify (shown once):"
   echo "  $KEY"
   echo
 fi

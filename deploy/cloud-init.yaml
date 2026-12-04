@@ -9,7 +9,7 @@ users:
     shell: /usr/sbin/nologin
     homedir: /srv/climbid-engine
 runcmd:
-  - install -d -o climbid-engine -g climbid-engine -m 750 /srv/climbid-engine /srv/climbid-engine/photos /srv/climbid-engine/annotations /srv/climbid-engine/cache /srv/climbid-engine/kept /srv/climbid-engine/imports
+  - install -d -o climbid-engine -g climbid-engine -m 750 /srv/climbid-engine /srv/climbid-engine/photos /srv/climbid-engine/annotations /srv/climbid-engine/cache /srv/climbid-engine/kept
   - install -d -o root -g climbid-engine -m 750 /etc/climbid-engine
   - ufw default deny incoming
   - ufw allow OpenSSH

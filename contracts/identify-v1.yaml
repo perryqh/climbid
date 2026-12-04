@@ -1,16 +1,17 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 1.2.0
+  version: 2.0.0
   description: |
-    Authentication: the app signs the climber in with Google, trades the Google
-    ID token for a session token at `POST /v1/session`, and sends that token as
-    `Authorization: Bearer <session_token>`. Only accounts the service lists may
-    sign in. A static API key sent the same way stays valid while apps switch over.
+    Authentication: a static API key, sent as `Authorization: Bearer <key>`.
+    The API serves scripts and the accuracy eval; climbers identify through the
+    web app, which has its own routes. 2.0.0 removed `POST /v1/session` and
+    `DELETE /v1/session` (Google sign-in for the retired Android app); a session
+    token is no longer accepted here.
 
-    The app uploads a photo of a wall or boulder with its GPS fix. The service
+    A client uploads a photo of a wall or boulder with its GPS fix. The service
     answers with the climbs it recognises on the photo and a line for each one,
-    in coordinates of the photo the app sent.
+    in coordinates of the photo it sent.
 
     Coordinates: every point is `[x, y]` as fractions (0 to 1) of the photo as
     shown upright, that is after its EXIF orientation is applied, origin top left.
@@ -20,66 +21,10 @@ info:
     sent, unless the request sets `keep_photo=true` because the climber opted in.
 servers:
   - url: https://identify.example.invalid
-    description: Placeholder; the production host is configured in the app build.
+    description: Placeholder; the production host is https://api.climbid.app.
 security:
   - apiKey: []
 paths:
-  /v1/session:
-    post:
-      summary: Sign in with a Google ID token
-      operationId: signIn
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [id_token]
-              properties:
-                id_token:
-                  type: string
-                  description: |
-                    Google ID token from Sign in with Google (Android Credential
-                    Manager `GetGoogleIdOption`), requested with `serverClientId` set
-                    to the service's web OAuth client ID.
-      responses:
-        "200":
-          description: Signed in. Keep `session_token` on the device and send it with every request.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Session"
-        "400":
-          description: No `id_token` in the body.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "401":
-          description: The Google ID token is invalid, expired or issued for another app.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "403":
-          description: A valid Google account that is not allowed to use the service (`not_allowed`).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "503":
-          description: Too many sign-in attempts from this network, or the service is busy. Retry after the number of seconds in `Retry-After`.
-          headers:
-            Retry-After:
-              schema: { type: integer }
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-    delete:
-      summary: Sign out
-      operationId: signOut
-      description: Ends the session whose token is sent. Signing out an unknown or ended session also succeeds.
-      responses:
-        "204":
-          description: Signed out.
   /v1/identify:
     post:
       summary: Identify the climbs on a photo
@@ -189,7 +134,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401":
-          description: Missing or unknown session token or API key. Sign in again.
+          description: Missing or unknown API key.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -226,18 +171,8 @@ components:
     apiKey:
       type: http
       scheme: bearer
-      description: "`Authorization: Bearer <session_token>` from `POST /v1/session`, or a static API key during the switch-over. A session ends after 90 days without use, or when the service ends it sooner (for example the climber signs out on every device); a 401 means sign in again."
+      description: "`Authorization: Bearer <key>` with a static API key the service lists."
   schemas:
-    Session:
-      type: object
-      required: [session_token, email]
-      properties:
-        session_token:
-          type: string
-          description: Opaque bearer token for this device. Treat as a secret; store it encrypted.
-        email:
-          type: string
-          description: The Google account's email, to show who is signed in.
     IdentifyResponse:
       type: object
       required: [request_id, status, image, area_uuid, climbs, photo_kept]
@@ -278,8 +213,8 @@ components:
           description: |
             Added in 1.1.0; may be absent from older servers, so treat a missing field as
             empty. Always empty for `match`. Otherwise up to three walls the photo might
-            show, most likely first, one entry per wall. The app looks each one up in its
-            pack to show its name and offer it as "Not sure. Is it one of these?".
+            show, most likely first, one entry per wall, to offer as "Not sure. Is it
+            one of these?".
           items: { $ref: "#/components/schemas/Suggestion" }
         retake:
           type: string

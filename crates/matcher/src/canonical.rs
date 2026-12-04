@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_photo_carries_its_lines_onto_itself_and_not_onto_another_rock() {
-        use crate::matcher::{Extracted, Kind};
+        use crate::matcher::Extracted;
         let photo = |seed: u64| {
             let mut out = Vec::new();
             crate::features::tests_support::texture(480, 640, seed)
@@ -194,7 +194,7 @@ mod tests {
                     image::ImageFormat::Jpeg,
                 )
                 .unwrap();
-            Extracted::from_bytes(&out, Kind::Xfeat).unwrap()
+            Extracted::from_bytes(&out).unwrap()
         };
         let (a, other) = (photo(7), photo(99));
         let l = line(vec![[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]);

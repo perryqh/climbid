@@ -77,7 +77,7 @@ async function signOut(path) {
 
 document.getElementById("sign-out").addEventListener("click", () => signOut("/web/session"));
 document.getElementById("sign-out-everywhere").addEventListener("click", () => {
-  if (confirm("Sign out of ClimbID on every device, including the app?")) {
+  if (confirm("Sign out of ClimbID on every device?")) {
     signOut("/web/session?everywhere=true");
   }
 });

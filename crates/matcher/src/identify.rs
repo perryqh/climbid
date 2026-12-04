@@ -374,7 +374,7 @@ pub fn run(
     p: &Params,
 ) -> Result<Identification> {
     let gps = PhotoFacts::read(path)?.gps;
-    let query = Extracted::from_path(path, crate::matcher::Kind::Xfeat)?;
+    let query = Extracted::from_path(path)?;
     let id = identify(index, &query, gps, exclude, radius_m, p);
     std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     std::fs::write(
@@ -453,7 +453,7 @@ mod tests {
         Reference {
             id: id.into(),
             sidecar,
-            features: Extracted::from_image(img, crate::matcher::Kind::Xfeat).unwrap(),
+            features: Extracted::from_image(img).unwrap(),
         }
     }
 
@@ -575,11 +575,8 @@ mod tests {
                 reference("far", Some([43.43, -89.70]), 7),
             ],
         };
-        let query = Extracted::from_image(
-            crate::features::tests_support::texture(480, 640, 7),
-            crate::matcher::Kind::Xfeat,
-        )
-        .unwrap();
+        let query =
+            Extracted::from_image(crate::features::tests_support::texture(480, 640, 7)).unwrap();
         let p = Params::default();
         let id = identify(&index, &query, Some([43.4136, -89.7125]), &[], RADIUS_M, &p);
         assert!(id.matched());

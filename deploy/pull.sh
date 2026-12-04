@@ -19,9 +19,6 @@ SRV=/srv/climbid-engine
 mkdir -p "$PHOTOS" "$ANNOTATIONS" "$CAPTURES"
 rsync -a "root@$HOST:$SRV/photos/" "$PHOTOS"/
 rsync -a --exclude='*.tmp' "root@$HOST:$SRV/captures/" "$CAPTURES"/ || echo "(no captures on the Droplet yet)"
-# Imported Android exports, one folder each, next to the photos folder.
-mkdir -p "$(dirname "$PHOTOS")/imports"
-rsync -a --exclude='*.tmp' "root@$HOST:$SRV/imports/" "$(dirname "$PHOTOS")/imports"/ || echo "(no imports on the Droplet)"
 rsync -a --include='*.json' --exclude='*' "root@$HOST:$SRV/annotations/" "$ANNOTATIONS"/
 # The desk's photo names and deleted photos (with their sidecars), mirrored
 # exactly: a photo restored on the server must not stay deleted here.
