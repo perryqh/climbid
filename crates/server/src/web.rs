@@ -1154,9 +1154,7 @@ pub(crate) mod tests {
 
     /// The desk's drawing of these climbs on a real reference photo of
     /// Pedestal Buttress. The hero draws the same lines.
-    const HERO_TOPO: &str = include_str!(
-        "../../../annotations/2f580ae9-c181-511c-bfb2-790b442071c6_1796228769728.json"
-    );
+    const HERO_TOPO: &str = include_str!("testdata/pedestal-buttress-topo.json");
 
     #[test]
     fn landing_climbs_are_the_buttress_they_are_drawn_on() {

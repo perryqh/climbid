@@ -2,3 +2,6 @@ target/
 eval-lines/
 eval-identify/
 eval-negatives/
+annotations.db
+annotations.db-*
+annotations.db.*
