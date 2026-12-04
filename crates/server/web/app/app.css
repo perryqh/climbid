@@ -170,7 +170,7 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
 .auth-logo { display: block; width: 56px; height: 56px; position: relative; border-radius: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.25);
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3ece2'/%3E%3Cg transform='translate(16 16.3) scale(.48) translate(-54 -53)'%3E%3Cpath d='M54 84C54 84 30 62 30 46a24 24 0 0 1 48 0C78 62 54 84 54 84Z' fill='%2324382e'/%3E%3Cpath d='M38 58L48 36L54 42L60 30L70 58Z' fill='%23e8c4a0'/%3E%3Cpath d='M50 57C52 51 51 47 55 42S59 35 60 32' fill='none' stroke='%23c24e2f' stroke-width='3.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat; }
 .auth-body { padding: 22px; }
-.auth-body > p { margin: 0; }
+.auth-body > * { margin: 0; }
 .auth-body > * + * { margin-top: 18px; }
 /* One sign-in option per row, all the same width; an .auth-or line goes between two. */
 .auth-options { display: grid; gap: 12px; }
@@ -193,3 +193,12 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
 #google-button [role=button] span { flex: 1; text-align: center; }
 #google-button #button-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (prefers-color-scheme: dark) { .auth-top { border-bottom: 1px solid var(--line); } }
+.email-form { display: grid; gap: 8px; }
+.email-form label { color: var(--muted); font-size: 14px; }
+.email-form input { font: inherit; padding: 11px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); min-width: 0; width: 100%; }
+.email-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+.email-form .button.primary { margin-top: 4px; }
+.email-form button:disabled { opacity: .6; cursor: progress; }
+.auth-sent { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--tint); font-size: 14px; }
+.auth-sent.error { color: var(--error); background: color-mix(in srgb, var(--error) 8%, transparent); }
+#email-again { justify-self: center; font-size: 14px; }

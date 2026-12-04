@@ -8,6 +8,7 @@ User=climbid-engine
 Group=climbid-engine
 EnvironmentFile=-/etc/climbid-engine/sign-in.env
 EnvironmentFile=-/etc/climbid-engine/web.env
+EnvironmentFile=-/etc/climbid-engine/mail.env
 ExecStart=/usr/local/bin/climbid-engine serve \
   --photos /srv/climbid-engine/photos \
   --annotations /srv/climbid-engine/annotations.db \
@@ -19,7 +20,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --max-inflight 1 \
   --accounts-db /srv/climbid-engine/accounts.db \
   --pack /srv/climbid-engine/pack.db \
-  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS
+  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS $MAIL_ARGS
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

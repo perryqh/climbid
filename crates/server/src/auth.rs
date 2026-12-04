@@ -421,6 +421,7 @@ impl Accounts {
         migrate_last_used(&conn)?;
         migrate_user_areas(&conn)?;
         crate::invites::create_tables(&conn)?;
+        crate::email_link::create_tables(&conn)?;
         let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
             db: Mutex::new(conn),

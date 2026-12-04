@@ -7,7 +7,7 @@ async function showHome() {
   document.getElementById("who").textContent = me ? me.email : "";
   document.querySelectorAll(".editor-only").forEach((el) => { el.hidden = !(me && me.editor); });
   document.querySelectorAll(".super-admin-only").forEach((el) => { el.hidden = !(me && me.role === "super_admin"); });
-  if (!me) { await googleButton(); return; }
+  if (!me) { climbid.emailSignIn(); await googleButton(); return; }
   if (me.editor) reportsBadge();
   // Identify works right here, and photos that waited for signal get sent from here too.
   await startIdentify({ onWaiting: historyLine });

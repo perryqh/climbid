@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signing in to ClimbID</title>
+<title>ClimbID</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#24382e">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/common.js" defer></script>
+<script src="/web/signin.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
+<main class="auth">
+  <div class="auth-card">
+    <div class="auth-top">
+      <svg class="mountain" viewBox="0 0 100 60" aria-hidden="true"><path d="M0 60 30 15l12 14 18-27 40 58z" fill="#e8c4a0"/></svg>
+      <span class="auth-logo" aria-hidden="true"></span>
+      <h1 id="title">Signing you in…</h1>
+      <p id="sub">One moment.</p>
+    </div>
+    <div class="auth-body">
+      <p id="signin-error" class="error" role="alert" hidden></p>
+      <p id="again" hidden><a class="button primary" href="/app">Get a new sign-in link</a></p>
+    </div>
+  </div>
+</main>
+</body>
+</html>

@@ -27,6 +27,59 @@ const climbid = {
     return body;
   },
 
+  /** The server's /web/config, fetched once per page. */
+  config() {
+    this._config = this._config || this.call("/web/config");
+    return this._config;
+  },
+
+  /**
+   * "Email me a sign-in link", when the server can send email: shows the
+   * .email-only parts and sends the form. `invite`: the code of the invite link
+   * this page came from, so a new address can join with it.
+   */
+  async emailSignIn(invite = null) {
+    const form = document.getElementById("email-form");
+    const sent = document.getElementById("email-sent");
+    let on = false;
+    try { on = (await this.config()).email_sign_in; } catch (_) { /* no signal: Google only */ }
+    if (!form || !on) return;
+    for (const el of document.querySelectorAll(".email-only")) el.hidden = false;
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = form.querySelector("input[type=email]");
+      const email = input.value.trim();
+      const button = form.querySelector("button");
+      sent.classList.remove("error");
+      button.disabled = true;
+      try {
+        await this.call("/web/email-link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(invite ? { email, invite } : { email }),
+        });
+        // The same answer whether or not the address is invited: see email_link.rs.
+        sent.textContent = `If ${email} can use ClimbID, a sign-in link is on its way. Open it on any device within 15 minutes.`;
+        form.hidden = true;
+        document.getElementById("email-again").hidden = false;
+      } catch (e) {
+        sent.textContent = e.status === 400 ? "That doesn't look like an email address."
+          : e.status === 503 ? "Too many tries from here. Wait a few minutes and try again."
+          : `Couldn't send the link: ${e.message}`;
+        sent.classList.add("error");
+      } finally {
+        button.disabled = false;
+      }
+      sent.hidden = false;
+    });
+    document.getElementById("email-again").addEventListener("click", () => {
+      form.hidden = false;
+      sent.hidden = true;
+      document.getElementById("email-again").hidden = true;
+      form.querySelector("input").focus();
+    });
+  },
+
   /** On pages that need sign-in: sends strangers to the sign-in page. */
   async requireSignIn({ editor = false, superAdmin = false } = {}) {
     const me = await this.me();
@@ -45,7 +98,7 @@ const climbid = {
    * card, inside Google's 200-400px range, so it lines up with any option below.
    */
   async googleButton(onCredential, text = "signin_with") {
-    const { google_client_id } = await this.call("/web/config");
+    const { google_client_id } = await this.config();
     // Google's script loads async; wait for it.
     while (!(window.google && google.accounts && google.accounts.id)) {
       await new Promise((r) => setTimeout(r, 100));

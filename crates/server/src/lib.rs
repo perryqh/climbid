@@ -4,6 +4,7 @@
 //! - [`web`]: the web app pages and their routes (`web/app/`).
 //! - [`auth`]: Google sign-in, sessions, accounts and roles.
 //! - [`invites`]: invite links.
+//! - [`email_link`]: sign-in by emailed link.
 //! - [`admin`]: the people page for super admins.
 //! - [`desk`]: drawing route lines on reference photos (`web/desk.*`).
 //! - [`capture`]: reference photos uploaded from the web capture page.
@@ -15,6 +16,7 @@ pub mod admin;
 pub mod auth;
 pub mod capture;
 pub mod desk;
+pub mod email_link;
 pub mod invites;
 pub mod limit;
 pub mod reports;

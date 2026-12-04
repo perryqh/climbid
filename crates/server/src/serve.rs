@@ -69,6 +69,8 @@ pub struct Server {
     pub(crate) cache: Option<PathBuf>,
     /// Lines suggested from the identify page, when configured: needs captures.
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
+    /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
+    pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -116,6 +118,7 @@ impl Server {
             reports: None,
             suggestions: None,
             cache: None,
+            mailer: None,
         })
     }
 
@@ -166,6 +169,13 @@ impl Server {
     pub fn with_suggestions(mut self, s: crate::suggest::Suggestions) -> Result<Self> {
         anyhow::ensure!(self.captures.is_some(), "suggestions need captures");
         self.suggestions = Some(Arc::new(s));
+        Ok(self)
+    }
+
+    /// Turns on sign-in by emailed link (`/web/email-link`, `/signin`).
+    pub fn with_mailer(mut self, mailer: Arc<dyn crate::email_link::Mailer>) -> Result<Self> {
+        anyhow::ensure!(self.web.is_some(), "email sign-in needs the web pages");
+        self.mailer = Some(mailer);
         Ok(self)
     }
 
