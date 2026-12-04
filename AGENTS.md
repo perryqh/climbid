@@ -1,4 +1,4 @@
-# AGENTS.md: climbid-engine
+# AGENTS.md: climbid
 
 Private, closed source. Read this before writing code. It applies to every agent and every human.
 
@@ -6,11 +6,10 @@ Private, closed source. Read this before writing code. It applies to every agent
 
 | Repo | Visibility | Holds |
 | --- | --- | --- |
-| climbid-engine | Private | ClimbID itself: the web app at climbid.app (identify, capture, desk), reference photos, route-line tool, index, matcher, server, accuracy eval |
+| climbid (this repo; was climbid-engine until 2026-12-04) | Private | ClimbID itself: the web app at climbid.app (identify, capture, desk), reference photos, route-line tool, index, matcher, server, accuracy eval |
 | [climbid-data](https://github.com/perryqh/climbid-data) | Public | Open data pipeline: OpenBeta areas and climbs in `pack.db` |
-| [climbid](https://github.com/perryqh/climbid) | Public | The old Android app. Retired; to be archived |
 
-The test for any piece of code: if someone could use it to rebuild photo wall identification, it belongs in climbid-engine and never in a public repo.
+The test for any piece of code: if someone could use it to rebuild photo wall identification, it belongs in this repo and never in a public repo.
 
 Contracts:
 
@@ -18,7 +17,7 @@ Contracts:
 - Identify API (`/v1/identify`, for scripts and evals; contract 2.0.0): `contracts/identify-v1.yaml`. Owned here. Tests check the server against it.
 - Field export `inventory.json`: written by the web capture page (and, before it, the old app), read by `crates/topo/src/folder.rs`. Format: `docs/field-export.md`; schema and example in `contracts/`. Owned here now.
 
-## Belongs in climbid-engine
+## Belongs in climbid
 
 - The web app: pages, scripts, service worker, manifest (`crates/server/web`).
 - Reference photo store, web capture, and ingest of `field_export.zip`.
@@ -29,7 +28,7 @@ Contracts:
 - Accuracy eval: held-out photos split by visit, the eval command, results.
 - The opt-in consent log. Uploaded photos are not kept unless the climber opts in.
 
-## Does not belong in climbid-engine
+## Does not belong in climbid
 
 - Pipeline code. Fix that in climbid-data and read its published `pack.db`.
 - New work on the Android app.

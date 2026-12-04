@@ -1,6 +1,6 @@
-# climbid-engine
+# climbid
 
-Private. ClimbID: photo-based wall and climb identification, and the web app at https://climbid.app that climbers use it through.
+Private (`perryqh/climbid`; the repo was named climbid-engine until 2026-12-04). The server binary, systemd units, Linux user and `/srv/climbid-engine` paths keep the climbid-engine name. ClimbID: photo-based wall and climb identification, and the web app at https://climbid.app that climbers use it through.
 
 A climber photographs a wall or boulder. The web app (installable on a phone's home screen) uploads the photo with its GPS fix, and climbid-engine sends back the climbs on it: names plus a line for each route. Crag admins add reference photos from the same app at `/capture` and draw lines at `/desk/`.
 

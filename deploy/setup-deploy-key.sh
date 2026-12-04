@@ -6,7 +6,7 @@
 # Makes a new SSH key just for deploys and adds it to the Droplet's root account
 # restricted to one command, /usr/local/sbin/climbid-engine-update (no shell, no
 # forwarding). Stores the private key, the Droplet's host key and its address as
-# GitHub Actions secrets on perryqh/climbid-engine, then deletes the local copy.
+# GitHub Actions secrets on perryqh/climbid, then deletes the local copy.
 # Run deploy/deploy.sh at least once first. Needs ssh as root and `gh` signed in.
 #
 # To revoke: delete the line marked climbid-engine-deploy from
@@ -14,7 +14,7 @@
 set -euo pipefail
 HOST=${1:?droplet ip}
 DOMAIN=${2:-api.climbid.app}
-REPO=perryqh/climbid-engine
+REPO=perryqh/climbid
 SSH="ssh -o StrictHostKeyChecking=accept-new root@$HOST"
 
 $SSH test -x /usr/local/sbin/climbid-engine-update \

@@ -39,7 +39,7 @@ $SSH cloud-init status --wait >/dev/null || [ $? -eq 2 ]
 echo "Fetching the server binary..."
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-gh release download server-latest -R perryqh/climbid-engine -D "$TMP" \
+gh release download server-latest -R perryqh/climbid -D "$TMP" \
   -p climbid-engine-x86_64-linux -p climbid-engine-x86_64-linux.sha256
 (cd "$TMP" && { sha256sum -c climbid-engine-x86_64-linux.sha256 2>/dev/null || shasum -a 256 -c climbid-engine-x86_64-linux.sha256; })
 
