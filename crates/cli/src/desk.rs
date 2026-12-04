@@ -4,10 +4,11 @@
 //! `web/` only handles pointer input and draws the overlay.
 
 use anyhow::{Context, Result};
+use axum::Extension;
 use axum::extract::{Path as UrlPath, Query, State as AxState};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
@@ -15,7 +16,7 @@ use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use climbid_engine_topo::photo::PhotoFacts;
 use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -27,8 +28,40 @@ const DESK_CSS: &str = include_str!("../web/desk.css");
 /// sidecar. The server uses it to swap the reference into the live index.
 pub type SaveHook = Arc<dyn Fn(String, PathBuf, Sidecar) + Send + Sync>;
 
+/// Called after a photo is deleted, with its id. The server uses it to drop the
+/// reference from the live index.
+pub type RemoveHook = Arc<dyn Fn(String) + Send + Sync>;
+
 /// Where earlier versions of each sidecar go, inside the annotations folder.
 pub const HISTORY_DIR: &str = ".history";
+
+/// Where deleted photos' records (and their sidecars) go, inside the annotations
+/// folder: `<id>.json`. The photo file itself stays where it is, so a delete can
+/// be undone with every line intact. Inside a dot folder, so `check`, `seed.sh`
+/// and the other readers of `<annotations>/*.json` never take it for a sidecar.
+pub const TRASH_DIR: &str = ".desk/trash";
+
+/// Display names given on the desk, by photo id, inside the annotations folder.
+pub const NAMES_FILE: &str = ".desk/names.json";
+
+/// The longest display name, in characters.
+pub const MAX_NAME_CHARS: usize = 80;
+
+/// Who made a change, when the desk is behind sign-in. The server's guard sets it.
+#[derive(Clone, Debug)]
+pub struct Actor(pub String);
+
+/// A deleted photo's record in [`TRASH_DIR`].
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Trashed {
+    id: String,
+    deleted_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted_by: Option<String>,
+    /// The sidecar as it was, byte for byte, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidecar: Option<String>,
+}
 
 pub struct State {
     /// The photos. Web capture adds to it while serving.
@@ -40,6 +73,14 @@ pub struct State {
     /// Keep the previous version of a sidecar in `.history/` before overwriting it.
     keep_history: bool,
     on_save: Option<SaveHook>,
+    on_remove: Option<RemoveHook>,
+    /// Deleted photos, by id: off the list and out of matching, kept for a restore.
+    trash: RwLock<BTreeMap<String, (PhotoEntry, Trashed)>>,
+    /// Display names by id, as saved in [`NAMES_FILE`].
+    names: RwLock<BTreeMap<String, String>>,
+    /// One sidecar, name or delete change at a time, so a save can't bring back a
+    /// sidecar that a delete has just moved away.
+    writes: Mutex<()>,
 }
 
 impl State {
@@ -59,6 +100,12 @@ impl State {
         }
         std::fs::create_dir_all(annotations)
             .with_context(|| format!("creating {}", annotations.display()))?;
+        let mut trash = BTreeMap::new();
+        for t in read_trash(annotations)? {
+            if let Some(entry) = folder.photos.remove(&t.id) {
+                trash.insert(t.id.clone(), (entry, t));
+            }
+        }
         Ok(Self {
             folder: RwLock::new(folder),
             annotations: annotations.to_path_buf(),
@@ -66,6 +113,10 @@ impl State {
             facts: Mutex::default(),
             keep_history: false,
             on_save: None,
+            on_remove: None,
+            trash: RwLock::new(trash),
+            names: RwLock::new(read_names(annotations)?),
+            writes: Mutex::default(),
         })
     }
 
@@ -77,6 +128,11 @@ impl State {
 
     pub fn with_on_save(mut self, hook: SaveHook) -> Self {
         self.on_save = Some(hook);
+        self
+    }
+
+    pub fn with_on_remove(mut self, hook: RemoveHook) -> Self {
+        self.on_remove = Some(hook);
         self
     }
 
@@ -104,13 +160,37 @@ impl State {
                     name: a.name.clone(),
                 });
         }
+        // A retried upload of a photo someone has since deleted stays deleted.
+        if self.is_deleted(&entry.id) {
+            return;
+        }
         let mut f = self.folder.write().unwrap_or_else(|e| e.into_inner());
         f.photos.insert(entry.id.clone(), entry);
     }
 
-    /// Whether a photo with this id is known.
+    /// Whether a photo with this id is on the desk.
     pub fn has_photo(&self, id: &str) -> bool {
         self.folder().photos.contains_key(id)
+    }
+
+    /// Whether a photo with this id is in the trash.
+    pub fn is_deleted(&self, id: &str) -> bool {
+        self.trash
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id)
+    }
+
+    fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn name(&self, id: &str) -> Option<String> {
+        self.names
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
     }
 
     pub fn has_pack(&self) -> bool {
@@ -163,6 +243,67 @@ fn fill_missing_areas(folder: &mut Folder, pack: &Pack) {
             name: a.name.clone(),
         });
     }
+}
+
+/// The records in `<annotations>/.trash/`, sorted by id.
+fn read_trash(annotations: &Path) -> Result<Vec<Trashed>> {
+    let dir = annotations.join(TRASH_DIR);
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+    };
+    for e in entries {
+        let path = e?.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let t: Trashed =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        out.push(t);
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+fn trash_path(annotations: &Path, id: &str) -> PathBuf {
+    annotations.join(TRASH_DIR).join(format!("{id}.json"))
+}
+
+/// Ids of the photos deleted on the desk. The server leaves them out of the
+/// index it builds at start-up.
+pub fn deleted_ids(annotations: &Path) -> Result<HashSet<String>> {
+    Ok(read_trash(annotations)?.into_iter().map(|t| t.id).collect())
+}
+
+fn read_names(annotations: &Path) -> Result<BTreeMap<String, String>> {
+    let path = annotations.join(NAMES_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// A display name as typed, trimmed. Empty means no name. Too long or with
+/// control characters is refused.
+fn clean_name(raw: &str) -> Result<Option<String>, String> {
+    let name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!("a name has at most {MAX_NAME_CHARS} characters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("a name can't have control characters".into());
+    }
+    Ok(Some(name))
 }
 
 pub async fn serve(state: State, host: &str, port: u16) -> Result<()> {
@@ -222,6 +363,10 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
             get(get_annotation).put(put_annotation),
         )
         .route(&at("/api/photos/{id}/climbs"), get(photo_climbs))
+        .route(&at("/api/photos/{id}/name"), put(put_name))
+        .route(&at("/api/photos/{id}"), axum::routing::delete(delete_photo))
+        .route(&at("/api/trash"), get(list_trash))
+        .route(&at("/api/trash/{id}/restore"), post(restore_photo))
         .route(&at("/api/climbs"), get(search_climbs))
         .route(&at("/api/climbs/all"), get(all_climbs))
         .with_state(state)
@@ -232,6 +377,9 @@ struct ApiError(StatusCode, String);
 impl ApiError {
     fn not_found(m: String) -> Self {
         Self(StatusCode::NOT_FOUND, m)
+    }
+    fn unprocessable(m: impl Into<String>) -> Self {
+        Self(StatusCode::UNPROCESSABLE_ENTITY, m.into())
     }
     fn internal(e: impl std::fmt::Display) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
@@ -250,6 +398,8 @@ type Shared = AxState<Arc<State>>;
 struct PhotoRow {
     #[serde(flatten)]
     entry: PhotoEntry,
+    /// The name given on the desk, if any.
+    name: Option<String>,
     /// "none" (no sidecar), "ok", "warnings" or "invalid".
     status: &'static str,
     lines: usize,
@@ -282,6 +432,7 @@ async fn list_photos(AxState(st): Shared) -> Json<Vec<PhotoRow>> {
             };
             PhotoRow {
                 entry: entry.clone(),
+                name: st.name(&entry.id),
                 status,
                 lines,
             }
@@ -400,12 +551,17 @@ async fn put_annotation(
         ));
     }
     let path = folder::sidecar_path(&st.annotations, &id);
-    if st.keep_history {
-        keep_previous(&st.annotations, &id, &path).map_err(ApiError::internal)?;
-    }
-    folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
-    if let Some(hook) = &st.on_save {
-        hook(id.clone(), entry.path.clone(), sidecar.clone());
+    {
+        let _w = st.lock_writes();
+        // Deleted while this save was being checked: don't bring its sidecar back.
+        st.entry(&id)?;
+        if st.keep_history {
+            keep_previous(&st.annotations, &id, &path).map_err(ApiError::internal)?;
+        }
+        folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
+        if let Some(hook) = &st.on_save {
+            hook(id.clone(), entry.path.clone(), sidecar.clone());
+        }
     }
     Ok((
         StatusCode::OK,
@@ -435,6 +591,175 @@ fn keep_previous(annotations: &Path, id: &str, path: &Path) -> Result<()> {
         n += 1;
     }
     folder::write_atomic(&target, &old)
+}
+
+#[derive(Deserialize)]
+struct NameIn {
+    /// The new name; empty or missing clears it.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NameOut {
+    id: String,
+    name: Option<String>,
+}
+
+/// Gives a photo a display name for the desk list, or clears it. The photo's
+/// id, file and sidecar don't change, so matching and lines are untouched.
+async fn put_name(
+    AxState(st): Shared,
+    UrlPath(id): UrlPath<String>,
+    body: String,
+) -> Result<Json<NameOut>, ApiError> {
+    let input: NameIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    let name = clean_name(input.name.as_deref().unwrap_or("")).map_err(ApiError::unprocessable)?;
+    let _w = st.lock_writes();
+    st.entry(&id)?;
+    let mut names = st.names.write().unwrap_or_else(|e| e.into_inner());
+    let mut next = names.clone();
+    match &name {
+        Some(n) => next.insert(id.clone(), n.clone()),
+        None => next.remove(&id),
+    };
+    let text = serde_json::to_string_pretty(&next).map_err(ApiError::internal)?;
+    folder::write_atomic(&st.annotations.join(NAMES_FILE), &text).map_err(ApiError::internal)?;
+    *names = next;
+    Ok(Json(NameOut { id, name }))
+}
+
+#[derive(Serialize)]
+struct DeleteOut {
+    id: String,
+    deleted_at: String,
+}
+
+/// Moves a photo to the trash: off the desk and out of matching straight away.
+/// Its sidecar moves into the trash record and the photo file stays put, so
+/// [`restore_photo`] brings it all back.
+async fn delete_photo(
+    AxState(st): Shared,
+    actor: Option<Extension<Actor>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<DeleteOut>, ApiError> {
+    let _w = st.lock_writes();
+    let entry = st.entry(&id)?;
+    let sidecar_path = folder::sidecar_path(&st.annotations, &id);
+    let sidecar = match std::fs::read_to_string(&sidecar_path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(ApiError::internal(e)),
+    };
+    let record = Trashed {
+        id: id.clone(),
+        deleted_at: folder::now_rfc3339(),
+        deleted_by: actor.map(|Extension(Actor(who))| who),
+        sidecar,
+    };
+    // The record (with the sidecar in it) lands first, then the sidecar goes.
+    let text = serde_json::to_string_pretty(&record).map_err(ApiError::internal)?;
+    folder::write_atomic(&trash_path(&st.annotations, &id), &text).map_err(ApiError::internal)?;
+    if record.sidecar.is_some() {
+        std::fs::remove_file(&sidecar_path).map_err(ApiError::internal)?;
+    }
+    st.folder
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .photos
+        .remove(&id);
+    let deleted_at = record.deleted_at.clone();
+    st.trash
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone(), (entry, record));
+    if let Some(hook) = &st.on_remove {
+        hook(id.clone());
+    }
+    eprintln!("desk: deleted {id}");
+    Ok(Json(DeleteOut { id, deleted_at }))
+}
+
+#[derive(Serialize)]
+struct TrashRow {
+    #[serde(flatten)]
+    entry: PhotoEntry,
+    name: Option<String>,
+    deleted_at: String,
+    deleted_by: Option<String>,
+    /// Lines in the kept sidecar.
+    lines: usize,
+}
+
+/// Deleted photos, most recently deleted first.
+async fn list_trash(AxState(st): Shared) -> Json<Vec<TrashRow>> {
+    let mut rows: Vec<TrashRow> = st
+        .trash
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|(entry, t)| TrashRow {
+            entry: entry.clone(),
+            name: st.name(&entry.id),
+            deleted_at: t.deleted_at.clone(),
+            deleted_by: t.deleted_by.clone(),
+            lines: t
+                .sidecar
+                .as_deref()
+                .and_then(|s| Sidecar::from_json(s).ok())
+                .map_or(0, |s| s.lines.len()),
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.deleted_at
+            .cmp(&a.deleted_at)
+            .then_with(|| a.entry.id.cmp(&b.entry.id))
+    });
+    Json(rows)
+}
+
+/// Brings a deleted photo back to the desk with its sidecar, and back into
+/// matching if it has lines.
+async fn restore_photo(
+    AxState(st): Shared,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<NameOut>, ApiError> {
+    let _w = st.lock_writes();
+    let Some((entry, record)) = st
+        .trash
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned()
+    else {
+        return Err(ApiError::not_found(format!("no deleted photo {id}")));
+    };
+    let sidecar_path = folder::sidecar_path(&st.annotations, &id);
+    if let Some(text) = &record.sidecar {
+        folder::write_atomic(&sidecar_path, text).map_err(ApiError::internal)?;
+    }
+    std::fs::remove_file(trash_path(&st.annotations, &id)).map_err(ApiError::internal)?;
+    st.trash
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
+    st.folder
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .photos
+        .insert(id.clone(), entry.clone());
+    if let (Some(hook), Some(Ok(sidecar))) = (
+        &st.on_save,
+        record.sidecar.as_deref().map(Sidecar::from_json),
+    ) {
+        hook(id.clone(), entry.path.clone(), sidecar);
+    }
+    eprintln!("desk: restored {id}");
+    Ok(Json(NameOut {
+        name: st.name(&id),
+        id,
+    }))
 }
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -989,6 +1314,166 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
+    fn name_body(name: &str) -> Option<String> {
+        Some(serde_json::json!({ "name": name }).to_string())
+    }
+
+    #[tokio::test]
+    async fn names_are_trimmed_checked_and_cleared() {
+        let f = fixture();
+        let long = "x".repeat(MAX_NAME_CHARS + 1);
+        let refused = [
+            name_body(&long),
+            name_body("bad\u{7}bell"),
+            Some("{not json".into()),
+            Some(r#"{"name": 7}"#.into()),
+        ];
+        for body in refused {
+            let (s, _) = call(&f.app, "PUT", "/api/photos/flat_1/name", body.clone()).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
+        }
+        assert!(!f.annotations.join(NAMES_FILE).exists(), "nothing written");
+        let (s, _) = call(&f.app, "PUT", "/api/photos/nope/name", name_body("A")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        let exact = "é".repeat(MAX_NAME_CHARS);
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/name", name_body(&exact)).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/name",
+            name_body("  Big\tFlat  Iron "),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            out,
+            serde_json::json!({ "id": "flat_1", "name": "Big Flat Iron" })
+        );
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["name"], "Big Flat Iron");
+        // Blank, or no name at all, clears it.
+        for body in [name_body("   "), Some("{}".into())] {
+            let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/name", body).await;
+            assert_eq!(s, StatusCode::OK);
+            assert_eq!(out["name"], serde_json::Value::Null);
+        }
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["name"], serde_json::Value::Null);
+        assert_eq!(
+            std::fs::read_to_string(f.annotations.join(NAMES_FILE)).unwrap(),
+            "{}"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_and_restore_keep_the_name_and_call_the_hooks() {
+        let saved = Arc::new(Mutex::new(Vec::<String>::new()));
+        let removed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (s2, r2) = (saved.clone(), removed.clone());
+        let f = fixture_with(move |s| {
+            s.with_on_save(Arc::new(move |id, _, _| s2.lock().unwrap().push(id)))
+                .with_on_remove(Arc::new(move |id| r2.lock().unwrap().push(id)))
+        });
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron",
+            "points": [[0.2, 0.9], [0.3, 0.5], [0.35, 0.1]]
+        }]);
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/name",
+            name_body("Flatiron face"),
+        )
+        .await;
+
+        let (s, out) = call(&f.app, "DELETE", "/api/photos/flat_1", None).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(*removed.lock().unwrap(), ["flat_1"]);
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list, serde_json::json!([]));
+        let (_, trash) = call(&f.app, "GET", "/api/trash", None).await;
+        assert_eq!(trash[0]["name"], "Flatiron face");
+        assert_eq!(trash[0]["lines"], 1);
+        // No sign-in on the local desk, so nobody to record.
+        assert!(trash[0].get("deleted_by").is_none_or(|v| v.is_null()));
+        // Renaming a deleted photo is refused.
+        let (s, _) = call(&f.app, "PUT", "/api/photos/flat_1/name", name_body("X")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        let (s, out) = call(&f.app, "POST", "/api/trash/flat_1/restore", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            out,
+            serde_json::json!({ "id": "flat_1", "name": "Flatiron face" })
+        );
+        assert_eq!(
+            *saved.lock().unwrap(),
+            ["flat_1", "flat_1"],
+            "a save, then the restore"
+        );
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["name"], "Flatiron face");
+        assert_eq!(list[0]["lines"], 1);
+        assert!(!f.annotations.join(TRASH_DIR).join("flat_1.json").exists());
+        // Names and the trash stay out of the sidecar folder's own *.json files.
+        let reports = crate::check::check_folder(&f.annotations, None, None).unwrap();
+        let files: Vec<_> = reports.iter().map(|r| r.file.as_str()).collect();
+        assert_eq!(files, ["flat_1.json"]);
+    }
+
+    #[tokio::test]
+    async fn a_photo_with_no_lines_deletes_and_restores_without_a_sidecar() {
+        let saved = Arc::new(Mutex::new(0));
+        let s2 = saved.clone();
+        let f = fixture_with(move |s| {
+            s.with_on_save(Arc::new(move |_, _, _| *s2.lock().unwrap() += 1))
+        });
+        let (s, _) = call(&f.app, "DELETE", "/api/photos/flat_1", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, trash) = call(&f.app, "GET", "/api/trash", None).await;
+        assert_eq!(trash[0]["lines"], 0);
+        let (s, _) = call(&f.app, "POST", "/api/trash/flat_1/restore", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!f.annotations.join("flat_1.json").exists());
+        assert_eq!(*saved.lock().unwrap(), 0, "nothing for the index to load");
+        let (s, _) = call(&f.app, "POST", "/api/trash/../restore", None).await;
+        assert_ne!(s, StatusCode::OK);
+        let (s, _) = call(&f.app, "DELETE", "/api/photos/nope", None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn a_trash_record_for_a_photo_that_is_gone_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let annotations = dir.path().join("annotations");
+        std::fs::create_dir_all(annotations.join(TRASH_DIR)).unwrap();
+        std::fs::write(
+            annotations.join(TRASH_DIR).join("ghost.json"),
+            r#"{"id": "ghost", "deleted_at": "2026-12-04T15:00:00Z"}"#,
+        )
+        .unwrap();
+        let st = State::load(&photos, &annotations, None).unwrap();
+        assert!(!st.is_deleted("ghost"));
+        assert!(deleted_ids(&annotations).unwrap().contains("ghost"));
+        // A broken record stops the start rather than quietly bringing a photo back.
+        std::fs::write(annotations.join(TRASH_DIR).join("bad.json"), "{oops").unwrap();
+        assert!(State::load(&photos, &annotations, None).is_err());
+    }
+
     #[tokio::test]
     async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
         let f = fixture();
@@ -999,6 +1484,7 @@ mod tests {
             "/desk/desk.js",
             "/desk/desk.css",
             "/desk/api/photos",
+            "/desk/api/trash",
         ] {
             let res = app
                 .clone()

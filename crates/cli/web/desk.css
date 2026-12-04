@@ -68,6 +68,13 @@ ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
 #help td { padding: 2px 12px 2px 0; } #help td:first-child { font-weight: 600; white-space: nowrap; }
 #areas details { margin: 2px 0 6px; }
+#photo-props h2 { margin-top: 8px; }
+nav#photos #trash { padding: 8px 10px; color: var(--quiet); }
+nav#photos #trash summary { cursor: pointer; font-weight: 600; }
+nav#photos .trashed { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: center;
+  padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--ink); }
+nav#photos .trashed .meta { grid-column: 1; }
+nav#photos .trashed button { grid-column: 2; grid-row: 1 / span 2; }
 #areas summary { cursor: pointer; padding: 3px 0; font-weight: 600; }
 
 /* Touch screens: bigger targets. */

@@ -160,7 +160,7 @@ pub fn desk_routes(st: &Arc<Server>) -> Router<Arc<Server>> {
         .route_layer(middleware::from_fn_with_state(st.clone(), desk_guard))
 }
 
-async fn desk_guard(State(st): State<Arc<Server>>, req: Request, next: Next) -> Response {
+async fn desk_guard(State(st): State<Arc<Server>>, mut req: Request, next: Next) -> Response {
     let read = req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD;
     let page = read && (req.uri().path() == "/desk/" || req.uri().path() == "/desk");
     let who = if read {
@@ -169,7 +169,9 @@ async fn desk_guard(State(st): State<Arc<Server>>, req: Request, next: Next) -> 
         web_editor(&st, req.headers())
     };
     match who {
-        Ok(w) if w.can_edit() => {}
+        Ok(w) if w.can_edit() => {
+            req.extensions_mut().insert(crate::desk::Actor(w.email));
+        }
         Ok(_) => return ApiError::not_allowed().into_response(),
         Err(_) if page => return Redirect::to(APP_HOME).into_response(),
         Err(e) => return e.into_response(),
@@ -2076,6 +2078,7 @@ mod tests {
             "/desk/api/photos/wall/climbs",
             "/desk/api/climbs?q=left",
             "/desk/api/climbs/all",
+            "/desk/api/trash",
         ];
         for path in reads {
             let (s, _, _) = send(&d.app, get(path, None)).await;
@@ -2219,6 +2222,336 @@ mod tests {
         assert!(!d.annotations.join("wall.json").exists());
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(index_lines(&d.server).is_empty());
+    }
+
+    // ---- Naming, deleting and restoring desk photos ----
+
+    fn desk_write(
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> Request<Body> {
+        let mut b = Request::builder().method(method).uri(path);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        match body {
+            Some(v) => b
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    }
+
+    async fn desk_rows(d: &Desk, cookie: &str, path: &str) -> serde_json::Value {
+        let (s, _, body) = send(&d.app, get(path, Some(cookie))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        json(&body)
+    }
+
+    #[tokio::test]
+    async fn rename_delete_and_restore_need_a_crag_admin_and_our_origin() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        // Something in the trash, so a restore has a target.
+        let (s, _, out) = send(
+            &d.app,
+            desk_write(
+                "DELETE",
+                "/desk/api/photos/wall",
+                Some(&perry),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let (s, _, _) = send(
+            &d.app,
+            desk_write(
+                "POST",
+                "/desk/api/trash/wall/restore",
+                Some(&perry),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        let refused = [
+            (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                Some("climbid_session=made-up"),
+                Some(ORIGIN),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (Some(friend.as_str()), Some(ORIGIN), StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), None, StatusCode::FORBIDDEN),
+            (Some(perry.as_str()), Some(EVIL), StatusCode::FORBIDDEN),
+        ];
+        for (cookie, origin, want) in refused {
+            let calls = [
+                (
+                    "PUT",
+                    "/desk/api/photos/wall/name",
+                    Some(serde_json::json!({ "name": "Hacked" })),
+                ),
+                ("DELETE", "/desk/api/photos/wall", None),
+                ("POST", "/desk/api/trash/wall/restore", None),
+            ];
+            for (method, path, body) in calls {
+                let (s, _, _) = send(&d.app, desk_write(method, path, cookie, origin, body)).await;
+                assert_eq!(s, want, "{method} {path} as {cookie:?} from {origin:?}");
+            }
+        }
+        // Nothing changed: still listed, no name, nothing in the trash.
+        let rows = desk_rows(&d, &perry, "/desk/api/photos").await;
+        assert_eq!(rows[0]["id"], "wall");
+        assert_eq!(rows[0]["name"], serde_json::Value::Null);
+        assert_eq!(
+            desk_rows(&d, &perry, "/desk/api/trash").await,
+            serde_json::json!([])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_names_a_photo_and_it_survives_a_restart() {
+        let d = desk_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, out) = send(
+            &d.app,
+            desk_write(
+                "PUT",
+                "/desk/api/photos/wall/name",
+                Some(&crag),
+                Some(ORIGIN),
+                Some(serde_json::json!({ "name": "  East Rampart,   left " })),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(json(&out)["name"], "East Rampart, left");
+        let rows = desk_rows(&d, &crag, "/desk/api/photos").await;
+        assert_eq!(rows[0]["name"], "East Rampart, left");
+        // The photo keeps its id, so its sidecar and the index are untouched.
+        assert_eq!(rows[0]["id"], "wall");
+        assert!(!d.annotations.join("wall.json").exists());
+        let again = crate::desk::State::load(&d.photos, &d.annotations, None).unwrap();
+        let app: Router = crate::desk::app(Arc::new(again));
+        let (_, _, body) = send(&app, get("/api/photos", None)).await;
+        assert_eq!(json(&body)[0]["name"], "East Rampart, left");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() {
+        let d = desk_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let body = sidecar_with_line(&d, &crag, "Left Crack").await;
+        let (s, _, _) = send(&d.app, desk_put(Some(&crag), Some(ORIGIN), body)).await;
+        assert_eq!(s, StatusCode::OK);
+        wait_for_index(&d.server, &["Left Crack"]).await;
+        let saved = std::fs::read_to_string(d.annotations.join("wall.json")).unwrap();
+
+        let (s, _, out) = send(
+            &d.app,
+            desk_write(
+                "DELETE",
+                "/desk/api/photos/wall",
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        // Out of matching at once, not after a rebuild.
+        assert!(index_lines(&d.server).is_empty());
+        let fix = near();
+        let (s, _, body) = send(
+            &d.app,
+            identify_req(Some(&crag), Some(ORIGIN), Some(&jpeg(7)), &fields(&fix)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_ne!(json(&body)["status"], "match", "{body}");
+        // Off the desk, in the trash with who and how many lines, and its file kept.
+        assert_eq!(
+            desk_rows(&d, &crag, "/desk/api/photos").await,
+            serde_json::json!([])
+        );
+        let trash = desk_rows(&d, &crag, "/desk/api/trash").await;
+        assert_eq!(trash[0]["id"], "wall");
+        assert_eq!(trash[0]["deleted_by"], CRAG);
+        assert_eq!(trash[0]["lines"], 1);
+        assert!(!d.annotations.join("wall.json").exists());
+        assert!(
+            d.photos.join("wall.jpg").exists(),
+            "the photo file stays for a restore"
+        );
+        for path in [
+            "/desk/api/photos/wall/annotation",
+            "/desk/api/photos/wall/image",
+            "/desk/api/photos/wall/climbs",
+        ] {
+            let (s, _, _) = send(&d.app, get(path, Some(&crag))).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
+        }
+        // A save from a page that still had it open can't bring it back.
+        let stale = sidecar_from_trash(&d);
+        let (s, _, _) = send(&d.app, desk_put(Some(&crag), Some(ORIGIN), stale)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(!d.annotations.join("wall.json").exists());
+        // Deleting it again finds nothing.
+        let (s, _, _) = send(
+            &d.app,
+            desk_write(
+                "DELETE",
+                "/desk/api/photos/wall",
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        // A restart keeps it deleted, and the start-up index leaves it out.
+        let deleted = crate::desk::deleted_ids(&d.annotations).unwrap();
+        assert!(deleted.contains("wall"));
+        let again = crate::desk::State::load(&d.photos, &d.annotations, None).unwrap();
+        assert_eq!(again.photo_count(), 0);
+        assert!(again.is_deleted("wall"));
+
+        // Restore: the same sidecar, byte for byte, and matching again.
+        let (s, _, out) = send(
+            &d.app,
+            desk_write(
+                "POST",
+                "/desk/api/trash/wall/restore",
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            std::fs::read_to_string(d.annotations.join("wall.json")).unwrap(),
+            saved
+        );
+        wait_for_index(&d.server, &["Left Crack"]).await;
+        assert_eq!(
+            desk_rows(&d, &crag, "/desk/api/photos").await[0]["id"],
+            "wall"
+        );
+        assert_eq!(
+            desk_rows(&d, &crag, "/desk/api/trash").await,
+            serde_json::json!([])
+        );
+        assert!(crate::desk::deleted_ids(&d.annotations).unwrap().is_empty());
+        let (s, _, _) = send(
+            &d.app,
+            desk_write(
+                "POST",
+                "/desk/api/trash/wall/restore",
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "nothing left to restore");
+    }
+
+    /// The sidecar kept in the trash record for `wall`.
+    fn sidecar_from_trash(d: &Desk) -> String {
+        let path = d.annotations.join(crate::desk::TRASH_DIR).join("wall.json");
+        let record = json(&std::fs::read_to_string(path).unwrap());
+        record["sidecar"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_delete_right_after_a_save_wins_over_the_index_rebuild() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let body = sidecar_with_line(&d, &perry, "Left Crack").await;
+        // Hold the identify slot, so the save's rebuild waits until after the delete.
+        let busy = d.server.slots.clone().acquire_many_owned(1).await.unwrap();
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, _) = send(
+            &d.app,
+            desk_write(
+                "DELETE",
+                "/desk/api/photos/wall",
+                Some(&perry),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // Let the rebuild queue for the slot ahead of us, then free it.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(d.server.slots.available_permits(), 0);
+        drop(busy);
+        // Let the rebuild run to the end, then check it didn't put the photo back.
+        let _done = d.server.slots.clone().acquire_many_owned(1).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            index_lines(&d.server).is_empty(),
+            "{:?}",
+            index_lines(&d.server)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retried_capture_of_a_deleted_photo_stays_deleted() {
+        let d = desk_server_with(true, true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let photo = jpeg(21);
+        let upload = || {
+            capture_req(
+                Some(&perry),
+                Some(ORIGIN),
+                Some(&photo),
+                &capture_fields(millis),
+            )
+        };
+        let (s, _, out) = send(&d.app, upload()).await;
+        assert_eq!(s, StatusCode::CREATED, "{out}");
+        let (s, _, _) = send(
+            &d.app,
+            desk_write(
+                "DELETE",
+                &format!("/desk/api/photos/{id}"),
+                Some(&perry),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // The phone retries the same upload: accepted, but not back on the desk.
+        let (s, _, out) = send(&d.app, upload()).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(desk_photo_ids(&d, &perry).await, ["wall"]);
+        assert_eq!(
+            desk_rows(&d, &perry, "/desk/api/trash").await[0]["id"],
+            id.as_str()
+        );
     }
 
     // ---- Capture ----

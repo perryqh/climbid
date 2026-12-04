@@ -126,8 +126,12 @@ impl Server {
             self.web.is_some(),
             "the desk needs the web pages (--web-origin)"
         );
-        let hook = index_updater(self.index.clone(), self.slots.clone(), cache);
-        self.desk = Some(Arc::new(desk.with_history().with_on_save(hook)));
+        let (on_save, on_remove) = index_updater(self.index.clone(), self.slots.clone(), cache);
+        self.desk = Some(Arc::new(
+            desk.with_history()
+                .with_on_save(on_save)
+                .with_on_remove(on_remove),
+        ));
         Ok(self)
     }
 
@@ -175,16 +179,43 @@ impl Server {
     }
 }
 
-/// A save hook that rebuilds one reference and swaps it into `index`. It waits
-/// for an identify slot first, so a feature extraction never runs alongside an
-/// identification on the small server.
+/// The desk's hooks into `index`. The save hook rebuilds one reference and swaps
+/// it in. It waits for an identify slot first, so a feature extraction never runs
+/// alongside an identification on the small server. The remove hook drops a
+/// deleted photo at once, and a rebuild still running for it is then thrown away.
 pub(crate) fn index_updater(
     index: Arc<RwLock<Index>>,
     slots: Arc<Semaphore>,
     cache: PathBuf,
-) -> crate::desk::SaveHook {
-    Arc::new(move |id, photo, sidecar| {
-        let (index, slots, cache) = (index.clone(), slots.clone(), cache.clone());
+) -> (crate::desk::SaveHook, crate::desk::RemoveHook) {
+    // Deleted since their last save. Read and changed under the index lock.
+    let removed: Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Arc::default();
+    let on_remove: crate::desk::RemoveHook = {
+        let (index, removed) = (index.clone(), removed.clone());
+        Arc::new(move |id: String| {
+            let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+            removed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone());
+            if ix.replace(&id, None) {
+                eprintln!(
+                    "index: removed {id}, deleted ({} references)",
+                    ix.references.len()
+                );
+            }
+        })
+    };
+    let on_save: crate::desk::SaveHook = Arc::new(move |id, photo, sidecar| {
+        {
+            let _ix = index.write().unwrap_or_else(|e| e.into_inner());
+            removed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        }
+        let (index, slots, cache, removed) =
+            (index.clone(), slots.clone(), cache.clone(), removed.clone());
         tokio::spawn(async move {
             let Ok(permit) = slots.acquire_owned().await else {
                 return;
@@ -199,6 +230,13 @@ pub(crate) fn index_updater(
                 Ok(Ok(reference)) => {
                     let kept = reference.is_some();
                     let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+                    if removed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&id)
+                    {
+                        return; // Deleted while this was loading.
+                    }
                     if ix.replace(&id, reference) {
                         eprintln!(
                             "index: {} {id} ({} references)",
@@ -211,7 +249,8 @@ pub(crate) fn index_updater(
                 Err(e) => eprintln!("index: loading {id} failed: {e}"),
             }
         });
-    })
+    });
+    (on_save, on_remove)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
