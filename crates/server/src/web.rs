@@ -1066,7 +1066,9 @@ pub(crate) mod tests {
         let (s, _, home) = send(&app, get(APP_HOME, None)).await;
         assert_eq!(s, StatusCode::OK);
         assert!(home.contains(r#"<div id="google-button">"#));
-        assert!(home.contains(r#"href="/identify""#));
+        // Identify works on the home page itself: one tap to the camera.
+        assert!(home.contains(r#"<label class="button primary" for="camera">"#));
+        assert!(home.contains(r#"<script src="/web/identify.js" defer></script>"#));
         // A trailing slash is not a second copy of either page.
         let (s, _, _) = send(&app, get("/app/", None)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
@@ -3091,9 +3093,12 @@ pub(crate) mod tests {
             assert!(html.contains(&format!(r#"value="{v}""#)));
             assert!(crate::capture::SHOT_TYPES.contains(&v));
         }
-        // The app's home page offers it to editors only.
+        // The app's home page offers it to editors only, under Crag tools.
         let (_, _, index) = send(&app, get(APP_HOME, None)).await;
-        assert!(index.contains(r#"<a class="tile editor-only" href="/capture" hidden>"#));
+        let tools = &index[index
+            .find(r#"<section class="editor-only" hidden>"#)
+            .unwrap()..];
+        assert!(tools[..tools.find("</section>").unwrap()].contains(r#"href="/capture""#));
     }
 
     // ---- People (super admins) ----
@@ -3312,7 +3317,7 @@ pub(crate) mod tests {
     #[test]
     fn the_home_page_offers_people_to_super_admins_only() {
         let index = include_str!("../web/app/index.html");
-        assert!(index.contains(r#"<a class="tile super-admin-only" href="/admin" hidden>"#));
+        assert!(index.contains(r#"<a class="tool super-admin-only" href="/admin" hidden>"#));
         let js = include_str!("../web/app/admin.js");
         assert!(js.contains("requireSignIn({ superAdmin: true })"));
     }
