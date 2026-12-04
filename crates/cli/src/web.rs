@@ -907,6 +907,63 @@ mod tests {
     }
 
     #[test]
+    fn landing_hero_names_the_wall_its_climbs_are_on() {
+        assert!(LANDING_HTML.contains(">Pedestal Buttress</text>"));
+        assert!(LANDING_HTML.contains(">Devil's Lake</text>"));
+    }
+
+    #[test]
+    fn landing_animation_holds_still_for_reduced_motion() {
+        // Every class the CSS animates must be pinned in the reduced-motion
+        // block, or someone who asked for no motion still sees it move.
+        let (motion, still) = LANDING_CSS
+            .split_once("@media (prefers-reduced-motion: reduce)")
+            .expect("a reduced-motion block");
+        let mut animated = vec![];
+        for rule in motion.split('}') {
+            let Some((sel, body)) = rule.split_once('{') else {
+                continue;
+            };
+            if !body.contains("animation-name:") {
+                continue;
+            }
+            for class in sel.split(',') {
+                let class = class.trim().trim_start_matches('.');
+                if let Some(c) = class.split(':').next().filter(|c| !c.is_empty()) {
+                    animated.push(c.to_string());
+                }
+            }
+        }
+        assert!(animated.len() > 10, "found {animated:?}");
+        // A class is pinned when the block names it exactly (".route" doesn't
+        // pin ".route-halo").
+        let pinned = |c: &str| {
+            still.match_indices(&format!(".{c}")).any(|(i, m)| {
+                let next = still[i + m.len()..].chars().next();
+                !next.is_some_and(|ch| ch.is_alphanumeric() || ch == '-' || ch == '_')
+            })
+        };
+        // Each animated element in the picture has a class the block pins:
+        // `class="route route-a"` is held still by `.route`.
+        let elements: Vec<Vec<&str>> = LANDING_HTML
+            .split("class=\"")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].split(' ').collect())
+            .collect();
+        for c in &animated {
+            let mine: Vec<_> = elements
+                .iter()
+                .filter(|e| e.contains(&c.as_str()))
+                .collect();
+            assert!(!mine.is_empty(), "{c} animates nothing");
+            for e in mine {
+                assert!(e.iter().any(|x| pinned(x)), "{e:?} still moves");
+            }
+        }
+        assert!(still.contains("animation: none"));
+    }
+
+    #[test]
     fn app_pages_send_strangers_to_app_home_not_the_landing_page() {
         assert!(COMMON_JS.contains(&format!("location.href = \"{APP_HOME}\";")));
         assert!(!COMMON_JS.contains("location.href = \"/\""));

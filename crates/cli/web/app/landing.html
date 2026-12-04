@@ -42,7 +42,7 @@
 
       <figure class="hero-art">
         <figcaption class="sr-only">
-          A looping animation: a climber stands at a blank cliff, photographs it, and colored route lines with names and grades appear on the rock.
+          A looping animation: a climber stands at a blank cliff and photographs it. ClimbID places the photo at Devil's Lake, names the wall Pedestal Buttress, and draws colored route lines with names and grades on the rock.
         </figcaption>
         <svg viewBox="0 0 700 520" role="img" aria-hidden="true">
           <defs>
@@ -66,6 +66,13 @@
             <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
               <feDropShadow dx="0" dy="1.2" stdDeviation="1.4" flood-color="#1c1915" flood-opacity="0.2"/>
             </filter>
+            <clipPath id="finderClip">
+              <rect x="332" y="112" width="304" height="258" rx="8"/>
+            </clipPath>
+            <linearGradient id="scanTrail" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#fffaf6" stop-opacity="0"/>
+              <stop offset="100%" stop-color="#fffaf6" stop-opacity="0.45"/>
+            </linearGradient>
           </defs>
 
           <rect width="700" height="520" fill="url(#sky)"/>
@@ -143,6 +150,22 @@
           <g class="viewfinder" opacity="0">
             <rect x="332" y="112" width="304" height="258" rx="8" fill="none" stroke="#fffaf6" stroke-width="1.8" opacity="0.45"/>
             <path d="M332 142V112h30M636 142V112h-30M332 340v30h30M636 340v30h-30" fill="none" stroke="#fffaf6" stroke-width="5.5" stroke-linecap="square"/>
+          </g>
+
+          <!-- scan: a bright line sweeps down the frame, marking the rock as it passes -->
+          <g clip-path="url(#finderClip)">
+            <g class="scan" opacity="0">
+              <rect x="332" y="70" width="304" height="42" fill="url(#scanTrail)"/>
+              <rect x="332" y="110" width="304" height="3" fill="#fffaf6"/>
+            </g>
+          </g>
+          <g fill="#fffaf6" stroke="#c24e2f" stroke-width="2">
+            <circle class="match-dot" cx="372" cy="150" r="4"/>
+            <circle class="match-dot" cx="590" cy="160" r="4"/>
+            <circle class="match-dot" cx="470" cy="200" r="4"/>
+            <circle class="match-dot" cx="360" cy="262" r="4"/>
+            <circle class="match-dot" cx="560" cy="290" r="4"/>
+            <circle class="match-dot" cx="450" cy="334" r="4"/>
           </g>
 
           <!-- route halos + lines -->
@@ -319,6 +342,22 @@
             <circle cx="230" cy="274" r="5.5" fill="#fffaf6"/>
             <circle cx="220" cy="286" r="3.2" fill="#fffaf6"/>
             <text x="241" y="254" text-anchor="middle" font-family="Iowan Old Style, Palatino, Georgia, serif" font-size="34" font-weight="700" fill="#1c1915">?</text>
+          </g>
+
+          <!-- location, then the wall's name -->
+          <g font-family="Segoe UI, Helvetica Neue, Arial, sans-serif">
+            <circle class="pin-ring" cx="130" cy="127" r="9" fill="none" stroke="#c24e2f" stroke-width="2"/>
+            <g class="chip-gps">
+              <rect x="110" y="109" width="140" height="36" rx="18" fill="#fffaf6" filter="url(#soft)"/>
+              <g transform="translate(130 128)"><path d="M0-10c-5 0-8.5 3.8-8.5 8.4 0 6.2 8.5 13.6 8.5 13.6s8.5-7.4 8.5-13.6C8.5-6.2 5-10 0-10z" fill="#c24e2f"/><circle cx="0" cy="-1.8" r="3" fill="#fffaf6"/></g>
+              <text x="146" y="132" font-size="14" font-weight="700" fill="#1c1915">Devil's Lake</text>
+            </g>
+            <g class="chip-wall">
+              <rect x="110" y="103" width="186" height="50" rx="12" fill="#fffaf6" filter="url(#soft)"/>
+              <g transform="translate(130 129)"><path d="M0-10c-5 0-8.5 3.8-8.5 8.4 0 6.2 8.5 13.6 8.5 13.6s8.5-7.4 8.5-13.6C8.5-6.2 5-10 0-10z" fill="#c24e2f"/><circle cx="0" cy="-1.8" r="3" fill="#fffaf6"/></g>
+              <text x="146" y="124" font-size="15" font-weight="700" fill="#1c1915">Pedestal Buttress</text>
+              <text x="146" y="142" font-size="12" fill="#5c564e">Devil's Lake</text>
+            </g>
           </g>
         </svg>
       </figure>
