@@ -462,14 +462,300 @@ nav a:not(.btn):hover { color: var(--ink); }
   95.62%, 100% { opacity: 0; transform: scale(0.9) rotate(36deg); }
 }
 
+/* The second scene: two climbers race up Birch Tree Crack and The Stretcher.
+   landing.js picks a scene per visit; without script, the first one shows.
+   0-5.5s     Ana photographs the wall while Bea watches; same identify steps as above
+   5.5-7s     each points at her route
+   7-8.2s     a countdown, crouched and ready
+   8.2-8.6s   both leap at the wall
+   8.6-12.6s  the race: Bea climbs steadily, Ana falls behind, then dynos to catch up
+   12.6-15s   a high five at the top, twice
+   15-16s     everything clears and the loop starts over on the same frame */
+.duo { display: none; }
+.duo-scene .duo { display: inline; }
+.duo-scene .gym, .duo-scene .stunt { display: none; }
+.duo {
+  animation-duration: var(--loop);
+  animation-iteration-count: infinite;
+  animation-timing-function: ease;
+}
+.stunt2 { opacity: 0; }
+.a-idle { animation-name: a-idle; }
+.b-idle { animation-name: b-idle; }
+.a-photo { animation-name: a-photo; }
+.b-watch { animation-name: b-watch; }
+.a-point { animation-name: a-point; }
+.b-point { animation-name: b-point; }
+.a-ready { animation-name: a-ready; }
+.b-ready { animation-name: b-ready; }
+.a-leap { animation-name: a-leap; animation-timing-function: linear; }
+.b-leap { animation-name: b-leap; animation-timing-function: linear; }
+.duo-dust { animation-name: duo-dust; transform-box: fill-box; transform-origin: center bottom; }
+.cd-bubble { animation-name: cd-bubble; transform-box: fill-box; transform-origin: 30% 100%; }
+.cd-3 { animation-name: cd-3; transform-box: fill-box; transform-origin: center; }
+.cd-2 { animation-name: cd-2; transform-box: fill-box; transform-origin: center; }
+.cd-1 { animation-name: cd-1; transform-box: fill-box; transform-origin: center; }
+.cd-go { animation-name: cd-go; transform-box: fill-box; transform-origin: center; }
+.b-climb-1 { animation-name: b-climb-1; }
+.b-climb-2 { animation-name: b-climb-2; }
+.b-climb-3 { animation-name: b-climb-3; }
+.b-climb-4 { animation-name: b-climb-4; }
+.b-climb-5 { animation-name: b-climb-5; }
+.b-climb-6 { animation-name: b-climb-6; }
+.b-climb-7 { animation-name: b-climb-7; }
+.b-climb-8 { animation-name: b-climb-8; }
+.a-climb-1 { animation-name: a-climb-1; }
+.a-climb-2 { animation-name: a-climb-2; }
+.a-climb-3 { animation-name: a-climb-3; }
+.a-climb-4 { animation-name: a-climb-4; }
+.a-climb-5 { animation-name: a-climb-5; }
+.a-dyno { animation-name: a-dyno; }
+.a-catch { animation-name: a-catch; }
+.hi-a { animation-name: hi-a; animation-timing-function: steps(1, end); }
+.hi-b { animation-name: hi-b; animation-timing-function: steps(1, end); }
+.hi-stars { animation-name: hi-stars; transform-box: fill-box; transform-origin: center; }
+
+@keyframes a-idle {
+  0%, 7.5% { opacity: 1; transform: none; }
+  7.81%, 96.25% { opacity: 0; }
+  96.56% { opacity: 1; transform: translateY(3px); }
+  98.75%, 100% { opacity: 1; transform: none; }
+}
+@keyframes b-idle {
+  0%, 10% { opacity: 1; transform: none; }
+  10.31%, 96.25% { opacity: 0; }
+  96.88% { opacity: 1; transform: translateY(3px); }
+  99.06%, 100% { opacity: 1; transform: none; }
+}
+@keyframes a-photo {
+  0%, 7.5% { opacity: 0; transform: translateY(4px); }
+  7.81% { opacity: 1; transform: translateY(4px); }
+  9.38%, 34.06% { opacity: 1; transform: none; }
+  34.38%, 100% { opacity: 0; transform: none; }
+}
+@keyframes b-watch {
+  0%, 10% { opacity: 0; transform: translateX(-4px); }
+  10.31% { opacity: 1; transform: translateX(-4px); }
+  11.88%, 34.69% { opacity: 1; transform: none; }
+  35%, 100% { opacity: 0; transform: none; }
+}
+@keyframes a-point {
+  0%, 34.06% { opacity: 0; transform: translateX(-4px); }
+  34.38% { opacity: 1; transform: translateX(-4px); }
+  35.94%, 43.44% { opacity: 1; transform: none; }
+  43.75%, 100% { opacity: 0; transform: none; }
+}
+@keyframes b-point {
+  0%, 34.69% { opacity: 0; transform: translateX(-4px); }
+  35% { opacity: 1; transform: translateX(-4px); }
+  36.56%, 43.44% { opacity: 1; transform: none; }
+  43.75%, 100% { opacity: 0; transform: none; }
+}
+@keyframes a-ready {
+  0%, 43.44% { opacity: 0; transform: none; }
+  43.75% { opacity: 1; transform: translateY(-3px); }
+  45%, 49.38% { opacity: 1; transform: none; }
+  50.62% { opacity: 1; transform: translateY(2px); }
+  51.25%, 100% { opacity: 0; }
+}
+@keyframes b-ready {
+  0%, 43.44% { opacity: 0; transform: none; }
+  43.75% { opacity: 1; transform: translateY(-3px); }
+  45%, 49.38% { opacity: 1; transform: none; }
+  50.62% { opacity: 1; transform: translateY(2px); }
+  51.25%, 100% { opacity: 0; }
+}
+@keyframes a-leap {
+  0%, 50.94% { opacity: 0; transform: translate(0.0px, 0.0px) scale(1); }
+  51.25% { opacity: 1; transform: translate(0.0px, 0.0px) scale(1); }
+  52.19% { transform: translate(124.1px, -22.6px) scale(0.84); }
+  53.12% { transform: translate(246.8px, 61.2px) scale(0.7); }
+  53.62% { opacity: 1; transform: translate(276.8px, 145.9px) scale(0.62); }
+  53.75%, 100% { opacity: 0; transform: translate(276.8px, 145.9px) scale(0.62); }
+}
+@keyframes b-leap {
+  0%, 50.94% { opacity: 0; transform: translate(0.0px, 0.0px) scale(1); }
+  51.25% { opacity: 1; transform: translate(0.0px, 0.0px) scale(1); }
+  52.19% { transform: translate(165.9px, -22.6px) scale(0.84); }
+  53.12% { transform: translate(331.6px, 61.2px) scale(0.7); }
+  53.62% { opacity: 1; transform: translate(356.3px, 145.9px) scale(0.62); }
+  53.75%, 100% { opacity: 0; transform: translate(356.3px, 145.9px) scale(0.62); }
+}
+@keyframes duo-dust {
+  0%, 50.94% { opacity: 0; transform: scale(0.4); }
+  51.56% { opacity: 0.9; transform: scale(0.8); }
+  55%, 100% { opacity: 0; transform: scale(1.4) translateY(-6px); }
+}
+@keyframes cd-bubble {
+  0%, 43.44% { opacity: 0; transform: translateY(8px) scale(0.7); }
+  44.38% { opacity: 1; transform: translateY(-2px) scale(1.06); }
+  45%, 50.94% { opacity: 1; transform: none; }
+  51.88%, 100% { opacity: 0; transform: translateY(-6px) scale(0.9); }
+}
+@keyframes cd-3 {
+  0%, 44.31% { opacity: 0; transform: scale(0.5); }
+  44.38% { opacity: 1; transform: scale(1.3); }
+  45%, 46.13% { opacity: 1; transform: none; }
+  46.25%, 100% { opacity: 0; transform: none; }
+}
+@keyframes cd-2 {
+  0%, 46.19% { opacity: 0; transform: scale(0.5); }
+  46.25% { opacity: 1; transform: scale(1.3); }
+  46.88%, 48% { opacity: 1; transform: none; }
+  48.12%, 100% { opacity: 0; transform: none; }
+}
+@keyframes cd-1 {
+  0%, 48.06% { opacity: 0; transform: scale(0.5); }
+  48.12% { opacity: 1; transform: scale(1.3); }
+  48.75%, 49.88% { opacity: 1; transform: none; }
+  50%, 100% { opacity: 0; transform: none; }
+}
+@keyframes cd-go {
+  0%, 49.94% { opacity: 0; transform: scale(0.5); }
+  50% { opacity: 1; transform: scale(1.3); }
+  50.62%, 51.75% { opacity: 1; transform: none; }
+  51.88%, 100% { opacity: 0; transform: none; }
+}
+@keyframes b-climb-1 {
+  0%, 53.69% { opacity: 0; transform: translateY(14px); }
+  53.75% { opacity: 1; transform: translateY(14px); }
+  54.5% { transform: translateY(-3px); }
+  55%, 56.81% { opacity: 1; transform: none; }
+  56.88%, 100% { opacity: 0; }
+}
+@keyframes b-climb-2 {
+  0%, 56.81% { opacity: 0; transform: translateY(14px); }
+  56.88% { opacity: 1; transform: translateY(14px); }
+  57.62% { transform: translateY(-3px); }
+  58.12%, 59.94% { opacity: 1; transform: none; }
+  60%, 100% { opacity: 0; }
+}
+@keyframes b-climb-3 {
+  0%, 59.94% { opacity: 0; transform: translateY(14px); }
+  60% { opacity: 1; transform: translateY(14px); }
+  60.75% { transform: translateY(-3px); }
+  61.25%, 63.06% { opacity: 1; transform: none; }
+  63.12%, 100% { opacity: 0; }
+}
+@keyframes b-climb-4 {
+  0%, 63.06% { opacity: 0; transform: translateY(14px); }
+  63.12% { opacity: 1; transform: translateY(14px); }
+  63.87% { transform: translateY(-3px); }
+  64.38%, 66.19% { opacity: 1; transform: none; }
+  66.25%, 100% { opacity: 0; }
+}
+@keyframes b-climb-5 {
+  0%, 66.19% { opacity: 0; transform: translateY(14px); }
+  66.25% { opacity: 1; transform: translateY(14px); }
+  67% { transform: translateY(-3px); }
+  67.5%, 69.31% { opacity: 1; transform: none; }
+  69.38%, 100% { opacity: 0; }
+}
+@keyframes b-climb-6 {
+  0%, 69.31% { opacity: 0; transform: translateY(14px); }
+  69.38% { opacity: 1; transform: translateY(14px); }
+  70.12% { transform: translateY(-3px); }
+  70.62%, 72.44% { opacity: 1; transform: none; }
+  72.5%, 100% { opacity: 0; }
+}
+@keyframes b-climb-7 {
+  0%, 72.44% { opacity: 0; transform: translateY(14px); }
+  72.5% { opacity: 1; transform: translateY(14px); }
+  73.25% { transform: translateY(-3px); }
+  73.75%, 75.56% { opacity: 1; transform: none; }
+  75.62%, 100% { opacity: 0; }
+}
+@keyframes b-climb-8 {
+  0%, 75.56% { opacity: 0; transform: translateY(14px); }
+  75.62% { opacity: 1; transform: translateY(14px); }
+  76.38% { transform: translateY(-3px); }
+  76.88%, 78.69% { opacity: 1; transform: none; }
+  78.75%, 100% { opacity: 0; }
+}
+@keyframes a-climb-1 {
+  0%, 53.69% { opacity: 0; transform: translateY(14px); }
+  53.75% { opacity: 1; transform: translateY(14px); }
+  54.5% { transform: translateY(-3px); }
+  55%, 57.44% { opacity: 1; transform: none; }
+  57.5%, 100% { opacity: 0; }
+}
+@keyframes a-climb-2 {
+  0%, 57.44% { opacity: 0; transform: translateY(14px); }
+  57.5% { opacity: 1; transform: translateY(14px); }
+  58.25% { transform: translateY(-3px); }
+  58.75%, 61.19% { opacity: 1; transform: none; }
+  61.25%, 100% { opacity: 0; }
+}
+@keyframes a-climb-3 {
+  0%, 61.19% { opacity: 0; transform: translateY(14px); }
+  61.25% { opacity: 1; transform: translateY(14px); }
+  62% { transform: translateY(-3px); }
+  62.5%, 64.94% { opacity: 1; transform: none; }
+  65%, 100% { opacity: 0; }
+}
+@keyframes a-climb-4 {
+  0%, 64.94% { opacity: 0; transform: translateY(14px); }
+  65% { opacity: 1; transform: translateY(14px); }
+  65.75% { transform: translateY(-3px); }
+  66.25%, 68.69% { opacity: 1; transform: none; }
+  68.75%, 100% { opacity: 0; }
+}
+@keyframes a-climb-5 {
+  0%, 68.69% { opacity: 0; transform: translateY(14px); }
+  68.75% { opacity: 1; transform: translateY(14px); }
+  69.5% { transform: translateY(-3px); }
+  70%, 72.44% { opacity: 1; transform: none; }
+  72.5%, 100% { opacity: 0; }
+}
+@keyframes a-dyno {
+  0%, 72.44% { opacity: 0; transform: translate(9.7px, 108.0px); }
+  72.5% { opacity: 1; transform: translate(9.7px, 108.0px); animation-timing-function: cubic-bezier(0.2, 0.8, 0.4, 1); }
+  74.69% { opacity: 1; transform: translate(0px, -8px); }
+  75.25% { opacity: 1; transform: none; }
+  75.31%, 100% { opacity: 0; transform: none; }
+}
+@keyframes a-catch {
+  0%, 75.25% { opacity: 0; transform: translateY(14px); }
+  75.31% { opacity: 1; transform: translateY(14px); }
+  76.06% { transform: translateY(-3px); }
+  76.56%, 78.69% { opacity: 1; transform: none; }
+  78.75%, 100% { opacity: 0; }
+}
+@keyframes hi-a {
+  0% { opacity: 0; }
+  78.75% { opacity: 1; }
+  80.62% { opacity: 0; }
+  83.75% { opacity: 1; }
+  85.62% { opacity: 0; }
+  100% { opacity: 0; }
+}
+@keyframes hi-b {
+  0% { opacity: 0; }
+  80.62% { opacity: 1; }
+  83.75% { opacity: 0; }
+  85.62% { opacity: 1; }
+  93.75% { opacity: 1; animation-timing-function: ease; }
+  95.62%, 100% { opacity: 0; }
+}
+@keyframes hi-stars {
+  0%, 80.5% { opacity: 0; transform: scale(0.3) rotate(0deg); }
+  81.25% { opacity: 1; transform: scale(1.2) rotate(20deg); }
+  83.75% { opacity: 0; transform: scale(0.9) rotate(30deg); }
+  85.5% { opacity: 0; transform: scale(0.3) rotate(0deg); }
+  86.25% { opacity: 1; transform: scale(1.2) rotate(20deg); }
+  93.75% { opacity: 1; transform: scale(1) rotate(30deg); }
+  95.62%, 100% { opacity: 0; transform: scale(0.9) rotate(36deg); }
+}
+
 /* Without motion: the finished frame, routes and names on the wall. */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .pose-idle, .pose-photo, .q-bubble, .flash, .phone-glow, .viewfinder,
-  .scan, .match-dot, .chip-gps, .pin-ring, .stunt {
+  .scan, .match-dot, .chip-gps, .pin-ring, .stunt,
+  .a-idle, .a-photo, .b-idle, .b-watch, .stunt2 {
     opacity: 0 !important; animation: none !important;
   }
-  .pose-point, .chip-wall { opacity: 1 !important; transform: none !important; animation: none !important; }
+  .pose-point, .a-point, .b-point, .chip-wall { opacity: 1 !important; transform: none !important; animation: none !important; }
   .route, .route-halo { stroke-dashoffset: 0 !important; opacity: 1 !important; animation: none !important; }
   .tag, .tag-emph { opacity: 1 !important; transform: none !important; animation: none !important; }
 }
