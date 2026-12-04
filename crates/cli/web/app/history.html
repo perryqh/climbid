@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History · ClimbID</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3ece2'/%3E%3Cg transform='translate(16 16.3) scale(.48) translate(-54 -53)'%3E%3Cpath d='M54 84C54 84 30 62 30 46a24 24 0 0 1 48 0C78 62 54 84 54 84Z' fill='%2324382e'/%3E%3Cpath d='M38 58L48 36L54 42L60 30L70 58Z' fill='%23e8c4a0'/%3E%3Cpath d='M50 57C52 51 51 47 55 42S59 35 60 32' fill='none' stroke='%23c24e2f' stroke-width='3.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#24382e">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/common.js" defer></script>
+<script src="/web/store.js" defer></script>
+<script src="/web/history.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
+<main>
+  <h1>History</h1>
+  <p class="muted">Walls you identified on this phone, with their lines. They open with no signal. Nothing here is stored on the server.</p>
+  <p id="waiting" class="muted" hidden></p>
+  <section id="detail" hidden>
+    <button id="back" class="link" type="button">All walls</button>
+    <h2 id="detail-title"></h2>
+    <p id="detail-when" class="muted"></p>
+    <figure>
+      <div class="photo-wrap"><img id="shot" alt="Your photo"><svg id="lines" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
+      <figcaption><ol id="climbs"></ol></figcaption>
+    </figure>
+    <div id="report-slot"></div>
+    <button id="forget" class="link" type="button">Delete from this phone</button>
+  </section>
+  <section id="list-view">
+    <ul id="history" class="history"></ul>
+    <p id="empty" class="muted" hidden>Nothing yet. <a href="/identify">Identify a wall</a> and it shows up here.</p>
+    <button id="clear" class="link" type="button" hidden>Delete all</button>
+  </section>
+</main>
+</body>
+</html>

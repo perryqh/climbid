@@ -4,7 +4,8 @@
 const MAX_EDGE = 2048;
 // The server's limit for one photo (MAX_PHOTO_BYTES).
 const MAX_ORIGINAL = 15 * 1024 * 1024;
-const COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f472b6", "#facc15", "#818cf8", "#34d399", "#fb7185"];
+// Mean brightness (0 to 255) below which a photo is too dark to match.
+const TOO_DARK = 35;
 
 async function shrink(file) {
   const bmp = await createImageBitmap(file); // upright: browsers apply EXIF orientation
@@ -17,50 +18,35 @@ async function shrink(file) {
   return new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.88));
 }
 
-function svgEl(name, attrs) {
-  const el = document.createElementNS("http://www.w3.org/2000/svg", name);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-  return el;
+/** Mean brightness of the photo, from a 32 x 32 copy. Null if it can't be read. */
+async function brightness(blob) {
+  try {
+    const bmp = await createImageBitmap(blob, { resizeWidth: 32, resizeHeight: 32 });
+    const c = document.createElement("canvas");
+    c.width = c.height = 32;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const d = ctx.getImageData(0, 0, 32, 32).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    return sum / (d.length / 4);
+  } catch (_) {
+    return null;
+  }
 }
 
-function draw(resp) {
-  const svg = document.getElementById("lines");
-  const list = document.getElementById("climbs");
-  svg.replaceChildren();
-  list.replaceChildren();
-  resp.climbs.forEach((c, i) => {
-    const color = COLORS[i % COLORS.length];
-    const li = document.createElement("li");
-    const sw = document.createElement("span");
-    sw.className = "swatch";
-    sw.style.background = color;
-    const name = document.createElement("span");
-    name.textContent = c.name;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = c.tier === "legend_only" ? "on this wall" : c.tier === "dashed" ? "approximate line" : "";
-    li.append(sw, name, tag);
-    list.append(li);
-    if (!c.line) return;
-    const pts = c.line.points.map(([x, y]) => `${x},${y}`).join(" ");
-    const dash = c.tier === "dashed" ? { "stroke-dasharray": "8 6" } : {};
-    const halo = svgEl("polyline", { points: pts, class: "halo" });
-    const line = svgEl("polyline", { points: pts, stroke: color, ...dash });
-    svg.append(halo, line);
-    const select = () => {
-      list.querySelectorAll("li").forEach((x) => x.classList.remove("selected"));
-      svg.querySelectorAll("polyline").forEach((x) => x.classList.remove("selected"));
-      li.classList.add("selected");
-      line.classList.add("selected");
-      svg.append(halo, line); // on top
-    };
-    li.addEventListener("click", select);
-    line.addEventListener("click", select);
-  });
-}
+// What the server's `retake` codes mean for the next photo.
+const RETAKE = {
+  more_rock: "There isn't much rock in that photo. Fill the frame with the wall, with as little sky and trees as you can.",
+  step_back: "Nearly recognised. Step back to get more of the wall in, and shoot it straight on.",
+  no_location: "The photo had no location. Allow location for ClimbID and take the photo here, or pick a photo that has its location.",
+  poor_location: "Your location is rough, and there are no reference photos near it. Wait a few seconds for a better fix, then try again.",
+  different_angle: "Try again from another spot, with something distinctive in frame: a roof, a big crack, a corner or the top of the wall.",
+};
 
 const MESSAGES = {
-  no_match: "No match. Try again from where you're standing, with more of the wall in frame.",
+  no_match: "No match.",
   no_coverage: "No reference photos near here yet.",
 };
 
@@ -72,39 +58,6 @@ async function prepare(file, fromLibrary) {
   return shrink(file);
 }
 
-// ---- Photos waiting for signal: kept on the phone, identified when it's back ----
-
-const RETRY_MS = 30000;
-const waiting = {
-  db: null,
-  async open() {
-    try {
-      this.db = await new Promise((ok, fail) => {
-        const r = indexedDB.open("climbid-identify", 1);
-        r.onupgradeneeded = () => r.result.createObjectStore("waiting", { keyPath: "id" });
-        r.onsuccess = () => ok(r.result);
-        r.onerror = () => fail(r.error);
-      });
-    } catch (_) {
-      this.db = null; // private mode: nothing is kept, the photo stays on screen to retry
-    }
-  },
-  tx(mode, fn) {
-    return new Promise((ok, fail) => {
-      const t = this.db.transaction("waiting", mode);
-      const r = fn(t.objectStore("waiting"));
-      t.oncomplete = () => ok(r && r.result);
-      t.onerror = () => fail(t.error);
-    });
-  },
-  async put(item) { if (this.db) await this.tx("readwrite", (s) => s.put(item)); },
-  async remove(id) { if (this.db) await this.tx("readwrite", (s) => s.delete(id)); },
-  async all() {
-    if (!this.db) return [];
-    return (await this.tx("readonly", (s) => s.getAll())).sort((a, b) => a.at - b.at);
-  },
-};
-
 /** One identify request, everything it needs taken when the photo was taken. */
 async function request(file, fromLibrary) {
   const blob = await prepare(file, fromLibrary);
@@ -115,90 +68,95 @@ async function request(file, fromLibrary) {
   return item;
 }
 
-function formOf(item) {
-  const form = new FormData();
-  form.append("photo", item.blob, "photo.jpg");
-  for (const k of ["lat", "lng", "accuracy_m", "heading_deg"]) {
-    if (item[k] != null) form.append(k, String(item[k]));
-  }
-  return form;
+function clearAnswer() {
+  document.getElementById("result").hidden = true;
+  document.getElementById("hint").hidden = true;
+  document.getElementById("suggestions").hidden = true;
+  document.getElementById("report-slot").replaceChildren();
 }
 
-function show(item, resp, secs) {
+/** Shows an answer. `dark`: the photo's brightness was under TOO_DARK. */
+function show(item, resp, secs, dark) {
   const status = document.getElementById("status");
   const result = document.getElementById("result");
-  document.getElementById("shot").src = URL.createObjectURL(item.blob);
-  draw(resp);
+  const hint = document.getElementById("hint");
+  const sugg = document.getElementById("suggestions");
+  clearAnswer();
+  const shot = document.getElementById("shot");
+  if (shot.src) URL.revokeObjectURL(shot.src);
+  shot.src = URL.createObjectURL(item.blob);
+  drawAnswer(resp, document.getElementById("lines"), document.getElementById("climbs"));
+  const matched = resp.status === "match";
   result.hidden = resp.climbs.length === 0;
-  const when = Date.now() - item.at > 60000
-    ? ` (photo from ${new Date(item.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})`
-    : "";
-  status.textContent = (resp.status === "match"
-    ? `${resp.climbs.length} climb${resp.climbs.length === 1 ? "" : "s"} · ${secs} s. Tap one to highlight it.`
-    : (MESSAGES[resp.status] || resp.status) + (resp.suggestions.length ? ` It might be one of ${resp.suggestions.length} nearby walls.` : "")) + when;
+  const when = Date.now() - item.at > 60000 ? ` (photo from ${whenText(item.at)})` : "";
+  if (matched) {
+    const n = resp.climbs.length;
+    const wall = resp.area_name ? `${resp.area_name}: ` : "";
+    status.textContent = `${wall}${n} climb${n === 1 ? "" : "s"}${secs ? ` · ${secs} s` : ""}. Tap one to highlight it.${when}`;
+  } else {
+    status.textContent = (MESSAGES[resp.status] || resp.status) + when;
+    const text = dark ? "The photo is very dark. Try again with more light on the wall, or face away from the sun." : RETAKE[resp.retake];
+    if (text) { hint.textContent = text; hint.hidden = false; }
+    const named = (resp.suggestions || []).filter((s) => s.name);
+    if (resp.suggestions && resp.suggestions.length) {
+      sugg.replaceChildren();
+      const head = document.createElement("li");
+      head.className = "muted";
+      head.textContent = named.length ? "Not sure. It might be one of these:" : `Not sure. It might be one of ${resp.suggestions.length} nearby walls.`;
+      sugg.append(head);
+      for (const s of named) {
+        const li = document.createElement("li");
+        li.textContent = s.name;
+        sugg.append(li);
+      }
+      sugg.hidden = false;
+    }
+  }
+  // Flag a wrong answer. A no-coverage answer has nothing to be wrong about.
+  if (resp.status !== "no_coverage") {
+    const slot = document.getElementById("report-slot");
+    const entry = { ...item, resp };
+    slot.append(reportButton(entry, slot));
+  }
 }
 
-/** Sends `item`. Returns "done", "refused" (a retry won't help) or "offline". */
+/** Sends `item` and shows the answer. Returns the sendIdentify result's kind. */
 async function send(item) {
   const status = document.getElementById("status");
   const where = item.fromLibrary ? ", with the photo's own location" : "";
   status.textContent = `Identifying (${Math.round(item.blob.size / 1024)} KB${where})…`;
   const started = performance.now();
-  try {
-    const resp = await climbid.call("/web/identify", { method: "POST", body: formOf(item) });
-    show(item, resp, ((performance.now() - started) / 1000).toFixed(1));
-    return "done";
-  } catch (e) {
-    if (e.status === 503) { status.textContent = `The server is busy; try again in ${e.retryAfter || 5} s.`; return "refused"; }
-    if (e.status) { status.textContent = `Couldn't identify: ${e.message}`; return "refused"; }
-    return "offline"; // no answer at all: no signal
+  const [r, light] = await Promise.all([sendIdentify(item), brightness(item.blob)]);
+  if (r.kind === "done") {
+    show(item, r.resp, ((performance.now() - started) / 1000).toFixed(1), light != null && light < TOO_DARK);
+  } else if (r.kind === "refused") {
+    status.textContent = r.error.status === 503
+      ? `The server is busy; try again in ${r.error.retryAfter || 5} s.`
+      : `Couldn't identify: ${r.error.message}`;
   }
+  return r.kind;
 }
 
-let retryTimer = null;
-let flushing = false;
-
-/** Sends the photos that waited for signal, oldest first; the last answer stays on screen. */
-async function flush() {
-  if (flushing) return;
-  flushing = true;
-  clearTimeout(retryTimer);
-  try {
-    for (const item of await waiting.all()) {
-      const r = await send(item);
-      if (r === "offline") { retryTimer = setTimeout(flush, RETRY_MS); break; }
-      await waiting.remove(item.id);
-    }
-  } finally {
-    flushing = false;
-    await renderWaiting();
-  }
-}
-
-async function renderWaiting() {
-  const n = (await waiting.all()).length;
+function renderWaiting(n) {
   const line = document.getElementById("waiting");
   line.hidden = n === 0;
-  line.textContent = `${n} photo${n === 1 ? "" : "s"} waiting for signal. ${n === 1 ? "It" : "They"} will be identified when it's back, while this page is open.`;
+  line.textContent = `${n} photo${n === 1 ? "" : "s"} waiting for signal. ${n === 1 ? "It" : "They"} will be identified when it's back, while ClimbID is open. Answers go to History.`;
 }
 
 async function identify(file, fromLibrary) {
-  document.getElementById("result").hidden = true;
+  clearAnswer();
   document.getElementById("status").textContent = "Preparing photo…";
   const item = await request(file, fromLibrary);
   const r = await send(item);
   if (r !== "offline") return;
   const status = document.getElementById("status");
-  if (!waiting.db) { status.textContent = "No signal. Move for a bar and try again."; return; }
-  await waiting.put(item);
+  if (!(await store.open())) { status.textContent = "No signal. Move for a bar and try again."; return; }
+  await waitingQueue.add(item);
   status.textContent = "No signal. The photo is saved and will be identified when signal is back.";
-  await renderWaiting();
-  retryTimer = setTimeout(flush, RETRY_MS);
 }
 
 (async () => {
   if (!(await climbid.requireSignIn())) return;
-  await waiting.open();
   const fixLine = document.getElementById("fix");
   sensors.watch((text) => { fixLine.textContent = text; });
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
@@ -209,7 +167,8 @@ async function identify(file, fromLibrary) {
       e.target.value = "";
     });
   }
-  window.addEventListener("online", flush);
-  await renderWaiting();
-  flush();
+  waitingQueue.onChange = renderWaiting;
+  // A photo that waited shows its answer here; the newest one stays on screen.
+  waitingQueue.onDone = (item, resp) => show(item, resp, null, false);
+  await waitingQueue.start();
 })();

@@ -33,7 +33,12 @@ pub struct Area {
 pub struct Pack {
     pub climbs: HashMap<String, Climb>,
     pub areas: HashMap<String, Area>,
+    /// Mountain Project id by area or climb uuid. Empty for packs built before
+    /// climbid-data added the `mountain_project` table.
+    pub mountain_project: HashMap<String, String>,
 }
+
+const MOUNTAIN_PROJECT: &str = "https://www.mountainproject.com";
 
 /// climbid-data schema versions whose `area` and `climb` tables this module reads.
 /// Version 2 only dropped tables this module never read (trails, approaches),
@@ -79,7 +84,43 @@ impl Pack {
             let c = row?;
             climbs.insert(c.uuid.clone(), c);
         }
-        Ok(Self { climbs, areas })
+        let mut mountain_project = HashMap::new();
+        let has_mp: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'mountain_project'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_mp {
+            let mut stmt = conn.prepare("SELECT uuid, mp_id FROM mountain_project")?;
+            for row in
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
+                let (uuid, id) = row?;
+                // Digits only, so the id can't change the link's shape.
+                if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                    mountain_project.insert(uuid, id);
+                }
+            }
+        }
+        Ok(Self {
+            climbs,
+            areas,
+            mountain_project,
+        })
+    }
+
+    /// The climb's page on Mountain Project, when the pack has its id.
+    pub fn climb_url(&self, uuid: &str) -> Option<String> {
+        self.climbs.contains_key(uuid).then_some(())?;
+        let id = self.mountain_project.get(uuid)?;
+        Some(format!("{MOUNTAIN_PROJECT}/route/{id}"))
+    }
+
+    /// The area's page on Mountain Project, when the pack has its id.
+    pub fn area_url(&self, uuid: &str) -> Option<String> {
+        self.areas.contains_key(uuid).then_some(())?;
+        let id = self.mountain_project.get(uuid)?;
+        Some(format!("{MOUNTAIN_PROJECT}/area/{id}"))
     }
 
     /// True when `area` is `ancestor` or sits anywhere below it.
@@ -356,6 +397,36 @@ mod tests {
         let p = Pack::from_connection(&c).unwrap();
         assert_eq!(p.climbs["c"].grade.as_deref(), Some("5.7"));
         assert_eq!(p.areas["a"].lat, Some(43.4));
+    }
+
+    #[test]
+    fn links_to_mountain_project_when_the_pack_has_ids() {
+        let c = contract_db(Some("2"));
+        c.execute_batch(
+            "INSERT INTO mountain_project (uuid, kind, mp_id) VALUES
+               ('a', 'area', '105731932'), ('c', 'climb', '105732012'),
+               ('gone', 'climb', '1'), ('x', 'climb', '1/../../evil');",
+        )
+        .unwrap();
+        let p = Pack::from_connection(&c).unwrap();
+        assert_eq!(
+            p.climb_url("c").as_deref(),
+            Some("https://www.mountainproject.com/route/105732012")
+        );
+        assert_eq!(
+            p.area_url("a").as_deref(),
+            Some("https://www.mountainproject.com/area/105731932")
+        );
+        // An area id is never a route link, and ids that aren't digits are dropped.
+        assert_eq!(p.climb_url("a"), None);
+        assert!(!p.mountain_project.contains_key("x"));
+    }
+
+    #[test]
+    fn a_pack_without_mountain_project_ids_still_reads() {
+        let p = Pack::from_connection(&connection()).unwrap();
+        assert!(p.mountain_project.is_empty());
+        assert_eq!(p.climb_url(BIG_FLAT_IRON), None);
     }
 
     #[test]
