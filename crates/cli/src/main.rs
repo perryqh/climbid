@@ -1,6 +1,8 @@
 //! `climbid-engine`: tools for climbid-engine's reference photos.
 //!
 //! - `climbid-engine check <annotations>`: validate route-line sidecars.
+//! - `climbid-engine annotations import|export`: move annotations between the
+//!   database and the older folder layout.
 //! - `climbid-engine desk <photos>`: draw route lines in the browser.
 //! - `climbid-engine eval-lines <photos>`: project each photo's lines onto the others and score them.
 //! - `climbid-engine identify <photo>`: find which reference photo a new photo shows and draw its lines.
@@ -27,9 +29,9 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
-    /// Validate every sidecar (*.json) in a folder of annotations.
+    /// Validate every sidecar in the annotations.
     Check {
-        /// Folder holding <photo-id>.json sidecars.
+        /// annotations.db, or a folder holding <photo-id>.json sidecars.
         annotations: PathBuf,
         /// Photo folder, to check each sidecar's size and hash against its photo.
         #[arg(long)]
@@ -46,7 +48,8 @@ enum Command {
     EvalLines {
         /// Photo folder (as for `desk`).
         photos: PathBuf,
-        #[arg(long, default_value = "annotations")]
+        /// annotations.db, or a folder of <photo-id>.json sidecars (read-only).
+        #[arg(long, default_value = "annotations.db")]
         annotations: PathBuf,
         /// Output folder.
         #[arg(long, default_value = "eval-lines")]
@@ -63,7 +66,8 @@ enum Command {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
         photos: PathBuf,
-        #[arg(long, default_value = "annotations")]
+        /// annotations.db, or a folder of <photo-id>.json sidecars (read-only).
+        #[arg(long, default_value = "annotations.db")]
         annotations: PathBuf,
         /// Where reference features are cached between runs.
         #[arg(long, default_value = "target/feature-cache")]
@@ -85,7 +89,8 @@ enum Command {
     EvalIdentify {
         /// Reference photo folder (as for `desk`).
         photos: PathBuf,
-        #[arg(long, default_value = "annotations")]
+        /// annotations.db, or a folder of <photo-id>.json sidecars (read-only).
+        #[arg(long, default_value = "annotations.db")]
         annotations: PathBuf,
         /// labels.json: which references' rock each unannotated field photo shows.
         #[arg(long)]
@@ -108,8 +113,14 @@ enum Command {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
         photos: PathBuf,
-        #[arg(long, default_value = "annotations")]
+        /// SQLite file holding the sidecars, their history, and the desk's photo
+        /// names, areas and deleted photos. Created if missing.
+        #[arg(long, default_value = "annotations.db")]
         annotations: PathBuf,
+        /// A folder of sidecars in the older layout, imported into --annotations
+        /// once when that database is still empty. The folder is left as it is.
+        #[arg(long)]
+        import_annotations: Option<PathBuf>,
         /// Where reference features are cached between runs.
         #[arg(long, default_value = "target/feature-cache")]
         cache: PathBuf,
@@ -190,12 +201,18 @@ enum Command {
         #[command(subcommand)]
         action: UsersAction,
     },
+    /// Move annotations between the database and the older folder layout.
+    Annotations {
+        #[command(subcommand)]
+        action: AnnotationsAction,
+    },
     /// Serve the desk annotation tool for a folder of photos.
     Desk {
         /// Photo folder: a climbid field dump with inventory.json, or any folder of JPEGs.
         photos: PathBuf,
-        /// Where sidecars are read and written.
-        #[arg(long, default_value = "annotations")]
+        /// SQLite file where sidecars are read and written. Created if missing.
+        /// For a folder of sidecars, run `annotations import` first.
+        #[arg(long, default_value = "annotations.db")]
         annotations: PathBuf,
         /// climbid-data pack.db for the climb list and ID checks.
         #[arg(long)]
@@ -206,6 +223,16 @@ enum Command {
         #[arg(long, default_value_t = 8787)]
         port: u16,
     },
+}
+
+#[derive(Subcommand)]
+enum AnnotationsAction {
+    /// Copy a folder of sidecars in the older layout (with .history/ and .desk/)
+    /// into a new or empty database. The folder is left as it is.
+    Import { folder: PathBuf, db: PathBuf },
+    /// Write a database out in the older folder layout, to read or diff. The
+    /// folder must be empty or not exist yet.
+    Export { db: PathBuf, folder: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -338,6 +365,7 @@ fn main() -> anyhow::Result<()> {
         Command::Serve {
             photos,
             annotations,
+            import_annotations,
             cache,
             radius,
             api_keys_file,
@@ -391,15 +419,16 @@ fn main() -> anyhow::Result<()> {
             if let Some(f) = &api_keys_file {
                 keys.extend(serve::read_keys_file(f)?);
             }
+            let store = std::sync::Arc::new(open_annotations(
+                &annotations,
+                import_annotations.as_deref(),
+            )?);
             // Photos deleted on the desk stay out of matching.
             let mut indexed = open_photos()?;
-            let deleted = desk::deleted_ids(&annotations)?;
+            let deleted = desk::deleted_ids(&store)?;
             indexed.photos.retain(|id, _| !deleted.contains(id));
-            let index = climbid_engine_matcher::identify::Index::build_from(
-                &indexed,
-                &annotations,
-                &cache,
-            )?;
+            let index =
+                climbid_engine_matcher::identify::Index::build_from(&indexed, &store, &cache)?;
             let web_client_id = google_client_id.first().cloned();
             let sign_in = if google_client_id.is_empty() {
                 None
@@ -462,7 +491,7 @@ fn main() -> anyhow::Result<()> {
                         ok
                     });
                     let desk =
-                        desk::State::from_folder(open_photos()?, &annotations, pack.as_deref())?;
+                        desk::State::from_folder(open_photos()?, store.clone(), pack.as_deref())?;
                     println!(
                         "desk at /desk/ for editors: {} photos{}",
                         desk.photo_count(),
@@ -601,6 +630,25 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Annotations { action } => {
+            use climbid_engine_topo::store::Store;
+            match action {
+                AnnotationsAction::Import { folder, db } => {
+                    let n = Store::open(&db)?.import_folder(&folder)?;
+                    println!(
+                        "Imported {n} from {} into {}",
+                        folder.display(),
+                        db.display()
+                    );
+                }
+                AnnotationsAction::Export { db, folder } => {
+                    anyhow::ensure!(db.is_file(), "no database at {}", db.display());
+                    Store::open(&db)?.export_folder(&folder)?;
+                    println!("Wrote {} out to {}", db.display(), folder.display());
+                }
+            }
+            Ok(())
+        }
         Command::Desk {
             photos,
             annotations,
@@ -611,5 +659,71 @@ fn main() -> anyhow::Result<()> {
             let state = desk::State::load(&photos, &annotations, pack.as_deref())?;
             tokio::runtime::Runtime::new()?.block_on(desk::serve(state, &host, port))
         }
+    }
+}
+
+/// Opens the server's annotations database. While it's still empty, imports
+/// `import` (a folder in the older layout) once, if given and there.
+fn open_annotations(
+    db: &std::path::Path,
+    import: Option<&std::path::Path>,
+) -> anyhow::Result<climbid_engine_topo::store::Store> {
+    let store = climbid_engine_topo::store::Store::open(db)?;
+    match import {
+        Some(dir) if store.is_empty()? && dir.is_dir() => {
+            let n = store.import_folder(dir)?;
+            println!(
+                "annotations: imported {n} from {} into {}",
+                dir.display(),
+                db.display()
+            );
+        }
+        _ => {
+            let from = store
+                .meta("imported_from")?
+                .map(|f| format!(" (imported from {f})"))
+                .unwrap_or_default();
+            println!("annotations: {}{from}", db.display());
+        }
+    }
+    Ok(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_imports_the_old_folder_once_and_only_into_an_empty_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("annotations");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("p.json"), "{}").unwrap();
+        let db = dir.path().join("annotations.db");
+
+        let s = open_annotations(&db, Some(&old)).unwrap();
+        assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some("{}"));
+        s.put_sidecar("p", r#"{"new":1}"#, true).unwrap();
+        drop(s);
+        // A later start doesn't import again over newer edits, even if the
+        // folder changed.
+        std::fs::write(old.join("q.json"), "{}").unwrap();
+        let s = open_annotations(&db, Some(&old)).unwrap();
+        assert_eq!(
+            s.sidecar_json("p").unwrap().as_deref(),
+            Some(r#"{"new":1}"#)
+        );
+        assert_eq!(s.sidecar_json("q").unwrap(), None);
+        assert!(old.join("p.json").is_file(), "folder left as it was");
+    }
+
+    #[test]
+    fn no_folder_to_import_is_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("annotations.db");
+        let s = open_annotations(&db, Some(&dir.path().join("missing"))).unwrap();
+        assert!(s.is_empty().unwrap());
+        let s = open_annotations(&db, None).unwrap();
+        assert!(s.sidecars().unwrap().is_empty());
     }
 }

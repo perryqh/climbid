@@ -2058,7 +2058,7 @@ pub(crate) mod tests {
     ) -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
-        let annotations = dir.path().join("annotations");
+        let annotations = dir.path().join("annotations.db");
         std::fs::create_dir_all(&photos).unwrap();
         for (id, seed) in files {
             std::fs::write(photos.join(format!("{id}.jpg")), jpeg(*seed)).unwrap();
@@ -2275,12 +2275,12 @@ pub(crate) mod tests {
             assert_eq!(s, want, "{cookie:?} from {origin:?}");
         }
         assert!(
-            !d.annotations.join("wall.json").exists(),
+            !crate::desk::testdb::has(&d.annotations, "wall"),
             "nothing written by a refused save"
         );
         let (s, _, out) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
         assert_eq!(s, StatusCode::OK, "{out}");
-        assert!(d.annotations.join("wall.json").exists());
+        assert!(crate::desk::testdb::has(&d.annotations, "wall"));
     }
 
     #[tokio::test]
@@ -2310,9 +2310,7 @@ pub(crate) mod tests {
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
         assert_eq!(s, StatusCode::OK);
         wait_for_index(&d.server, &["Left Crack Direct"]).await;
-        let history: Vec<_> = std::fs::read_dir(d.annotations.join(crate::desk::HISTORY_DIR))
-            .unwrap()
-            .collect();
+        let history = crate::desk::testdb::history(&d.annotations, "wall");
         assert_eq!(history.len(), 1);
 
         // Remove every line: the photo stops being a reference.
@@ -2338,7 +2336,7 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), "{oops".into())).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(!d.annotations.join("wall.json").exists());
+        assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(index_lines(&d.server).is_empty());
     }
@@ -2462,7 +2460,7 @@ pub(crate) mod tests {
         assert_eq!(rows[0]["name"], "East Rampart, left");
         // The photo keeps its id, so its sidecar and the index are untouched.
         assert_eq!(rows[0]["id"], "wall");
-        assert!(!d.annotations.join("wall.json").exists());
+        assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
         let again = crate::desk::State::load(&d.photos, &d.annotations, None).unwrap();
         let app: Router = crate::desk::app(Arc::new(again));
         let (_, _, body) = send(&app, get("/api/photos", None)).await;
@@ -2477,7 +2475,7 @@ pub(crate) mod tests {
         let (s, _, _) = send(&d.app, desk_put(Some(&crag), Some(ORIGIN), body)).await;
         assert_eq!(s, StatusCode::OK);
         wait_for_index(&d.server, &["Left Crack"]).await;
-        let saved = std::fs::read_to_string(d.annotations.join("wall.json")).unwrap();
+        let saved = crate::desk::testdb::text(&d.annotations, "wall");
 
         let (s, _, out) = send(
             &d.app,
@@ -2510,7 +2508,7 @@ pub(crate) mod tests {
         assert_eq!(trash[0]["id"], "wall");
         assert_eq!(trash[0]["deleted_by"], CRAG);
         assert_eq!(trash[0]["lines"], 1);
-        assert!(!d.annotations.join("wall.json").exists());
+        assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
         assert!(
             d.photos.join("wall.jpg").exists(),
             "the photo file stays for a restore"
@@ -2527,7 +2525,7 @@ pub(crate) mod tests {
         let stale = sidecar_from_trash(&d);
         let (s, _, _) = send(&d.app, desk_put(Some(&crag), Some(ORIGIN), stale)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
-        assert!(!d.annotations.join("wall.json").exists());
+        assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
         // Deleting it again finds nothing.
         let (s, _, _) = send(
             &d.app,
@@ -2543,7 +2541,7 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND);
 
         // A restart keeps it deleted, and the start-up index leaves it out.
-        let deleted = crate::desk::deleted_ids(&d.annotations).unwrap();
+        let deleted = crate::desk::deleted_ids(&crate::desk::testdb::db(&d.annotations)).unwrap();
         assert!(deleted.contains("wall"));
         let again = crate::desk::State::load(&d.photos, &d.annotations, None).unwrap();
         assert_eq!(again.photo_count(), 0);
@@ -2562,10 +2560,7 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{out}");
-        assert_eq!(
-            std::fs::read_to_string(d.annotations.join("wall.json")).unwrap(),
-            saved
-        );
+        assert_eq!(crate::desk::testdb::text(&d.annotations, "wall"), saved);
         wait_for_index(&d.server, &["Left Crack"]).await;
         assert_eq!(
             desk_rows(&d, &crag, "/desk/api/photos").await[0]["id"],
@@ -2575,7 +2570,11 @@ pub(crate) mod tests {
             desk_rows(&d, &crag, "/desk/api/trash").await,
             serde_json::json!([])
         );
-        assert!(crate::desk::deleted_ids(&d.annotations).unwrap().is_empty());
+        assert!(
+            crate::desk::deleted_ids(&crate::desk::testdb::db(&d.annotations))
+                .unwrap()
+                .is_empty()
+        );
         let (s, _, _) = send(
             &d.app,
             desk_write(
@@ -2592,9 +2591,9 @@ pub(crate) mod tests {
 
     /// The sidecar kept in the trash record for `wall`.
     fn sidecar_from_trash(d: &Desk) -> String {
-        let path = d.annotations.join(crate::desk::TRASH_DIR).join("wall.json");
-        let record = json(&std::fs::read_to_string(path).unwrap());
-        record["sidecar"].as_str().unwrap().to_string()
+        let trash = crate::desk::testdb::db(&d.annotations).trash().unwrap();
+        let record = trash.iter().find(|t| t.id == "wall").expect("in the trash");
+        record.sidecar.clone().expect("with its sidecar")
     }
 
     #[tokio::test]
@@ -2837,10 +2836,11 @@ pub(crate) mod tests {
             climbid_engine_topo::folder::Folder::open_all(&d.photos, &[d.captures.as_path()])
                 .unwrap();
         assert!(folder.photos.contains_key(&id) && folder.photos.contains_key("wall"));
-        let ix = Index::build_from(&folder, &d.annotations, &d.cache).unwrap();
+        let store = Arc::new(crate::desk::testdb::db(&d.annotations));
+        let ix = Index::build_from(&folder, &store, &d.cache).unwrap();
         let ids: Vec<&str> = ix.references.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, [id.as_str()]);
-        let desk = crate::desk::State::from_folder(folder, &d.annotations, None).unwrap();
+        let desk = crate::desk::State::from_folder(folder, store, None).unwrap();
         assert_eq!(desk.photo_count(), 2);
     }
 
@@ -3736,7 +3736,7 @@ pub(crate) mod tests {
                 .join(format!("{id}.jpg"))
                 .is_file()
         );
-        assert!(d.annotations.join(format!("{id}.json")).is_file());
+        assert!(crate::desk::testdb::has(&d.annotations, &id));
         // The pending copy is gone, and it can't be approved twice.
         assert_eq!(files_in(&kept), 0);
         let (s, _, _) = send(
@@ -3848,7 +3848,7 @@ pub(crate) mod tests {
     }
 
     fn saved_lines(d: &Desk, id: &str) -> Vec<(String, Vec<[f64; 2]>)> {
-        let text = std::fs::read_to_string(d.annotations.join(format!("{id}.json"))).unwrap();
+        let text = crate::desk::testdb::text(&d.annotations, id);
         climbid_engine_topo::format::Sidecar::from_json(&text)
             .unwrap()
             .lines
@@ -3913,16 +3913,7 @@ pub(crate) mod tests {
             vec![[0.6, 0.9], [0.65, 0.5], [0.7, 0.1]]
         );
         // The version before is in the history.
-        let history = std::fs::read_dir(d.annotations.join(crate::desk::HISTORY_DIR))
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("wall.")
-            })
-            .count();
+        let history = crate::desk::testdb::history(&d.annotations, "wall").len();
         assert!(history >= 1);
 
         // "other" doesn't match: its Left Crack is set aside, Pine stays.

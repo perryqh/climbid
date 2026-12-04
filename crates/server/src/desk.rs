@@ -15,6 +15,7 @@ use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::store::{Store, Trashed};
 use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,22 +38,6 @@ pub type RemoveHook = Arc<dyn Fn(String) + Send + Sync>;
 /// the climbs whose lines changed. The server uses it to redraw those climbs on
 /// the wall's other reference photos (canonical lines).
 pub type EditHook = Arc<dyn Fn(String, Vec<String>) + Send + Sync>;
-
-/// Where earlier versions of each sidecar go, inside the annotations folder.
-pub const HISTORY_DIR: &str = ".history";
-
-/// Where deleted photos' records (and their sidecars) go, inside the annotations
-/// folder: `<id>.json`. The photo file itself stays where it is, so a delete can
-/// be undone with every line intact. Inside a dot folder, so `check`, `seed.sh`
-/// and the other readers of `<annotations>/*.json` never take it for a sidecar.
-pub const TRASH_DIR: &str = ".desk/trash";
-
-/// Display names given on the desk, by photo id, inside the annotations folder.
-pub const NAMES_FILE: &str = ".desk/names.json";
-
-/// Areas set on the desk, by photo id, inside the annotations folder. They win
-/// over the area a photo was tagged with or that was worked out for it.
-pub const AREAS_FILE: &str = ".desk/areas.json";
 
 /// The longest display name, in characters.
 pub const MAX_NAME_CHARS: usize = 80;
@@ -91,30 +76,19 @@ pub enum AreaFrom {
 struct AreaBook {
     /// Worked out from tags, climbs, lines or GPS, by photo id.
     found: HashMap<String, (folder::Tag, AreaFrom)>,
-    /// Set on the desk, by photo id, as saved in [`AREAS_FILE`].
+    /// Set on the desk, by photo id, as saved in the store.
     set: BTreeMap<String, String>,
-}
-
-/// A deleted photo's record in [`TRASH_DIR`].
-#[derive(Serialize, Deserialize, Clone, Debug)]
-struct Trashed {
-    id: String,
-    deleted_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    deleted_by: Option<String>,
-    /// The sidecar as it was, byte for byte, when it had one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sidecar: Option<String>,
 }
 
 pub struct State {
     /// The photos. Web capture adds to it while serving.
     folder: RwLock<Folder>,
-    annotations: PathBuf,
+    /// Sidecars, their history, names, desk-set areas and deleted photos.
+    store: Arc<Store>,
     pack: Option<Pack>,
     /// Photo facts by id. Reading one hashes a 5 MB file, so keep them.
     facts: Mutex<HashMap<String, PhotoFacts>>,
-    /// Keep the previous version of a sidecar in `.history/` before overwriting it.
+    /// Keep the previous version of a sidecar in the store's history on save.
     keep_history: bool,
     on_save: Option<SaveHook>,
     on_remove: Option<RemoveHook>,
@@ -122,7 +96,7 @@ pub struct State {
     on_edit: Mutex<Option<EditHook>>,
     /// Deleted photos, by id: off the list and out of matching, kept for a restore.
     trash: RwLock<BTreeMap<String, (PhotoEntry, Trashed)>>,
-    /// Display names by id, as saved in [`NAMES_FILE`].
+    /// Display names by id, as saved in the store.
     names: RwLock<BTreeMap<String, String>>,
     /// Where each photo's area came from. Each entry's `area` is the result.
     areas: RwLock<AreaBook>,
@@ -132,50 +106,50 @@ pub struct State {
 }
 
 impl State {
+    /// The desk over a photo folder and an annotations database file.
     pub fn load(photos: &Path, annotations: &Path, pack: Option<&Path>) -> Result<Self> {
-        Self::from_folder(Folder::open(photos)?, annotations, pack)
+        Self::from_folder(
+            Folder::open(photos)?,
+            Arc::new(Store::open(annotations)?),
+            pack,
+        )
     }
 
-    /// Like [`State::load`], over an already opened (possibly merged) folder.
-    pub fn from_folder(
-        mut folder: Folder,
-        annotations: &Path,
-        pack: Option<&Path>,
-    ) -> Result<Self> {
+    /// Like [`State::load`], over an already opened (possibly merged) folder
+    /// and store.
+    pub fn from_folder(mut folder: Folder, store: Arc<Store>, pack: Option<&Path>) -> Result<Self> {
         let pack = pack.map(Pack::open).transpose()?;
-        std::fs::create_dir_all(annotations)
-            .with_context(|| format!("creating {}", annotations.display()))?;
         let mut book = AreaBook {
-            set: read_areas(annotations)?,
+            set: store.areas()?,
             ..Default::default()
         };
         for entry in folder.photos.values_mut() {
-            let sidecar = read_sidecar_at(annotations, &entry.id).ok().flatten();
+            let sidecar = store.sidecar(&entry.id).ok().flatten();
             book.place(entry, pack.as_ref(), sidecar.as_ref());
         }
         let mut trash = BTreeMap::new();
-        for t in read_trash(annotations)? {
+        for t in store.trash()? {
             if let Some(entry) = folder.photos.remove(&t.id) {
                 trash.insert(t.id.clone(), (entry, t));
             }
         }
         Ok(Self {
             folder: RwLock::new(folder),
-            annotations: annotations.to_path_buf(),
             pack,
             facts: Mutex::default(),
             keep_history: false,
             on_save: None,
             on_remove: None,
             trash: RwLock::new(trash),
-            names: RwLock::new(read_names(annotations)?),
+            names: RwLock::new(store.names()?),
+            store,
             areas: RwLock::new(book),
             writes: Mutex::default(),
             on_edit: Mutex::default(),
         })
     }
 
-    /// Keeps each sidecar's previous version in `<annotations>/.history/` on save.
+    /// Keeps each sidecar's previous version in the store's history on save.
     pub fn with_history(mut self) -> Self {
         self.keep_history = true;
         self
@@ -327,18 +301,12 @@ impl State {
     }
 
     fn read_sidecar(&self, id: &str) -> Result<Option<Sidecar>, String> {
-        read_sidecar_at(&self.annotations, id)
+        self.store.sidecar(id).map_err(|e| format!("{e:#}"))
     }
-}
 
-fn read_sidecar_at(annotations: &Path, id: &str) -> Result<Option<Sidecar>, String> {
-    let path = folder::sidecar_path(annotations, id);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Sidecar::from_json(&text)
-            .map(Some)
-            .map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+    /// The annotations database.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
     }
 }
 
@@ -403,58 +371,10 @@ fn infer_area(
     Some((area_tag(Some(pack), &uuid), from))
 }
 
-fn read_areas(annotations: &Path) -> Result<BTreeMap<String, String>> {
-    let path = annotations.join(AREAS_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(t) => serde_json::from_str(&t).with_context(|| format!("reading {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
-}
-
-/// The records in `<annotations>/.trash/`, sorted by id.
-fn read_trash(annotations: &Path) -> Result<Vec<Trashed>> {
-    let dir = annotations.join(TRASH_DIR);
-    let mut out = Vec::new();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
-    };
-    for e in entries {
-        let path = e?.path();
-        if path.extension().is_none_or(|x| x != "json") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let t: Trashed =
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        out.push(t);
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(out)
-}
-
-fn trash_path(annotations: &Path, id: &str) -> PathBuf {
-    annotations.join(TRASH_DIR).join(format!("{id}.json"))
-}
-
 /// Ids of the photos deleted on the desk. The server leaves them out of the
 /// index it builds at start-up.
-pub fn deleted_ids(annotations: &Path) -> Result<HashSet<String>> {
-    Ok(read_trash(annotations)?.into_iter().map(|t| t.id).collect())
-}
-
-fn read_names(annotations: &Path) -> Result<BTreeMap<String, String>> {
-    let path = annotations.join(NAMES_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
+pub fn deleted_ids(store: &Store) -> Result<HashSet<String>> {
+    Ok(store.trash()?.into_iter().map(|t| t.id).collect())
 }
 
 /// A display name as typed, trimmed. Empty means no name. Too long or with
@@ -481,7 +401,7 @@ pub async fn serve(state: State, host: &str, port: u16) -> Result<()> {
     println!(
         "climbid-engine desk: {n} photos from {}, sidecars in {}{}",
         state.folder().root.display(),
-        state.annotations.display(),
+        state.store.source().display(),
         if state.pack.is_some() {
             ""
         } else {
@@ -793,19 +713,21 @@ impl State {
         if validate::has_errors(&issues) {
             return Ok(Err(issues));
         }
-        let path = folder::sidecar_path(&self.annotations, id);
         let _w = self.lock_writes();
         // Deleted while this save was being checked: don't bring its sidecar back.
         self.entry(id)?;
-        if self.keep_history {
-            keep_previous(&self.annotations, id, &path).map_err(ApiError::internal)?;
-        }
-        folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
         // A photo with no area may get one from the climbs just drawn on it.
-        if entry.area.is_none()
-            && let Some(pack) = &self.pack
-            && let Some((tag, from)) = infer_area(pack, entry, Some(&sidecar))
-        {
+        let inferred = match (&entry.area, &self.pack) {
+            (None, Some(pack)) => infer_area(pack, entry, Some(&sidecar)),
+            _ => None,
+        };
+        if let Some((tag, _)) = &inferred {
+            sidecar.photo.area_uuid = Some(tag.uuid.clone());
+        }
+        self.store
+            .put_sidecar(id, &sidecar.to_json_pretty(), self.keep_history)
+            .map_err(ApiError::internal)?;
+        if let Some((tag, from)) = inferred {
             self.areas_mut()
                 .found
                 .insert(id.to_string(), (tag.clone(), from));
@@ -816,10 +738,8 @@ impl State {
                 .photos
                 .get_mut(id)
             {
-                e.area = Some(tag.clone());
+                e.area = Some(tag);
             }
-            sidecar.photo.area_uuid = Some(tag.uuid);
-            folder::write_atomic(&path, &sidecar.to_json_pretty()).map_err(ApiError::internal)?;
         }
         if let Some(hook) = &self.on_save {
             hook(id.to_string(), entry.path.clone(), sidecar.clone());
@@ -936,26 +856,6 @@ fn nearest_area(pack: &Pack, gps: [f64; 2]) -> Option<String> {
         .map(|(a, _)| a.uuid.clone())
 }
 
-/// Copies the current sidecar (if any) to `.history/<id>.<UTC time>.json`.
-fn keep_previous(annotations: &Path, id: &str, path: &Path) -> Result<()> {
-    let Ok(old) = std::fs::read_to_string(path) else {
-        return Ok(());
-    };
-    let dir = annotations.join(HISTORY_DIR);
-    std::fs::create_dir_all(&dir)?;
-    let stamp: String = folder::now_rfc3339()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let mut target = dir.join(format!("{id}.{stamp}.json"));
-    let mut n = 1;
-    while target.exists() {
-        target = dir.join(format!("{id}.{stamp}-{n}.json"));
-        n += 1;
-    }
-    folder::write_atomic(&target, &old)
-}
-
 #[derive(Deserialize)]
 struct NameIn {
     /// The new name; empty or missing clears it.
@@ -983,14 +883,13 @@ async fn put_name(
     let _w = st.lock_writes();
     st.entry_in(&id, &crags(scope))?;
     let mut names = st.names.write().unwrap_or_else(|e| e.into_inner());
-    let mut next = names.clone();
+    st.store
+        .set_name(&id, name.as_deref())
+        .map_err(ApiError::internal)?;
     match &name {
-        Some(n) => next.insert(id.clone(), n.clone()),
-        None => next.remove(&id),
+        Some(n) => names.insert(id.clone(), n.clone()),
+        None => names.remove(&id),
     };
-    let text = serde_json::to_string_pretty(&next).map_err(ApiError::internal)?;
-    folder::write_atomic(&st.annotations.join(NAMES_FILE), &text).map_err(ApiError::internal)?;
-    *names = next;
     Ok(Json(NameOut { id, name }))
 }
 
@@ -1011,24 +910,12 @@ async fn delete_photo(
 ) -> Result<Json<DeleteOut>, ApiError> {
     let _w = st.lock_writes();
     let entry = st.entry_in(&id, &crags(scope))?;
-    let sidecar_path = folder::sidecar_path(&st.annotations, &id);
-    let sidecar = match std::fs::read_to_string(&sidecar_path) {
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(ApiError::internal(e)),
-    };
-    let record = Trashed {
-        id: id.clone(),
-        deleted_at: folder::now_rfc3339(),
-        deleted_by: actor.map(|Extension(Actor(who))| who),
-        sidecar,
-    };
-    // The record (with the sidecar in it) lands first, then the sidecar goes.
-    let text = serde_json::to_string_pretty(&record).map_err(ApiError::internal)?;
-    folder::write_atomic(&trash_path(&st.annotations, &id), &text).map_err(ApiError::internal)?;
-    if record.sidecar.is_some() {
-        std::fs::remove_file(&sidecar_path).map_err(ApiError::internal)?;
-    }
+    // One transaction: the sidecar moves into the trash record.
+    let who = actor.map(|Extension(Actor(who))| who);
+    let record = st
+        .store
+        .trash_photo(&id, &folder::now_rfc3339(), who.as_deref())
+        .map_err(ApiError::internal)?;
     st.folder
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -1104,11 +991,8 @@ async fn restore_photo(
         return Err(ApiError::not_found(format!("no deleted photo {id}")));
     };
     st.check_area(&entry, &crags(scope))?;
-    let sidecar_path = folder::sidecar_path(&st.annotations, &id);
-    if let Some(text) = &record.sidecar {
-        folder::write_atomic(&sidecar_path, text).map_err(ApiError::internal)?;
-    }
-    std::fs::remove_file(trash_path(&st.annotations, &id)).map_err(ApiError::internal)?;
+    // One transaction: the sidecar comes back as it was and the record goes.
+    st.store.restore_photo(&id).map_err(ApiError::internal)?;
     st.trash
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -1190,8 +1074,8 @@ async fn put_area(
         };
         // Where it lands must be theirs too.
         st.check_area(&entry, &crags)?;
-        let text = serde_json::to_string_pretty(&next).map_err(ApiError::internal)?;
-        folder::write_atomic(&st.annotations.join(AREAS_FILE), &text)
+        st.store
+            .set_area(&id, area.as_deref())
             .map_err(ApiError::internal)?;
         book.set = next;
         drop(book);
@@ -1585,7 +1469,7 @@ mod tests {
         .unwrap();
         let pack = dir.path().join("pack.db");
         pk::write(&pack);
-        let annotations = dir.path().join("annotations");
+        let annotations = dir.path().join("annotations.db");
         let state = setup(State::load(&photos, &annotations, Some(&pack)).unwrap());
         Fixture {
             app: app(Arc::new(state)),
@@ -1647,7 +1531,7 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK, "{out}");
         assert_eq!(out["issues"], serde_json::json!([]));
-        let written = std::fs::read_to_string(f.annotations.join("flat_1.json")).unwrap();
+        let written = testdb::text(&f.annotations, "flat_1");
         assert!(written.contains("Big Flat Iron"));
 
         let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
@@ -1674,7 +1558,7 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(out["issues"][0]["at"], "lines[0].points[0]");
-        assert!(!f.annotations.join("flat_1.json").exists());
+        assert!(!testdb::has(&f.annotations, "flat_1"));
 
         let (s, out) = call(
             &f.app,
@@ -1780,16 +1664,7 @@ mod tests {
     }
 
     fn history(f: &Fixture) -> Vec<String> {
-        let dir = f.annotations.join(HISTORY_DIR);
-        let mut v: Vec<String> = std::fs::read_dir(dir)
-            .map(|d| {
-                d.filter_map(|e| e.ok())
-                    .map(|e| std::fs::read_to_string(e.path()).unwrap())
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort();
-        v
+        testdb::history(&f.annotations, "flat_1")
     }
 
     #[tokio::test]
@@ -1797,7 +1672,7 @@ mod tests {
         let f = fixture();
         save_one_line(&f, "Big Flat Iron").await;
         save_one_line(&f, "Big Flat Iron").await;
-        assert!(!f.annotations.join(HISTORY_DIR).exists());
+        assert!(history(&f).is_empty());
     }
 
     #[tokio::test]
@@ -1815,9 +1690,9 @@ mod tests {
             2,
             "two earlier versions kept, even within one second"
         );
-        assert!(h.iter().any(|t| t.contains("First Name")));
-        assert!(h.iter().any(|t| t.contains("Second Name")));
-        let now = std::fs::read_to_string(f.annotations.join("flat_1.json")).unwrap();
+        assert!(h[0].contains("First Name"), "oldest first");
+        assert!(h[1].contains("Second Name"));
+        let now = testdb::text(&f.annotations, "flat_1");
         assert!(now.contains("Third Name"));
         // History files are not sidecars the photo list or checker should see.
         let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
@@ -1872,7 +1747,10 @@ mod tests {
             let (s, _) = call(&f.app, "PUT", "/api/photos/flat_1/name", body.clone()).await;
             assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
         }
-        assert!(!f.annotations.join(NAMES_FILE).exists(), "nothing written");
+        assert!(
+            !!testdb::db(&f.annotations).names().unwrap().is_empty(),
+            "nothing written"
+        );
         let (s, _) = call(&f.app, "PUT", "/api/photos/nope/name", name_body("A")).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
 
@@ -1901,10 +1779,7 @@ mod tests {
         }
         let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
         assert_eq!(list[0]["name"], serde_json::Value::Null);
-        assert_eq!(
-            std::fs::read_to_string(f.annotations.join(NAMES_FILE)).unwrap(),
-            "{}"
-        );
+        assert!(testdb::db(&f.annotations).names().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1966,8 +1841,8 @@ mod tests {
         let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
         assert_eq!(list[0]["name"], "Flatiron face");
         assert_eq!(list[0]["lines"], 1);
-        assert!(!f.annotations.join(TRASH_DIR).join("flat_1.json").exists());
-        // Names and the trash stay out of the sidecar folder's own *.json files.
+        assert!(testdb::db(&f.annotations).trash().unwrap().is_empty());
+        // Names and the trash aren't sidecars to the checker.
         let reports = climbid_engine_topo::check::check_folder(&f.annotations, None, None).unwrap();
         let files: Vec<_> = reports.iter().map(|r| r.file.as_str()).collect();
         assert_eq!(files, ["flat_1.json"]);
@@ -1986,7 +1861,7 @@ mod tests {
         assert_eq!(trash[0]["lines"], 0);
         let (s, _) = call(&f.app, "POST", "/api/trash/flat_1/restore", None).await;
         assert_eq!(s, StatusCode::OK);
-        assert!(!f.annotations.join("flat_1.json").exists());
+        assert!(!testdb::has(&f.annotations, "flat_1"));
         assert_eq!(*saved.lock().unwrap(), 0, "nothing for the index to load");
         let (s, _) = call(&f.app, "POST", "/api/trash/../restore", None).await;
         assert_ne!(s, StatusCode::OK);
@@ -1994,24 +1869,62 @@ mod tests {
         assert_eq!(s, StatusCode::NOT_FOUND);
     }
 
+    /// The server's first start on the database: what was in the old folder
+    /// (lines, names, deleted photos) is all there.
+    #[tokio::test]
+    async fn a_folder_exported_and_imported_again_reads_the_same_on_the_desk() {
+        let f = fixture();
+        save_one_line(&f, "Big Flat Iron").await;
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/name",
+            name_body("Flatiron face"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let photos = f._dir.path().join("field");
+        let reload = |name: &str| {
+            let old = f._dir.path().join(format!("{name}-folder"));
+            testdb::db(&f.annotations).export_folder(&old).unwrap();
+            let db = f._dir.path().join(format!("{name}.db"));
+            Store::open(&db).unwrap().import_folder(&old).unwrap();
+            app(Arc::new(State::load(&photos, &db, None).unwrap()))
+        };
+        let (_, list) = call(&reload("a"), "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["name"], "Flatiron face");
+        assert_eq!(list[0]["lines"], 1);
+
+        let (s, _) = call(&f.app, "DELETE", "/api/photos/flat_1", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let again = reload("b");
+        let (_, list) = call(&again, "GET", "/api/photos", None).await;
+        assert_eq!(list, serde_json::json!([]));
+        let (_, trash) = call(&again, "GET", "/api/trash", None).await;
+        assert_eq!(trash[0]["id"], "flat_1");
+        assert_eq!(trash[0]["lines"], 1);
+        let (s, _) = call(&again, "POST", "/api/trash/flat_1/restore", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, list) = call(&again, "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["lines"], 1, "restored with its line");
+    }
+
     #[test]
     fn a_trash_record_for_a_photo_that_is_gone_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         std::fs::create_dir_all(&photos).unwrap();
-        let annotations = dir.path().join("annotations");
-        std::fs::create_dir_all(annotations.join(TRASH_DIR)).unwrap();
-        std::fs::write(
-            annotations.join(TRASH_DIR).join("ghost.json"),
-            r#"{"id": "ghost", "deleted_at": "2026-12-04T15:00:00Z"}"#,
-        )
-        .unwrap();
+        let annotations = dir.path().join("annotations.db");
+        testdb::db(&annotations)
+            .trash_photo("ghost", "2026-12-04T15:00:00Z", None)
+            .unwrap();
         let st = State::load(&photos, &annotations, None).unwrap();
         assert!(!st.is_deleted("ghost"));
-        assert!(deleted_ids(&annotations).unwrap().contains("ghost"));
-        // A broken record stops the start rather than quietly bringing a photo back.
-        std::fs::write(annotations.join(TRASH_DIR).join("bad.json"), "{oops").unwrap();
-        assert!(State::load(&photos, &annotations, None).is_err());
+        assert!(
+            deleted_ids(&testdb::db(&annotations))
+                .unwrap()
+                .contains("ghost")
+        );
     }
 
     #[tokio::test]
@@ -2100,15 +2013,16 @@ mod tests {
             p("none_1", ""),
         );
         std::fs::write(photos.join("inventory.json"), inv).unwrap();
-        let annotations = dir.path().join("annotations");
-        std::fs::create_dir_all(&annotations).unwrap();
-        std::fs::write(
-            annotations.join("gps_1.json"),
-            r#"{"schema": "climbid-engine/topo@1",
+        let annotations = dir.path().join("annotations.db");
+        testdb::db(&annotations)
+            .put_sidecar(
+                "gps_1",
+                r#"{"schema": "climbid-engine/topo@1",
                 "photo": {"id": "gps_1", "width": 40, "height": 30, "gps": [43.41372, -89.71205]},
                 "lines": [], "updated_at": "2026-12-04T00:00:00Z"}"#,
-        )
-        .unwrap();
+                false,
+            )
+            .unwrap();
         let pack = dir.path().join("pack.db");
         pk::write(&pack);
         let st = Arc::new(
@@ -2180,10 +2094,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK, "{out}");
         let (_, list) = call(&app, "GET", "/api/photos", None).await;
         assert_eq!(areas_by_id(&list)["none_1"], (j(pk::FAR_WALL), j("lines")));
-        let saved = Sidecar::from_json(
-            &std::fs::read_to_string(c.annotations.join("none_1.json")).unwrap(),
-        )
-        .unwrap();
+        let saved = Sidecar::from_json(&testdb::text(&c.annotations, "none_1")).unwrap();
         assert_eq!(saved.photo.area_uuid.as_deref(), Some(pk::FAR_WALL));
     }
 
@@ -2227,9 +2138,9 @@ mod tests {
             }
         }
         // Nothing was written for them.
-        assert!(!c.annotations.join("west_1.json").exists());
-        assert!(!c.annotations.join(NAMES_FILE).exists());
-        assert!(!c.annotations.join(AREAS_FILE).exists());
+        assert!(!testdb::has(&c.annotations, "west_1"));
+        assert!(!!testdb::db(&c.annotations).names().unwrap().is_empty());
+        assert!(!!testdb::db(&c.annotations).areas().unwrap().is_empty());
         let (_, list) = call(&app(c.st.clone()), "GET", "/api/photos", None).await;
         assert_eq!(areas_by_id(&list).len(), 5, "nothing deleted");
 
@@ -2335,30 +2246,20 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(!c.annotations.join(AREAS_FILE).exists());
+        assert!(!!testdb::db(&c.annotations).areas().unwrap().is_empty());
 
         // Between their walls: done, the sidecar follows, its old version is kept.
         let (s, out) = call(&mine, "PUT", "/api/photos/ped_1/area", area(pk::FLATIRON)).await;
         assert_eq!(s, StatusCode::OK, "{out}");
         assert_eq!(out["area"]["name"], "4. Flatiron");
         assert_eq!(out["area_from"], "desk");
-        let saved = |id: &str| {
-            Sidecar::from_json(
-                &std::fs::read_to_string(c.annotations.join(format!("{id}.json"))).unwrap(),
-            )
-            .unwrap()
-        };
+        let saved = |id: &str| Sidecar::from_json(&testdb::text(&c.annotations, id)).unwrap();
         assert_eq!(
             saved("ped_1").photo.area_uuid.as_deref(),
             Some(pk::FLATIRON)
         );
         assert_eq!(saved("ped_1").lines.len(), 1, "lines untouched");
-        assert!(
-            std::fs::read_dir(c.annotations.join(HISTORY_DIR))
-                .unwrap()
-                .count()
-                >= 1
-        );
+        assert!(!testdb::history(&c.annotations, "ped_1").is_empty());
         // A later desk save can't put the old area back.
         let (s, _) = call(
             &mine,
@@ -2396,10 +2297,7 @@ mod tests {
             saved("ped_1").photo.area_uuid.as_deref(),
             Some(pk::PEDESTAL)
         );
-        let kept: BTreeMap<String, String> =
-            serde_json::from_str(&std::fs::read_to_string(c.annotations.join(AREAS_FILE)).unwrap())
-                .unwrap();
-        assert!(kept.is_empty());
+        assert!(testdb::db(&c.annotations).areas().unwrap().is_empty());
 
         // A super admin (no scope) can give a photo with no area its wall.
         let (s, _) = call(
@@ -2425,5 +2323,38 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+    }
+}
+
+/// Reading the annotations database in tests, through a second connection.
+#[cfg(test)]
+pub(crate) mod testdb {
+    use climbid_engine_topo::store::Store;
+    use std::path::Path;
+
+    pub fn db(path: &Path) -> Store {
+        Store::open(path).unwrap()
+    }
+
+    /// Photo `id`'s stored sidecar; panics when it has none.
+    pub fn text(path: &Path, id: &str) -> String {
+        db(path)
+            .sidecar_json(id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no sidecar for {id}"))
+    }
+
+    pub fn has(path: &Path, id: &str) -> bool {
+        db(path).sidecar_json(id).unwrap().is_some()
+    }
+
+    /// Photo `id`'s earlier versions, oldest first.
+    pub fn history(path: &Path, id: &str) -> Vec<String> {
+        db(path)
+            .history(id)
+            .unwrap()
+            .into_iter()
+            .map(|v| v.json)
+            .collect()
     }
 }

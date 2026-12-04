@@ -1,11 +1,12 @@
-//! Validate every sidecar in a folder of annotations.
+//! Validate every sidecar in the annotations.
 
 use crate::folder::Folder;
 use crate::format::Sidecar;
 use crate::pack::Pack;
 use crate::photo::PhotoFacts;
+use crate::store::Store;
 use crate::validate::{self, Issue, Level};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 use std::path::Path;
 
@@ -16,25 +17,26 @@ pub struct FileReport {
     pub issues: Vec<Issue>,
 }
 
-/// Checks every `*.json` in `annotations`. Returns the reports, sorted by file name.
+/// Checks every sidecar in `annotations` (a database, or a folder of `*.json`).
+/// Returns the reports, sorted by photo id.
 pub fn check_folder(
     annotations: &Path,
     photos: Option<&Path>,
     pack: Option<&Pack>,
 ) -> Result<Vec<FileReport>> {
+    check_store(&Store::open_any(annotations)?, photos, pack)
+}
+
+/// Checks every sidecar in `store`. Each report's `file` is `<photo id>.json`.
+pub fn check_store(
+    store: &Store,
+    photos: Option<&Path>,
+    pack: Option<&Pack>,
+) -> Result<Vec<FileReport>> {
     let folder = photos.map(Folder::open).transpose()?;
-    let mut files: Vec<_> = std::fs::read_dir(annotations)
-        .with_context(|| format!("listing {}", annotations.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    files.sort();
     let mut out = Vec::new();
-    for path in files {
-        let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+    for (stem, text) in store.sidecars()? {
+        let file = format!("{stem}.json");
         let sidecar = match Sidecar::from_json(&text) {
             Ok(s) => s,
             Err(e) => {
@@ -78,4 +80,32 @@ pub fn check_folder(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_every_sidecar_in_a_database_or_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = r#"{"schema": "climbid-engine/topo@1",
+            "photo": {"id": "a", "width": 40, "height": 30},
+            "lines": [], "updated_at": "2026-12-04T00:00:00Z"}"#;
+        let db = dir.path().join("annotations.db");
+        let s = Store::open(&db).unwrap();
+        s.put_sidecar("a", ok, false).unwrap();
+        s.put_sidecar("b", ok, false).unwrap(); // stored under the wrong photo
+        s.put_sidecar("c", "{oops", false).unwrap();
+        s.set_name("a", Some("not a sidecar")).unwrap();
+        s.export_folder(&dir.path().join("folder")).unwrap();
+        for path in [db, dir.path().join("folder")] {
+            let r = check_folder(&path, None, None).unwrap();
+            let files: Vec<_> = r.iter().map(|r| r.file.as_str()).collect();
+            assert_eq!(files, ["a.json", "b.json", "c.json"], "{}", path.display());
+            assert!(r[0].issues.is_empty(), "{:?}", r[0].issues);
+            assert!(r[1].issues.iter().any(|i| i.level == Level::Error));
+            assert_eq!(r[2].issues[0].at, "(file)");
+        }
+    }
 }

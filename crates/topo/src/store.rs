@@ -1,0 +1,910 @@
+//! The annotations database: every photo's sidecar, its earlier versions, and
+//! what the desk keeps about photos (display names, areas set by hand, deleted
+//! photos). One SQLite file, `annotations.db`, beside the server's other
+//! databases.
+//!
+//! Sidecars are stored as the same `climbid-engine/topo@1` JSON as before, byte
+//! for byte, so validation and the format don't change. A save that replaces a
+//! sidecar and keeps the old one in history, a delete that moves a sidecar into
+//! the trash, and a restore are each one transaction.
+//!
+//! The older layout, a folder of `<id>.json` sidecars with `.history/` and
+//! `.desk/{names.json,areas.json,trash/}`, can be imported ([`Store::import_folder`]),
+//! exported ([`Store::export_folder`]), or opened read-only ([`Store::open_any`]).
+
+use crate::format::Sidecar;
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+/// Earlier versions of each sidecar, inside a folder of annotations.
+pub const HISTORY_DIR: &str = ".history";
+/// Deleted photos' records (with their sidecars), inside a folder of annotations.
+pub const TRASH_DIR: &str = ".desk/trash";
+/// Display names given on the desk, by photo id, inside a folder of annotations.
+pub const NAMES_FILE: &str = ".desk/names.json";
+/// Areas set on the desk, by photo id, inside a folder of annotations.
+pub const AREAS_FILE: &str = ".desk/areas.json";
+
+/// The schema version this code writes, kept in SQLite's `user_version`.
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sidecars (
+    photo_id   TEXT PRIMARY KEY,
+    json       TEXT NOT NULL,
+    saved_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sidecar_history (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id    TEXT NOT NULL,
+    json        TEXT NOT NULL,
+    replaced_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sidecar_history_photo ON sidecar_history(photo_id, seq);
+CREATE TABLE IF NOT EXISTS photo_names (
+    photo_id TEXT PRIMARY KEY,
+    name     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_areas (
+    photo_id  TEXT PRIMARY KEY,
+    area_uuid TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trash (
+    photo_id   TEXT PRIMARY KEY,
+    deleted_at TEXT NOT NULL,
+    deleted_by TEXT,
+    sidecar    TEXT
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+";
+
+/// A deleted photo's record: when and by whom, and its sidecar as it was.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Trashed {
+    pub id: String,
+    pub deleted_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_by: Option<String>,
+    /// The sidecar as it was, byte for byte, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar: Option<String>,
+}
+
+/// An earlier version of a sidecar, and when it was replaced.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Version {
+    pub replaced_at: String,
+    pub json: String,
+}
+
+/// What [`Store::import_folder`] brought in.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Imported {
+    pub sidecars: usize,
+    pub history: usize,
+    pub names: usize,
+    pub areas: usize,
+    pub trash: usize,
+}
+
+impl std::fmt::Display for Imported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} sidecars, {} earlier versions, {} names, {} areas, {} deleted photos",
+            self.sidecars, self.history, self.names, self.areas, self.trash
+        )
+    }
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+    /// Where it lives, or for a folder opened read-only, that folder.
+    source: PathBuf,
+    read_only: bool,
+}
+
+impl Store {
+    /// Opens (creating if needed) the database at `path`.
+    pub fn open(path: &Path) -> Result<Self> {
+        if path.is_dir() {
+            bail!(
+                "{} is a folder; annotations now live in a database file. \
+                 Import it with `climbid-engine annotations import {} annotations.db`",
+                path.display(),
+                path.display()
+            );
+        }
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        // Backups and the CLI read it while the server runs.
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn, path.to_path_buf(), false)
+    }
+
+    /// An empty database in memory, for tests.
+    pub fn in_memory() -> Result<Self> {
+        Self::init(
+            Connection::open_in_memory()?,
+            PathBuf::from(":memory:"),
+            false,
+        )
+    }
+
+    /// Opens a database file, or reads a folder of sidecars in the older layout
+    /// into memory, read-only. For the commands that only read annotations
+    /// (`check`, `eval-lines`, `identify`).
+    pub fn open_any(path: &Path) -> Result<Self> {
+        if !path.is_dir() {
+            anyhow::ensure!(path.exists(), "no annotations at {}", path.display());
+            return Self::open(path);
+        }
+        let mut s = Self::in_memory()?;
+        s.import_folder(path)?;
+        s.source = path.to_path_buf();
+        s.read_only = true;
+        Ok(s)
+    }
+
+    fn init(conn: Connection, source: PathBuf, read_only: bool) -> Result<Self> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            bail!(
+                "{} has schema version {version}; this build knows up to {SCHEMA_VERSION}",
+                source.display()
+            );
+        }
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            source,
+            read_only,
+        })
+    }
+
+    /// The database file (or, opened read-only, the folder it was read from).
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn writable(&self) -> Result<MutexGuard<'_, Connection>> {
+        if self.read_only {
+            bail!(
+                "annotations read from the folder {} are read-only; import them into a database first",
+                self.source.display()
+            );
+        }
+        Ok(self.conn())
+    }
+
+    /// Whether nothing has been stored yet: no sidecar, name, area, deleted
+    /// photo or history, and no import.
+    pub fn is_empty(&self) -> Result<bool> {
+        let n: i64 = self.conn().query_row(
+            "SELECT (SELECT COUNT(*) FROM sidecars) + (SELECT COUNT(*) FROM sidecar_history)
+                  + (SELECT COUNT(*) FROM photo_names) + (SELECT COUNT(*) FROM photo_areas)
+                  + (SELECT COUNT(*) FROM trash) + (SELECT COUNT(*) FROM meta)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n == 0)
+    }
+
+    /// A value from the `meta` table (`imported_from`, `imported_at`).
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    // ---- Sidecars ----
+
+    /// Photo `id`'s sidecar as stored, if it has one.
+    pub fn sidecar_json(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT json FROM sidecars WHERE photo_id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Photo `id`'s sidecar, parsed. An error when it doesn't parse.
+    pub fn sidecar(&self, id: &str) -> Result<Option<Sidecar>> {
+        self.sidecar_json(id)?
+            .map(|t| Sidecar::from_json(&t).with_context(|| format!("parsing the sidecar of {id}")))
+            .transpose()
+    }
+
+    /// Every stored sidecar as `(photo id, json)`, by id.
+    pub fn sidecars(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut q = conn.prepare("SELECT photo_id, json FROM sidecars ORDER BY photo_id")?;
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Saves photo `id`'s sidecar. With `keep_history`, the one it replaces (if
+    /// any, and if different) goes into history in the same transaction.
+    pub fn put_sidecar(&self, id: &str, json: &str, keep_history: bool) -> Result<()> {
+        let mut conn = self.writable()?;
+        let tx = conn.transaction()?;
+        put_sidecar_tx(&tx, id, json, keep_history)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Photo `id`'s earlier versions, oldest first.
+    pub fn history(&self, id: &str) -> Result<Vec<Version>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(
+            "SELECT replaced_at, json FROM sidecar_history WHERE photo_id = ?1 ORDER BY seq",
+        )?;
+        let rows = q
+            .query_map([id], |r| {
+                Ok(Version {
+                    replaced_at: r.get(0)?,
+                    json: r.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    // ---- Names and areas ----
+
+    /// Display names, by photo id.
+    pub fn names(&self) -> Result<BTreeMap<String, String>> {
+        self.map("SELECT photo_id, name FROM photo_names")
+    }
+
+    /// Sets photo `id`'s display name, or clears it with None.
+    pub fn set_name(&self, id: &str, name: Option<&str>) -> Result<()> {
+        let conn = self.writable()?;
+        match name {
+            Some(n) => conn.execute(
+                "INSERT INTO photo_names (photo_id, name) VALUES (?1, ?2)
+                 ON CONFLICT(photo_id) DO UPDATE SET name = excluded.name",
+                params![id, n],
+            )?,
+            None => conn.execute("DELETE FROM photo_names WHERE photo_id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
+    /// Areas set on the desk, by photo id.
+    pub fn areas(&self) -> Result<BTreeMap<String, String>> {
+        self.map("SELECT photo_id, area_uuid FROM photo_areas")
+    }
+
+    /// Sets photo `id`'s area, or clears it with None.
+    pub fn set_area(&self, id: &str, area_uuid: Option<&str>) -> Result<()> {
+        let conn = self.writable()?;
+        match area_uuid {
+            Some(a) => conn.execute(
+                "INSERT INTO photo_areas (photo_id, area_uuid) VALUES (?1, ?2)
+                 ON CONFLICT(photo_id) DO UPDATE SET area_uuid = excluded.area_uuid",
+                params![id, a],
+            )?,
+            None => conn.execute("DELETE FROM photo_areas WHERE photo_id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
+    fn map(&self, sql: &str) -> Result<BTreeMap<String, String>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(sql)?;
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    // ---- Deleted photos ----
+
+    /// Deleted photos, by id.
+    pub fn trash(&self) -> Result<Vec<Trashed>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(
+            "SELECT photo_id, deleted_at, deleted_by, sidecar FROM trash ORDER BY photo_id",
+        )?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(Trashed {
+                    id: r.get(0)?,
+                    deleted_at: r.get(1)?,
+                    deleted_by: r.get(2)?,
+                    sidecar: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Deletes photo `id`: its sidecar (if any) moves into a trash record, in one
+    /// transaction. Returns the record.
+    pub fn trash_photo(
+        &self,
+        id: &str,
+        deleted_at: &str,
+        deleted_by: Option<&str>,
+    ) -> Result<Trashed> {
+        let mut conn = self.writable()?;
+        let tx = conn.transaction()?;
+        let sidecar: Option<String> = tx
+            .query_row("SELECT json FROM sidecars WHERE photo_id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let record = Trashed {
+            id: id.to_string(),
+            deleted_at: deleted_at.to_string(),
+            deleted_by: deleted_by.map(str::to_string),
+            sidecar,
+        };
+        insert_trash(&tx, &record)?;
+        tx.execute("DELETE FROM sidecars WHERE photo_id = ?1", [id])?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Brings photo `id` back from the trash: its sidecar (if it had one) is put
+    /// back as it was, in one transaction. None when it isn't in the trash.
+    pub fn restore_photo(&self, id: &str) -> Result<Option<Trashed>> {
+        let mut conn = self.writable()?;
+        let tx = conn.transaction()?;
+        let record = tx
+            .query_row(
+                "SELECT photo_id, deleted_at, deleted_by, sidecar FROM trash WHERE photo_id = ?1",
+                [id],
+                |r| {
+                    Ok(Trashed {
+                        id: r.get(0)?,
+                        deleted_at: r.get(1)?,
+                        deleted_by: r.get(2)?,
+                        sidecar: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        if let Some(json) = &record.sidecar {
+            put_sidecar_tx(&tx, id, json, false)?;
+        }
+        tx.execute("DELETE FROM trash WHERE photo_id = ?1", [id])?;
+        tx.commit()?;
+        Ok(Some(record))
+    }
+
+    // ---- Import, export, backup ----
+
+    /// Reads a folder in the older layout into this database, in one
+    /// transaction: `<id>.json` sidecars (stored as they are, even ones that
+    /// don't parse, so `check` can report them), `.history/<id>.<time>.json`,
+    /// `.desk/names.json`, `.desk/areas.json` and `.desk/trash/<id>.json`.
+    /// Refuses unless the database is empty, so it never mixes two copies.
+    pub fn import_folder(&self, dir: &Path) -> Result<Imported> {
+        anyhow::ensure!(dir.is_dir(), "{} is not a folder", dir.display());
+        anyhow::ensure!(
+            self.is_empty()?,
+            "{} already has annotations; import only into an empty database",
+            self.source.display()
+        );
+        let sidecars = json_files(dir)?;
+        let history = {
+            let mut h: Vec<(String, String, PathBuf)> = json_files(&dir.join(HISTORY_DIR))?
+                .into_iter()
+                .filter_map(|p| {
+                    let stem = p.file_stem()?.to_string_lossy().into_owned();
+                    let (id, stamp) = stem.split_once('.')?;
+                    Some((id.to_string(), stamp.to_string(), p))
+                })
+                .collect();
+            // Oldest first within a photo: stamps sort by time, and `-n` suffixes
+            // (same second) after the plain one.
+            h.sort_by(|a, b| (&a.0, stamp_key(&a.1)).cmp(&(&b.0, stamp_key(&b.1))));
+            h
+        };
+        let names: BTreeMap<String, String> = read_json_or_default(&dir.join(NAMES_FILE))?;
+        let areas: BTreeMap<String, String> = read_json_or_default(&dir.join(AREAS_FILE))?;
+        let mut trash = Vec::new();
+        for p in json_files(&dir.join(TRASH_DIR))? {
+            let text = read(&p)?;
+            let t: Trashed =
+                serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+            trash.push(t);
+        }
+
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut n = Imported::default();
+        for p in &sidecars {
+            let id = p.file_stem().unwrap().to_string_lossy().into_owned();
+            tx.execute(
+                "INSERT INTO sidecars (photo_id, json, saved_at) VALUES (?1, ?2, ?3)",
+                params![id, read(p)?, modified_rfc3339(p)],
+            )?;
+            n.sidecars += 1;
+        }
+        for (id, stamp, p) in &history {
+            tx.execute(
+                "INSERT INTO sidecar_history (photo_id, json, replaced_at) VALUES (?1, ?2, ?3)",
+                params![id, read(p)?, stamp_rfc3339(stamp)],
+            )?;
+            n.history += 1;
+        }
+        for (id, name) in &names {
+            tx.execute(
+                "INSERT INTO photo_names (photo_id, name) VALUES (?1, ?2)",
+                params![id, name],
+            )?;
+            n.names += 1;
+        }
+        for (id, area) in &areas {
+            tx.execute(
+                "INSERT INTO photo_areas (photo_id, area_uuid) VALUES (?1, ?2)",
+                params![id, area],
+            )?;
+            n.areas += 1;
+        }
+        for t in &trash {
+            insert_trash(&tx, t)?;
+            n.trash += 1;
+        }
+        let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('imported_from', ?1), ('imported_at', ?2)",
+            params![abs.display().to_string(), crate::folder::now_rfc3339()],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Writes everything out in the older folder layout, for reading or
+    /// diffing. `dir` must be empty or not exist yet.
+    pub fn export_folder(&self, dir: &Path) -> Result<()> {
+        if dir.exists() {
+            let mut entries =
+                std::fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))?;
+            anyhow::ensure!(entries.next().is_none(), "{} isn't empty", dir.display());
+        }
+        std::fs::create_dir_all(dir)?;
+        for (id, json) in self.sidecars()? {
+            crate::folder::write_atomic(&dir.join(format!("{id}.json")), &json)?;
+        }
+        let conn = self.conn();
+        let mut q = conn.prepare(
+            "SELECT photo_id, replaced_at, json FROM sidecar_history ORDER BY photo_id, seq",
+        )?;
+        let rows: Vec<(String, String, String)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(q);
+        drop(conn);
+        for (id, at, json) in rows {
+            let stamp: String = at.chars().filter(char::is_ascii_alphanumeric).collect();
+            let hist = dir.join(HISTORY_DIR);
+            let mut target = hist.join(format!("{id}.{stamp}.json"));
+            let mut n = 1;
+            while target.exists() {
+                target = hist.join(format!("{id}.{stamp}-{n}.json"));
+                n += 1;
+            }
+            crate::folder::write_atomic(&target, &json)?;
+        }
+        let names = self.names()?;
+        if !names.is_empty() {
+            crate::folder::write_atomic(
+                &dir.join(NAMES_FILE),
+                &serde_json::to_string_pretty(&names)?,
+            )?;
+        }
+        let areas = self.areas()?;
+        if !areas.is_empty() {
+            crate::folder::write_atomic(
+                &dir.join(AREAS_FILE),
+                &serde_json::to_string_pretty(&areas)?,
+            )?;
+        }
+        for t in self.trash()? {
+            crate::folder::write_atomic(
+                &dir.join(TRASH_DIR).join(format!("{}.json", t.id)),
+                &serde_json::to_string_pretty(&t)?,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn put_sidecar_tx(tx: &Transaction<'_>, id: &str, json: &str, keep_history: bool) -> Result<()> {
+    let now = crate::folder::now_rfc3339();
+    if keep_history {
+        let old: Option<String> = tx
+            .query_row("SELECT json FROM sidecars WHERE photo_id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(old) = old.filter(|o| o != json) {
+            tx.execute(
+                "INSERT INTO sidecar_history (photo_id, json, replaced_at) VALUES (?1, ?2, ?3)",
+                params![id, old, now],
+            )?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO sidecars (photo_id, json, saved_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(photo_id) DO UPDATE SET json = excluded.json, saved_at = excluded.saved_at",
+        params![id, json, now],
+    )?;
+    Ok(())
+}
+
+fn insert_trash(tx: &Transaction<'_>, t: &Trashed) -> Result<()> {
+    tx.execute(
+        "INSERT INTO trash (photo_id, deleted_at, deleted_by, sidecar) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(photo_id) DO UPDATE SET deleted_at = excluded.deleted_at,
+           deleted_by = excluded.deleted_by, sidecar = excluded.sidecar",
+        params![t.id, t.deleted_at, t.deleted_by, t.sidecar],
+    )?;
+    Ok(())
+}
+
+/// The `*.json` files directly in `dir` (none when it doesn't exist), by name.
+fn json_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let p = e?.path();
+        if p.is_file() && p.extension().is_some_and(|x| x == "json") {
+            out.push(p);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn read(p: &Path) -> Result<String> {
+    std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))
+}
+
+fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T> {
+    match std::fs::read_to_string(p) {
+        Ok(t) => serde_json::from_str(&t).with_context(|| format!("parsing {}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
+    }
+}
+
+/// `20261204T183000Z` or `20261204T183000Z-2` as (stamp, n) for sorting.
+fn stamp_key(stamp: &str) -> (&str, u32) {
+    match stamp.split_once('-') {
+        Some((s, n)) => (s, n.parse().unwrap_or(0)),
+        None => (stamp, 0),
+    }
+}
+
+/// A history file's compact stamp (`20261204T183000Z`) as RFC 3339; anything
+/// else is kept as it is.
+fn stamp_rfc3339(stamp: &str) -> String {
+    let s = stamp_key(stamp).0;
+    let b = s.as_bytes();
+    if b.len() == 16
+        && b[8] == b'T'
+        && b[15] == b'Z'
+        && s[..8]
+            .bytes()
+            .chain(s[9..15].bytes())
+            .all(|c| c.is_ascii_digit())
+    {
+        format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &s[0..4],
+            &s[4..6],
+            &s[6..8],
+            &s[9..11],
+            &s[11..13],
+            &s[13..15]
+        )
+    } else {
+        stamp.to_string()
+    }
+}
+
+/// A file's modified time as RFC 3339, or now.
+fn modified_rfc3339(p: &Path) -> String {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| crate::folder::rfc3339(d.as_secs() as i64))
+        .unwrap_or_else(crate::folder::now_rfc3339)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = r#"{"a":1}"#;
+    const B: &str = r#"{"a":2}"#;
+
+    #[test]
+    fn sidecars_round_trip_and_history_keeps_replaced_versions() {
+        let s = Store::in_memory().unwrap();
+        assert!(s.is_empty().unwrap());
+        assert_eq!(s.sidecar_json("p").unwrap(), None);
+        s.put_sidecar("p", A, true).unwrap();
+        assert!(s.history("p").unwrap().is_empty(), "nothing replaced yet");
+        s.put_sidecar("p", A, true).unwrap();
+        assert!(
+            s.history("p").unwrap().is_empty(),
+            "same text isn't a new version"
+        );
+        s.put_sidecar("p", B, true).unwrap();
+        assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some(B));
+        let h = s.history("p").unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].json, A);
+        assert!(h[0].replaced_at.ends_with('Z'));
+        s.put_sidecar("p", A, false).unwrap();
+        assert_eq!(s.history("p").unwrap().len(), 1, "no history asked for");
+        assert_eq!(s.sidecars().unwrap(), vec![("p".into(), A.into())]);
+        assert!(!s.is_empty().unwrap());
+    }
+
+    #[test]
+    fn a_sidecar_that_does_not_parse_is_an_error_not_a_missing_one() {
+        let s = Store::in_memory().unwrap();
+        s.put_sidecar("bad", "{oops", false).unwrap();
+        assert!(s.sidecar("bad").is_err());
+        assert!(s.sidecar("none").unwrap().is_none());
+    }
+
+    #[test]
+    fn names_and_areas_set_and_clear() {
+        let s = Store::in_memory().unwrap();
+        s.set_name("p", Some("Left side")).unwrap();
+        s.set_name("p", Some("Right side")).unwrap();
+        s.set_name("q", Some("Q")).unwrap();
+        s.set_name("q", None).unwrap();
+        s.set_name("never", None).unwrap();
+        assert_eq!(
+            s.names().unwrap(),
+            BTreeMap::from([("p".into(), "Right side".into())])
+        );
+        s.set_area("p", Some("area-1")).unwrap();
+        s.set_area("p", Some("area-2")).unwrap();
+        assert_eq!(
+            s.areas().unwrap(),
+            BTreeMap::from([("p".into(), "area-2".into())])
+        );
+        s.set_area("p", None).unwrap();
+        assert!(s.areas().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_moves_the_sidecar_into_the_trash_and_restore_puts_it_back() {
+        let s = Store::in_memory().unwrap();
+        s.put_sidecar("p", A, false).unwrap();
+        let t = s
+            .trash_photo("p", "2026-12-04T00:00:00Z", Some("me@x"))
+            .unwrap();
+        assert_eq!(t.sidecar.as_deref(), Some(A));
+        assert_eq!(s.sidecar_json("p").unwrap(), None);
+        assert_eq!(s.trash().unwrap(), vec![t.clone()]);
+        let back = s.restore_photo("p").unwrap().unwrap();
+        assert_eq!(back, t);
+        assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some(A));
+        assert!(s.trash().unwrap().is_empty());
+        assert_eq!(s.restore_photo("p").unwrap(), None, "not in the trash");
+        // A photo with no lines yet can be deleted and restored too.
+        let t = s.trash_photo("bare", "2026-12-04T00:00:00Z", None).unwrap();
+        assert_eq!(t.sidecar, None);
+        s.restore_photo("bare").unwrap().unwrap();
+        assert_eq!(s.sidecar_json("bare").unwrap(), None);
+    }
+
+    fn old_layout(dir: &Path) {
+        std::fs::create_dir_all(dir.join(HISTORY_DIR)).unwrap();
+        std::fs::create_dir_all(dir.join(TRASH_DIR)).unwrap();
+        std::fs::write(dir.join("p.json"), B).unwrap();
+        std::fs::write(dir.join("bad.json"), "{oops").unwrap();
+        std::fs::write(dir.join("p.json.tmp"), "half").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        std::fs::write(
+            dir.join(HISTORY_DIR).join("p.20261203T100000Z-1.json"),
+            "v2",
+        )
+        .unwrap();
+        std::fs::write(dir.join(HISTORY_DIR).join("p.20261203T100000Z.json"), "v1").unwrap();
+        std::fs::write(dir.join(HISTORY_DIR).join("p.20261204T090000Z.json"), "v3").unwrap();
+        std::fs::write(dir.join(NAMES_FILE), r#"{"p":"Left"}"#).unwrap();
+        std::fs::write(dir.join(AREAS_FILE), r#"{"p":"area-1"}"#).unwrap();
+        std::fs::write(
+            dir.join(TRASH_DIR).join("gone.json"),
+            r#"{"id":"gone","deleted_at":"2026-12-04T01:00:00Z","deleted_by":"me@x","sidecar":"{\"a\":3}"}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn import_reads_the_whole_old_layout_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path());
+        let s = Store::in_memory().unwrap();
+        let n = s.import_folder(dir.path()).unwrap();
+        assert_eq!(
+            n,
+            Imported {
+                sidecars: 2,
+                history: 3,
+                names: 1,
+                areas: 1,
+                trash: 1
+            }
+        );
+        assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some(B));
+        assert_eq!(
+            s.sidecar_json("bad").unwrap().as_deref(),
+            Some("{oops"),
+            "kept as it was, for check to report"
+        );
+        let h: Vec<_> = s.history("p").unwrap();
+        assert_eq!(
+            h.iter().map(|v| v.json.as_str()).collect::<Vec<_>>(),
+            ["v1", "v2", "v3"]
+        );
+        assert_eq!(h[0].replaced_at, "2026-12-03T10:00:00Z");
+        assert_eq!(s.names().unwrap()["p"], "Left");
+        assert_eq!(s.areas().unwrap()["p"], "area-1");
+        let t = &s.trash().unwrap()[0];
+        assert_eq!(t.id, "gone");
+        assert_eq!(t.deleted_by.as_deref(), Some("me@x"));
+        assert_eq!(t.sidecar.as_deref(), Some(r#"{"a":3}"#));
+        assert!(s.meta("imported_from").unwrap().is_some());
+        assert!(s.meta("imported_at").unwrap().is_some());
+        // The folder is left as it was.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("p.json")).unwrap(),
+            B
+        );
+    }
+
+    #[test]
+    fn import_refuses_a_database_that_has_anything_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path());
+        let s = Store::in_memory().unwrap();
+        s.set_name("x", Some("X")).unwrap();
+        let e = s.import_folder(dir.path()).unwrap_err().to_string();
+        assert!(e.contains("empty"), "{e}");
+        // And a second import over a first one.
+        let s = Store::in_memory().unwrap();
+        s.import_folder(dir.path()).unwrap();
+        assert!(s.import_folder(dir.path()).is_err());
+        // Even an empty folder's import counts, so it isn't imported twice.
+        let empty = tempfile::tempdir().unwrap();
+        let s = Store::in_memory().unwrap();
+        s.import_folder(empty.path()).unwrap();
+        assert!(!s.is_empty().unwrap());
+    }
+
+    #[test]
+    fn a_broken_desk_file_fails_the_import_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path());
+        std::fs::write(dir.path().join(TRASH_DIR).join("bad.json"), "{oops").unwrap();
+        let s = Store::in_memory().unwrap();
+        assert!(s.import_folder(dir.path()).is_err());
+        assert!(s.is_empty().unwrap());
+        assert!(
+            Store::in_memory()
+                .unwrap()
+                .import_folder(&dir.path().join("nope"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn export_then_import_gives_the_same_data() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path());
+        let a = Store::in_memory().unwrap();
+        a.import_folder(dir.path()).unwrap();
+        let out = dir.path().join("out");
+        a.export_folder(&out).unwrap();
+        let b = Store::in_memory().unwrap();
+        b.import_folder(&out).unwrap();
+        assert_eq!(a.sidecars().unwrap(), b.sidecars().unwrap());
+        assert_eq!(a.history("p").unwrap(), b.history("p").unwrap());
+        assert_eq!(a.names().unwrap(), b.names().unwrap());
+        assert_eq!(a.areas().unwrap(), b.areas().unwrap());
+        assert_eq!(a.trash().unwrap(), b.trash().unwrap());
+        // Never over a folder that has files in it.
+        assert!(a.export_folder(dir.path()).is_err());
+    }
+
+    #[test]
+    fn a_database_file_keeps_everything_across_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/annotations.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.put_sidecar("p", A, true).unwrap();
+            s.put_sidecar("p", B, true).unwrap();
+            s.set_name("p", Some("Left")).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some(B));
+        assert_eq!(s.history("p").unwrap().len(), 1);
+        assert_eq!(s.names().unwrap()["p"], "Left");
+        assert_eq!(s.source(), path);
+        // open_any opens a file the same way, writable.
+        let s = Store::open_any(&path).unwrap();
+        s.set_name("q", Some("Q")).unwrap();
+    }
+
+    #[test]
+    fn open_refuses_a_folder_and_open_any_reads_it_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path());
+        let e = Store::open(dir.path()).err().unwrap().to_string();
+        assert!(e.contains("annotations import"), "{e}");
+        let s = Store::open_any(dir.path()).unwrap();
+        assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some(B));
+        assert!(s.put_sidecar("p", A, false).is_err());
+        assert!(s.set_name("p", None).is_err());
+        assert!(s.set_area("p", None).is_err());
+        assert!(s.trash_photo("p", "t", None).is_err());
+        assert!(s.restore_photo("gone").is_err());
+        assert_eq!(
+            s.sidecar_json("p").unwrap().as_deref(),
+            Some(B),
+            "unchanged"
+        );
+        assert!(Store::open_any(&dir.path().join("missing.db")).is_err());
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        let e = Store::open(&path).err().unwrap().to_string();
+        assert!(e.contains("schema version"), "{e}");
+    }
+
+    #[test]
+    fn stamps_convert_to_rfc3339() {
+        assert_eq!(stamp_rfc3339("20261204T183000Z"), "2026-12-04T18:30:00Z");
+        assert_eq!(stamp_rfc3339("20261204T183000Z-3"), "2026-12-04T18:30:00Z");
+        assert_eq!(stamp_rfc3339("whenever"), "whenever");
+    }
+}
