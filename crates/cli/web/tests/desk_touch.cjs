@@ -154,12 +154,20 @@ const tests = {
     assert.ok(aside.y >= s.stage.h, 'the panel is below the photo');
     const navClosed = await box(page, 'nav#photos');
     assert.ok(navClosed.x + navClosed.width <= 0, 'photo list starts hidden');
+    // The drawer slides; wait for it to arrive rather than for a fixed time,
+    // which a slow CI runner can overrun.
+    const navLeft = () => page.evaluate(() => {
+      const r = document.querySelector('nav#photos').getBoundingClientRect();
+      return { x: r.x, right: r.x + r.width };
+    });
+    const settle = async (ok) => {
+      for (let i = 0; i < 40 && !ok(await navLeft()); i++) await page.waitForTimeout(50);
+      return navLeft();
+    };
     await page.tap('#photos-toggle');
-    await page.waitForTimeout(250);
-    assert.ok((await box(page, 'nav#photos')).x >= 0, 'Photos opens the list');
+    assert.ok((await settle((n) => n.x >= 0)).x >= 0, 'Photos opens the list');
     await page.tap('nav#photos .photo');
-    await page.waitForTimeout(250);
-    assert.ok((await box(page, 'nav#photos')).x + (await box(page, 'nav#photos')).width <= 0, 'picking a photo closes it');
+    assert.ok((await settle((n) => n.right <= 0)).right <= 0, 'picking a photo closes it');
     assert.deepEqual(errors, []);
     await ctx.close();
   },
