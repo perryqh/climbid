@@ -5,10 +5,11 @@ use crate::eval::draw_overlay;
 use crate::matcher::Extracted;
 use crate::transfer::{PairGeometry, Params, Projected, Tier, project_line};
 use anyhow::{Context, Result};
-use climbid_engine_topo::folder::{Folder, sidecar_path};
+use climbid_engine_topo::folder::Folder;
 use climbid_engine_topo::format::{Role, Sidecar};
 use climbid_engine_topo::pack::metres;
 use climbid_engine_topo::photo::PhotoFacts;
+use climbid_engine_topo::store::Store;
 use serde::Serialize;
 use std::path::Path;
 
@@ -30,22 +31,24 @@ pub struct Index {
 }
 
 impl Index {
-    /// Loads references from a photo folder and its sidecars. Features are read from
-    /// (or written to) `cache`, keyed by each photo's hash.
+    /// Loads references from a photo folder and its sidecars (an annotations
+    /// database, or a folder of them). Features are read from (or written to)
+    /// `cache`, keyed by each photo's hash.
     pub fn build(photos: &Path, annotations: &Path, cache: &Path) -> Result<Self> {
-        Self::build_from(&Folder::open(photos)?, annotations, cache)
+        Self::build_from(
+            &Folder::open(photos)?,
+            &Store::open_any(annotations)?,
+            cache,
+        )
     }
 
     /// Like [`Index::build`], over an already opened (possibly merged) folder.
-    pub fn build_from(folder: &Folder, annotations: &Path, cache: &Path) -> Result<Self> {
+    pub fn build_from(folder: &Folder, store: &Store, cache: &Path) -> Result<Self> {
         let mut references = Vec::new();
         for (id, entry) in &folder.photos {
-            let path = sidecar_path(annotations, id);
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Some(sidecar) = store.sidecar(id)? else {
                 continue;
             };
-            let sidecar =
-                Sidecar::from_json(&text).with_context(|| format!("parsing {}", path.display()))?;
             if let Some(r) = Reference::load(id, &entry.path, sidecar, cache)? {
                 references.push(r);
             }

@@ -5,8 +5,9 @@
 use crate::matcher::Extracted;
 use crate::transfer::{PairGeometry, Params, Projected, Tier, line_error, project_line, to_px};
 use anyhow::{Context, Result};
-use climbid_engine_topo::folder::{Folder, sidecar_path};
+use climbid_engine_topo::folder::Folder;
 use climbid_engine_topo::format::Sidecar;
+use climbid_engine_topo::store::Store;
 use image::{Rgb, RgbImage};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -53,15 +54,13 @@ pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Re
     std::fs::create_dir_all(out.join("overlays"))
         .with_context(|| format!("creating {}", out.display()))?;
 
+    let store = Store::open_any(annotations)?;
     let mut sidecars: BTreeMap<String, Sidecar> = BTreeMap::new();
     for id in folder.photos.keys() {
-        let path = sidecar_path(annotations, id);
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let s =
-                Sidecar::from_json(&text).with_context(|| format!("parsing {}", path.display()))?;
-            if s.lines.iter().any(|l| l.points.len() >= 2) {
-                sidecars.insert(id.clone(), s);
-            }
+        if let Some(s) = store.sidecar(id)?
+            && s.lines.iter().any(|l| l.points.len() >= 2)
+        {
+            sidecars.insert(id.clone(), s);
         }
     }
     eprintln!("{} annotated photos; extracting features", sidecars.len());

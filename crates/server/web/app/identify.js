@@ -155,8 +155,16 @@ async function identify(file, fromLibrary) {
   status.textContent = "No signal. The photo is saved and will be identified when signal is back.";
 }
 
-(async () => {
-  if (!(await climbid.requireSignIn())) return;
+let identifyStarted = false;
+
+/**
+ * Sets up the photo buttons, the location line and the waiting photos on this
+ * page. The identify page calls it once someone is signed in; so does the home
+ * page, which has the same buttons. Runs once per page load.
+ */
+async function startIdentify({ onWaiting } = {}) {
+  if (identifyStarted) return;
+  identifyStarted = true;
   const fixLine = document.getElementById("fix");
   sensors.watch((text) => { fixLine.textContent = text; });
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
@@ -167,8 +175,17 @@ async function identify(file, fromLibrary) {
       e.target.value = "";
     });
   }
-  waitingQueue.onChange = renderWaiting;
+  waitingQueue.onChange = (n) => {
+    renderWaiting(n);
+    if (onWaiting) onWaiting(n);
+  };
   // A photo that waited shows its answer here; the newest one stays on screen.
   waitingQueue.onDone = (item, resp) => show(item, resp, null, false);
   await waitingQueue.start();
-})();
+}
+
+if (document.body.dataset.page === "identify") {
+  (async () => {
+    if (await climbid.requireSignIn()) await startIdentify();
+  })();
+}
