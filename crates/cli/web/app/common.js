@@ -27,7 +27,7 @@ const climbid = {
   async requireSignIn({ editor = false } = {}) {
     const me = await this.me();
     if (!me || (editor && !me.editor)) {
-      location.href = "/";
+      location.href = "/app";
       return null;
     }
     const who = document.getElementById("who");
