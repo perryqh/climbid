@@ -66,13 +66,101 @@ function renderChosen() {
     b.addEventListener("click", () => { chosen.delete(uuid); renderChosen(); });
     box.append(b);
   }
+  renderNear();
 }
 
-// Every climb, fetched once a visit and kept by the service worker, so search
-// works with no signal and doesn't wait on 2 bars for every letter.
+// Every climb and area, fetched once a visit and kept by the service worker, so
+// search and nearby walls work with no signal and don't wait on 2 bars.
 let allClimbs = [];
+let areas = new Map(); // uuid -> {uuid, name, parent_uuid, lat, lng}
 async function loadClimbs() {
-  try { allClimbs = await climbid.call("/desk/api/climbs/all"); } catch (_) { allClimbs = []; }
+  try {
+    const all = await climbid.call("/desk/api/climbs/all");
+    allClimbs = all.climbs;
+    areas = new Map(all.areas.map((a) => [a.uuid, a]));
+  } catch (_) {
+    allClimbs = [];
+  }
+  renderNear();
+}
+
+// ---- Walls near the phone: tap one to see its climbs, like the app's tag sheet ----
+
+const NEAR_M = 150;
+const NEAR_MAX = 6;
+
+function metres(a, b) {
+  const r = Math.PI / 180;
+  const x = (b.lng - a.lng) * r * Math.cos(((a.lat + b.lat) / 2) * r);
+  const y = (b.lat - a.lat) * r;
+  return Math.sqrt(x * x + y * y) * 6371000;
+}
+
+/** Where an area is: its own point, or its nearest ancestor's. */
+function placeOf(uuid) {
+  for (let a = areas.get(uuid), n = 0; a && n < 20; a = areas.get(a.parent_uuid), n++) {
+    if (a.lat != null && a.lng != null) return a;
+  }
+  return null;
+}
+
+/** The walls (areas holding climbs) closest to `fix`, nearest first. */
+function wallsNear(fix) {
+  const reach = Math.max(NEAR_M, 2 * fix.accuracy_m);
+  const seen = new Map();
+  for (const c of allClimbs) {
+    if (!c.area_uuid || seen.has(c.area_uuid)) continue;
+    const at = placeOf(c.area_uuid);
+    if (at) seen.set(c.area_uuid, metres(fix, at));
+  }
+  return [...seen].filter(([, d]) => d <= reach).sort((a, b) => a[1] - b[1]).slice(0, NEAR_MAX)
+    .map(([uuid, d]) => ({ area: areas.get(uuid), d }));
+}
+
+function climbsOn(areaUuid) {
+  return allClimbs.filter((c) => c.area_uuid === areaUuid).sort((a, b) =>
+    (a.left_right_index ?? 1e9) - (b.left_right_index ?? 1e9) || a.name.localeCompare(b.name));
+}
+
+let openWall = null;
+let nearKey = "";
+function renderNear() {
+  const box = document.getElementById("near");
+  const fix = sensors.fix;
+  if (!fix || !allClimbs.length) {
+    box.textContent = !allClimbs.length ? "" : "Waiting for a location…";
+    nearKey = "";
+    return;
+  }
+  const walls = wallsNear(fix);
+  // Redraw only when the list or the open wall changes, not on every GPS tick.
+  const key = walls.map((w) => w.area.uuid).join() + "|" + openWall + "|" + [...chosen.keys()].join();
+  if (key === nearKey) return;
+  nearKey = key;
+  box.replaceChildren();
+  if (!walls.length) { box.textContent = `No walls within ${Math.round(Math.max(NEAR_M, 2 * fix.accuracy_m))} m. Search below.`; return; }
+  for (const { area, d } of walls) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip" + (openWall === area.uuid ? " open" : "");
+    b.textContent = `${area.name} · ${Math.round(d)} m`;
+    b.addEventListener("click", () => { openWall = openWall === area.uuid ? null : area.uuid; renderNear(); });
+    box.append(b);
+  }
+  if (!openWall) return;
+  const list = document.createElement("ul");
+  list.className = "matches";
+  for (const c of climbsOn(openWall)) {
+    const li = document.createElement("li");
+    const on = chosen.has(c.uuid);
+    li.textContent = (on ? "✓ " : "") + (c.grade ? `${c.name} · ${c.grade}` : c.name);
+    li.addEventListener("click", () => {
+      if (on) chosen.delete(c.uuid); else chosen.set(c.uuid, c.name);
+      renderChosen();
+    });
+    list.append(li);
+  }
+  box.append(list);
 }
 
 /** Climbs whose name contains `q`, ignoring case, like the server's search. */
@@ -196,15 +284,13 @@ async function render() {
   for (const item of await queue.all()) {
     const li = document.createElement("li");
     li.textContent = item.error ? `Not saved: ${item.error}` : "Waiting to upload";
-    if (item.error) {
-      li.className = "error";
-      const drop = document.createElement("button");
-      drop.type = "button";
-      drop.className = "link";
-      drop.textContent = "Remove";
-      drop.addEventListener("click", async () => { await queue.remove(item.id); await render(); });
-      li.append(" ", drop);
-    }
+    if (item.error) li.className = "error";
+    const drop = document.createElement("button"); // a test shot or a mistake: drop it before it uploads
+    drop.type = "button";
+    drop.className = "link";
+    drop.textContent = "Remove";
+    drop.addEventListener("click", async () => { await queue.remove(item.id); await render(); });
+    li.append(" ", drop);
     list.append(li);
   }
   for (const id of saved) {
@@ -219,7 +305,7 @@ async function render() {
   await queue.open();
   loadClimbs();
   const fixLine = document.getElementById("fix");
-  sensors.watch((text) => { fixLine.textContent = text; });
+  sensors.watch((text) => { fixLine.textContent = text; renderNear(); });
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
   document.getElementById("search").addEventListener("input", (e) => search(e.target.value));
   document.getElementById("camera").addEventListener("change", async (e) => {

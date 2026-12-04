@@ -44,3 +44,5 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .matches, .queue { list-style: none; padding: 0; margin: 6px 0; }
 .matches li { padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .queue li { padding: 6px 0; font-size: 14px; }
+.chip.open { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+#near .matches { flex-basis: 100%; }

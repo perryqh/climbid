@@ -617,30 +617,63 @@ async fn search_climbs(AxState(st): Shared, Query(q): Query<SearchQuery>) -> Jso
     Json(out)
 }
 
-/// Every climb the capture page can tag, by name, so it can search with no
-/// signal. With no pack, the climbs already tagged somewhere in the folder.
-async fn all_climbs(AxState(st): Shared) -> Json<Vec<ClimbOut>> {
-    let mut out: Vec<ClimbOut> = match &st.pack {
-        Some(pack) => pack.climbs.values().map(ClimbOut::from).collect(),
+/// One climb in [`AllClimbs`]: what the capture page shows, plus its area so
+/// the page can list the climbs of walls near the phone.
+#[derive(Serialize)]
+struct ListedClimb {
+    #[serde(flatten)]
+    climb: ClimbOut,
+    area_uuid: Option<String>,
+}
+
+/// Every climb and area the capture page can tag, so it can search and list
+/// nearby walls with no signal.
+#[derive(Serialize)]
+struct AllClimbs {
+    climbs: Vec<ListedClimb>,
+    areas: Vec<climbid_engine_topo::pack::Area>,
+}
+
+/// Climbs by name; areas with no pack are empty and climbs are the ones
+/// already tagged somewhere in the folder.
+async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
+    let (mut climbs, mut areas) = match &st.pack {
+        Some(pack) => (
+            pack.climbs
+                .values()
+                .map(|c| ListedClimb {
+                    climb: ClimbOut::from(c),
+                    area_uuid: Some(c.area_uuid.clone()),
+                })
+                .collect(),
+            pack.areas.values().cloned().collect(),
+        ),
         None => {
-            let mut v: Vec<ClimbOut> = Vec::new();
+            let mut v: Vec<ListedClimb> = Vec::new();
             for p in st.folder().photos.values() {
                 for t in &p.tagged_climbs {
-                    if !v.iter().any(|c| c.uuid == t.uuid) {
-                        v.push(ClimbOut {
-                            uuid: t.uuid.clone(),
-                            name: t.name.clone(),
-                            grade: None,
-                            left_right_index: None,
+                    if !v.iter().any(|c| c.climb.uuid == t.uuid) {
+                        v.push(ListedClimb {
+                            climb: ClimbOut {
+                                uuid: t.uuid.clone(),
+                                name: t.name.clone(),
+                                grade: None,
+                                left_right_index: None,
+                            },
+                            area_uuid: None,
                         });
                     }
                 }
             }
-            v
+            (v, Vec::new())
         }
     };
-    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.uuid.cmp(&b.uuid)));
-    Json(out)
+    climbs.sort_by(|a, b| {
+        (a.climb.name.as_str(), a.climb.uuid.as_str())
+            .cmp(&(b.climb.name.as_str(), b.climb.uuid.as_str()))
+    });
+    areas.sort_by(|a, b| a.uuid.cmp(&b.uuid));
+    Json(AllClimbs { climbs, areas })
 }
 
 #[cfg(test)]
@@ -827,7 +860,7 @@ mod tests {
         assert_eq!(s[0]["name"], "Pedestal Route");
         // The whole list, for searching on the phone with no signal.
         let (_, all) = call(&f.app, "GET", "/api/climbs/all", None).await;
-        let names: Vec<&str> = all
+        let names: Vec<&str> = all["climbs"]
             .as_array()
             .unwrap()
             .iter()
@@ -835,6 +868,20 @@ mod tests {
             .collect();
         assert!(names.contains(&"Pedestal Route"), "{names:?}");
         assert!(names.windows(2).all(|w| w[0] <= w[1]), "sorted by name");
+        // Each climb names its area, and that area is in the list with its place.
+        let pedestal = all["climbs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "Pedestal Route")
+            .unwrap();
+        let area = all["areas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["uuid"] == pedestal["area_uuid"])
+            .expect("the climb's area is listed");
+        assert!(area["name"].is_string() && area.get("lat").is_some());
     }
 
     #[tokio::test]
