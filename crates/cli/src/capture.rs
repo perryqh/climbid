@@ -22,7 +22,7 @@ pub const SHOT_TYPES: &[&str] = &["wide", "base", "up", "test"];
 pub const MAX_TARGETS: usize = 30;
 
 /// What the page sends with a photo. Checked by [`NewCapture::check`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewCapture {
     /// The browser's own random id, 8 to 32 of `[a-z0-9]`.
     pub client_id: String,

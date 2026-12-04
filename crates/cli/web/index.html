@@ -48,6 +48,7 @@
       <label>Name <input id="photo-label" type="text" maxlength="80" autocomplete="off"></label>
       <button id="delete-photo" class="danger" title="Take it off the desk and out of Identify. It can be restored.">Delete photo</button>
     </div>
+    <p id="suggest-done" role="status" hidden></p>
     <h2>Lines on this photo</h2>
     <ol id="lines"></ol>
     <div id="line-props" hidden>
@@ -61,8 +62,8 @@
       <label>Note <input id="note" type="text"></label>
       <button id="delete-line" class="danger">Delete line</button>
     </div>
-    <label class="row"><input id="role-test" type="checkbox"> Test photo (held out, its lines score the matcher)</label>
-    <div class="row">
+    <label class="row desk-only"><input id="role-test" type="checkbox"> Test photo (held out, its lines score the matcher)</label>
+    <div class="row desk-only">
       <button id="mask-mode" title="Trace the rock (M)">Trace rock mask</button>
       <button id="mask-clear">Clear mask</button>
     </div>
@@ -104,6 +105,19 @@
     <tr><td>F</td><td>fit photo</td></tr>
     <tr><td>Ctrl-Z, Ctrl-Shift-Z, Ctrl-S</td><td>undo, redo, save</td></tr>
   </table>
+</div>
+<div id="consent" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+    <h2 id="consent-title">Keep this photo?</h2>
+    <p>Lines only make sense on the photo they're drawn on, so sending them sends this photo too.
+      It becomes a reference photo: crag admins see it, and Identify uses it to recognise this wall for everyone.</p>
+    <p id="consent-review">A crag admin reviews it first. If they turn it down, the photo is deleted.</p>
+    <label><input id="consent-tick" type="checkbox"> Keep my photo on ClimbID as a reference photo.</label>
+    <div class="buttons">
+      <button id="consent-cancel" type="button">Cancel</button>
+      <button id="consent-send" type="button" class="primary" disabled>Send</button>
+    </div>
+  </div>
 </div>
 <script src="desk.js"></script>
 </body>

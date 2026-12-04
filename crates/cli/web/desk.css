@@ -102,3 +102,24 @@ nav#photos .trashed button { grid-column: 2; grid-row: 1 / span 2; }
   aside { border-left: 0; border-top: 1px solid var(--line); }
   #photo-name, header strong { display: none; }
 }
+
+/* Suggest mode (/suggest/): one photo, the climber's own. No photo list, no
+   photo admin, no mask or test-photo switches. */
+body[data-mode=suggest] #photos-toggle, body[data-mode=suggest] nav#photos,
+body[data-mode=suggest] #photo-props, body[data-mode=suggest] .desk-only { display: none !important; }
+body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr) 320px; }
+body[data-mode=suggest] header a.back { color: var(--accent); text-decoration: none; font-weight: 600; }
+@media (max-width: 900px), (orientation: portrait) and (max-width: 1300px) {
+  body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr); }
+}
+#consent { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.5); padding: 16px; }
+#consent[hidden] { display: none; }
+#consent .box { max-width: 460px; background: var(--panel); color: var(--ink); border-radius: 10px; padding: 16px 18px;
+  box-shadow: 0 8px 32px rgba(0,0,0,.4); }
+#consent .box h2 { margin: 0 0 8px; font-size: 16px; }
+#consent .box label { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0; }
+#consent .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+#suggest-done { margin: 8px 0; padding: 8px 10px; border-radius: 6px;
+  background: color-mix(in srgb, var(--good) 14%, transparent); }
+#suggest-done[hidden] { display: none; }

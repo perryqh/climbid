@@ -25,6 +25,8 @@ let lastPointer = null;    // image px
 let spaceDown = false;
 let drag = null;           // { kind: 'point'|'mask'|'pan'|'pinch', ... }
 const pointers = new Map();
+// /suggest/: one photo, the climber's own, from the phone's identify history.
+const SUGGEST = document.body.dataset.mode === 'suggest';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
@@ -80,6 +82,7 @@ async function openPhoto(id) {
 
 async function save() {
   if (!cur) return;
+  if (SUGGEST) { askConsent(); return; }
   const r = await api('PUT', `api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar));
   if (r.status === 200 && r.json.saved) {
     cur.sidecar = r.json.sidecar; cur.saved = true; setDirty(false);
@@ -758,5 +761,214 @@ function wire() {
   };
 }
 
+// ---------- suggest mode ----------
+
+let suggestEntry = null;   // the identify history entry: { id, at, blob, resp, lat, lng, ... }
+let suggestMe = null;      // { email, role, editor }
+
+/** The identify history entry `id`, from the identify pages' IndexedDB. */
+function historyEntry(id) {
+  return new Promise((ok) => {
+    let r;
+    try { r = indexedDB.open('climbid-identify'); } catch { ok(null); return; }
+    r.onerror = () => ok(null);
+    r.onsuccess = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('history')) { ok(null); return; }
+      const g = db.transaction('history', 'readonly').objectStore('history').get(id);
+      g.onsuccess = () => ok(g.result || null);
+      g.onerror = () => ok(null);
+    };
+  });
+}
+
+function saveHistoryEntry(entry) {
+  try {
+    const r = indexedDB.open('climbid-identify');
+    r.onsuccess = () => {
+      try { r.result.transaction('history', 'readwrite').objectStore('history').put(entry); } catch { /* best effort */ }
+    };
+  } catch { /* private mode */ }
+}
+
+/**
+ * Fewer points, same shape: Ramer-Douglas-Peucker on [x, y] fractions, run
+ * between the `fixed` indexes, which are always kept. Returns kept indexes.
+ */
+function simplify(pts, eps, fixed) {
+  const keep = new Set(fixed);
+  const stack = [];
+  const f = [...keep].sort((x, y) => x - y);
+  for (let i = 0; i + 1 < f.length; i++) stack.push([f[i], f[i + 1]]);
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    let best = -1, bestD = eps;
+    for (let i = a + 1; i < b; i++) {
+      const d = distToSegment(pts[i], pts[a], pts[b]);
+      if (d > bestD) { best = i; bestD = d; }
+    }
+    if (best >= 0) { keep.add(best); stack.push([a, best], [best, b]); }
+  }
+  return [...keep].sort((x, y) => x - y);
+}
+
+/** The answer's drawn lines as sidecar lines, to start from. */
+function linesFromAnswer(resp) {
+  const out = [];
+  for (const c of resp.climbs || []) {
+    if (!c.line || c.line.points.length < 2) continue;
+    const pts = c.line.points.map(([x, y]) => [round(x), round(y)]);
+    // Keep the points where the line goes from seen to hidden or back.
+    const dashed = c.line.dashed || [];
+    const fixed = [0, pts.length - 1];
+    for (let i = 1; i < pts.length - 1; i++) if (!!dashed[i] !== !!dashed[i - 1]) fixed.push(i);
+    const keep = simplify(pts, 0.004, fixed);
+    const line = { climb_uuid: c.climb_uuid, climb_name: c.name, points: keep.map((i) => pts[i]), start: 'ground', end: 'top' };
+    // A kept segment is hidden when most of what it stands for was dashed.
+    const hidden = new Set();
+    for (let k = 0; k + 1 < keep.length; k++) {
+      let n = 0;
+      for (let i = keep[k]; i < keep[k + 1]; i++) if (dashed[i]) n++;
+      if (n * 2 > keep[k + 1] - keep[k]) hidden.add(k);
+    }
+    setHidden(line, hidden);
+    out.push(line);
+  }
+  return out;
+}
+
+function suggestDone(text) {
+  const p = $('suggest-done');
+  p.textContent = text;
+  p.hidden = !text;
+}
+
+async function startSuggest() {
+  for (const h of document.querySelectorAll('aside h3')) {
+    if (h.textContent === 'Tagged on this photo') h.textContent = 'On this wall';
+  }
+  const header = document.querySelector('header strong');
+  header.textContent = 'Add or fix lines';
+  const back = document.createElement('a');
+  back.className = 'back';
+  back.href = '/identify';
+  back.textContent = '‹ Identify';
+  header.before(back);
+  try {
+    const r = await fetch('/web/me', { credentials: 'same-origin' });
+    suggestMe = r.ok ? await r.json() : null;
+  } catch { suggestMe = null; }
+  if (!suggestMe) { location.href = '/app'; return; }
+  $('save').textContent = suggestMe.editor ? 'Save' : 'Send for review';
+  $('save').title = suggestMe.editor ? 'Save: Identify uses the lines straight away' : 'Send to a crag admin for review';
+  const id = new URLSearchParams(location.search).get('h');
+  suggestEntry = id ? await historyEntry(id) : null;
+  if (!suggestEntry || !suggestEntry.blob || !suggestEntry.resp) {
+    hint('That photo is no longer on this phone. Identify it again, then tap Add or fix lines.');
+    $('save').disabled = true;
+    return;
+  }
+  const resp = suggestEntry.resp;
+  const area = resp.area_uuid || '';
+  const q = new URLSearchParams({ area, on: (resp.climbs || []).map((c) => c.climb_uuid).join(',') });
+  if (suggestEntry.lat != null) { q.set('lat', suggestEntry.lat); q.set('lng', suggestEntry.lng); }
+  const c = await api('GET', `api/near?${q}`);
+  climbs = c.status === 200 && c.json ? c.json : { tagged: [], areas: [] };
+  const img = $('img');
+  img.onload = () => {
+    const W = img.naturalWidth, H = img.naturalHeight;
+    cur = {
+      id: suggestEntry.id,
+      saved: false,
+      sidecar: {
+        schema: 'climbid-engine/topo@1',
+        photo: { id: 'suggestion', width: W, height: H, role: 'reference' },
+        lines: [],
+        updated_at: '',
+      },
+    };
+    cur.sidecar.lines = linesFromAnswer(resp);
+    sel = { line: -1, point: -1, mask: -1 };
+    undoStack = []; redoStack = []; setDirty(false);
+    img.width = W; img.height = H;
+    const svg = $('overlay');
+    svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    $('area-name').textContent = climbs.area_name ? `near ${climbs.area_name}` : '';
+    fit(); render(); renderClimbs(); renderSide();
+    showIssues([]);
+    hint(cur.sidecar.lines.length
+      ? 'These are the lines Identify drew. Drag points to fix them, or pick a climb to add one.'
+      : 'Pick a climb on the right, then tap up its line from the start.');
+  };
+  img.src = URL.createObjectURL(suggestEntry.blob);
+}
+
+function askConsent() {
+  if (!cur || !suggestEntry) return;
+  if (!lines().some((l) => l.points.length >= 2)) { hint('Draw at least one line first.'); return; }
+  $('consent-review').hidden = !!suggestMe?.editor;
+  $('consent-send').textContent = suggestMe?.editor ? 'Save' : 'Send for review';
+  $('consent-tick').checked = false;
+  $('consent-send').disabled = true;
+  $('consent').hidden = false;
+}
+
+function randomId() {
+  const b = new Uint8Array(12);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => 'abcdefghijklmnopqrstuvwxyz0123456789'[x % 36]).join('');
+}
+
+async function sendSuggestion() {
+  $('consent').hidden = true;
+  const e = suggestEntry, resp = e.resp;
+  // The same id on every retry of this photo, so a resend changes nothing.
+  if (!e.suggestId) { e.suggestId = randomId(); saveHistoryEntry(e); }
+  const form = new FormData();
+  form.append('consent', 'true');
+  form.append('client_id', e.suggestId);
+  form.append('captured_at_millis', String(e.at));
+  form.append('request_id', resp.request_id);
+  form.append('answer', resp.status);
+  if (resp.area_uuid) form.append('area_uuid', resp.area_uuid);
+  for (const k of ['lat', 'lng', 'accuracy_m', 'heading_deg']) if (e[k] != null) form.append(k, String(e[k]));
+  form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2)));
+  form.append('photo', e.blob, 'photo.jpg');
+  $('save').disabled = true;
+  hint('Sending…');
+  let r, json = null;
+  try {
+    r = await fetch('/web/suggestions', { method: 'POST', body: form, credentials: 'same-origin' });
+    json = await r.json().catch(() => null);
+  } catch {
+    $('save').disabled = false;
+    hint('No signal. Your lines are still here; try again when you have a bar.');
+    return;
+  }
+  $('save').disabled = false;
+  if (r.ok) {
+    setDirty(false);
+    e.suggested = json.state;
+    saveHistoryEntry(e);
+    showIssues(json.issues || [], true);
+    hint('');
+    suggestDone(json.state === 'applied'
+      ? 'Saved. Identify uses these lines now.'
+      : 'Sent. A crag admin will review your lines; once approved, Identify uses them.');
+    return;
+  }
+  hint('');
+  if (json && json.issues) { showIssues(json.issues); return; }
+  const msg = json && json.error ? (json.error.message || json.error) : `HTTP ${r.status}`;
+  showIssues([{ level: 'error', at: '(send)', message: msg }]);
+}
+
 wire();
-loadPhotos().then(() => { if (photos.length) openPhoto(photos[0].id); });
+if (SUGGEST) {
+  $('consent-tick').onchange = (e) => { $('consent-send').disabled = !e.target.checked; };
+  $('consent-cancel').onclick = () => { $('consent').hidden = true; };
+  $('consent-send').onclick = () => { if ($('consent-tick').checked) sendSuggestion(); };
+  startSuggest();
+} else {
+  loadPhotos().then(() => { if (photos.length) openPhoto(photos[0].id); });
+}

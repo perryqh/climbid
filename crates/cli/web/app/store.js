@@ -337,3 +337,30 @@ function reportButton(entry, slot) {
   });
   return b;
 }
+
+// ---- Add or fix lines ----
+
+/**
+ * An "Add or fix lines" link for any answer, match or not: opens the photo in
+ * the one-photo editor at /suggest/. The photo stays on the phone until the
+ * climber says yes to keeping it there. `entry` is a history entry.
+ */
+function linesButton(entry) {
+  const a = document.createElement("a");
+  a.className = "button lines-open";
+  a.href = `/suggest/?h=${encodeURIComponent(entry.id)}`;
+  a.textContent = entry.suggested === "pending" ? "Lines sent for review. Edit again"
+    : entry.suggested === "applied" ? "Lines saved. Edit again"
+    : entry.resp.status === "match" ? "Fix or add lines" : "Add lines";
+  a.addEventListener("click", async (e) => {
+    // The editor reads the photo from the history; without one it can't open.
+    if (!(await store.get("history", entry.id))) {
+      e.preventDefault();
+      a.replaceWith(Object.assign(document.createElement("p"), {
+        className: "muted",
+        textContent: "This browser isn't keeping photos (private mode?), so lines can't be added here.",
+      }));
+    }
+  });
+  return a;
+}

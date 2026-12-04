@@ -159,6 +159,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/identify", post(identify))
         .merge(crate::admin::routes())
         .merge(crate::reports::routes())
+        .merge(crate::suggest::routes())
 }
 
 /// The desk at `/desk/`, when the server has one: editors only. Reads need an
@@ -3428,5 +3429,293 @@ mod tests {
         for html in [IDENTIFY_HTML, HISTORY_HTML] {
             assert!(html.contains("/web/store.js"));
         }
+    }
+
+    // ---- Suggested lines ----
+
+    /// A desk server with captures and suggestions; pending photos go to
+    /// `<dir>/kept/suggestions` when `keep`.
+    fn suggest_server(keep: bool) -> (Desk, PathBuf) {
+        let Desk {
+            _dir,
+            server,
+            app,
+            photos,
+            annotations,
+            captures,
+            cache,
+        } = desk_server_with(true, true);
+        let kept = _dir.path().join("kept").join("suggestions");
+        let s = crate::suggest::Suggestions::open(
+            &_dir.path().join("suggestions.db"),
+            keep.then(|| kept.clone()),
+        )
+        .unwrap();
+        // Rebuild the server around the same folders, now with suggestions.
+        drop(app);
+        let server = Arc::try_unwrap(server).ok().expect("one owner");
+        let server = Arc::new(server.with_suggestions(s).unwrap());
+        let d = Desk {
+            app: crate::serve::app(server.clone()),
+            server,
+            photos,
+            annotations,
+            captures,
+            cache,
+            _dir,
+        };
+        (d, kept)
+    }
+
+    const LINE: &str = r#"[{"climb_uuid": "local:left-crack", "climb_name": "Left Crack",
+        "points": [[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]], "hidden": [[1, 2]]}]"#;
+
+    fn suggest_req(
+        cookie: &str,
+        origin: &str,
+        client: &str,
+        consent: bool,
+        lines: &str,
+        seed: u64,
+    ) -> Request<Body> {
+        // Each client id stands for one photo, taken at one time: the same id
+        // gives the same time, as a retry from the page does.
+        let at = (1_764_806_400_000 + i64::from(client.as_bytes()[client.len() - 1])).to_string();
+        let mut fs = vec![
+            ("client_id", client),
+            ("captured_at_millis", at.as_str()),
+            ("request_id", "3f9c2a7e61b04d0c"),
+            ("answer", "no_match"),
+            ("lines", lines),
+            ("lat", "43.41"),
+            ("lng", "-89.71"),
+        ];
+        if consent {
+            fs.push(("consent", "true"));
+        }
+        let photo = jpeg(seed);
+        let (ct, body) = form(Some(&photo), &fs);
+        Request::post("/web/suggestions")
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, origin)
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    fn files_in(dir: &Path) -> usize {
+        std::fs::read_dir(dir).map_or(0, |d| d.count())
+    }
+
+    #[tokio::test]
+    async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
+        let (d, _) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let (s, h, _) = send(&d.app, get("/suggest/", None)).await;
+        assert!(s.is_redirection(), "{s}");
+        assert_eq!(h[header::LOCATION], APP_HOME);
+        let (s, h, body) = send(&d.app, get("/suggest/", Some(&friend))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains(r#"<body data-mode="suggest">"#));
+        assert!(
+            h[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("blob:")
+        );
+        for asset in ["/suggest/desk.js", "/suggest/desk.css"] {
+            let (s, _, _) = send(&d.app, get(asset, Some(&friend))).await;
+            assert_eq!(s, StatusCode::OK, "{asset}");
+        }
+        // The climb lists the editor needs, for a regular climber too.
+        let (s, _, body) = send(&d.app, get("/suggest/api/climbs?q=crack", Some(&friend))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let (s, _, body) = send(
+            &d.app,
+            get(
+                "/suggest/api/near?lat=43.41&lng=-89.71&on=local:x",
+                Some(&friend),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(json(&body)["areas"].is_array());
+        // ...but not the desk's own.
+        let (s, _, _) = send(&d.app, get("/desk/api/photos", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_climbers_lines_wait_for_review_and_join_identify_once_approved() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+
+        // No consent: refused, and nothing is kept.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0001", false, LINE, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(files_in(&kept), 0);
+        // From another site: refused.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&friend, EVIL, "friend0001", true, LINE, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        // Lines off the photo: refused before anything is written.
+        let bad = LINE.replace("0.9]", "1.9]");
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0001", true, &bad, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(files_in(&kept), 0);
+
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0001", true, LINE, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "pending");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        assert_eq!(files_in(&kept), 1);
+        // Pending: not on the desk, not in identify.
+        assert!(!desk_photo_ids(&d, &crag).await.contains(&id));
+        assert!(index_lines(&d.server).is_empty());
+
+        // Only editors review.
+        let (s, _, _) = send(&d.app, get("/web/suggestions", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let approve = format!("/web/suggestions/{id}/approve");
+        let (s, _, _) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&friend), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK);
+        let row = &json(&body)["suggestions"][0];
+        assert_eq!(row["id"], id.as_str());
+        assert_eq!(row["suggester"], FRIEND);
+        assert_eq!(row["lines"][0]["climb_name"], "Left Crack");
+        let (s, h, _) = send(
+            &d.app,
+            get(&format!("/web/suggestions/{id}/photo"), Some(&crag)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/jpeg");
+
+        let (s, _, _) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(EVIL), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        wait_for_index(&d.server, &["Left Crack"]).await;
+        assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        assert!(
+            d.captures
+                .join("photos")
+                .join(format!("{id}.jpg"))
+                .is_file()
+        );
+        assert!(d.annotations.join(format!("{id}.json")).is_file());
+        // The pending copy is gone, and it can't be approved twice.
+        assert_eq!(files_in(&kept), 0);
+        let (s, _, _) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"][0]["state"], "approved");
+        assert_eq!(json(&body)["suggestions"][0]["decided_by"], CRAG);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_suggestions_photo_is_deleted() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0002", true, LINE, 12),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        // A retry of the same photo changes nothing.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0002", true, LINE, 12),
+        )
+        .await;
+        assert!(s.is_success());
+        assert_eq!(files_in(&kept), 1);
+        let reject = format!("/web/suggestions/{id}/reject");
+        let (s, _, _) = send(
+            &d.app,
+            admin_req("POST", &reject, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(files_in(&kept), 0);
+        assert!(!d.captures.join("photos").join(format!("{id}.jpg")).exists());
+        let (s, _, _) = send(
+            &d.app,
+            get(&format!("/web/suggestions/{id}/photo"), Some(&crag)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(index_lines(&d.server).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_editors_lines_apply_at_once_even_without_a_keep_folder() {
+        let (d, kept) = suggest_server(false);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        // Nowhere to keep a pending photo: regular climbers are turned away.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0003", true, LINE, 13),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        // An editor still needs to say yes to keeping the photo.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&crag, ORIGIN, "crag00001", false, LINE, 13),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&crag, ORIGIN, "crag00001", true, LINE, 13),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "applied");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        wait_for_index(&d.server, &["Left Crack"]).await;
+        assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        assert_eq!(files_in(&kept), 0);
     }
 }

@@ -51,7 +51,7 @@ async function renderDetail(id) {
   document.getElementById("shot").src = objectUrl(e.blob);
   drawAnswer(e.resp, document.getElementById("lines"), document.getElementById("climbs"));
   const slot = document.getElementById("report-slot");
-  slot.replaceChildren();
+  slot.replaceChildren(linesButton(e));
   if (e.resp.status !== "no_coverage") slot.append(reportButton(e, slot));
   document.getElementById("forget").onclick = async () => {
     await store.remove("history", e.id);

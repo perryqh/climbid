@@ -112,12 +112,12 @@ function show(item, resp, secs, dark) {
       sugg.hidden = false;
     }
   }
+  // Anyone can draw or fix the lines on their photo, whatever the answer.
+  const slot = document.getElementById("report-slot");
+  const entry = { ...item, resp };
+  slot.append(linesButton(entry));
   // Flag a wrong answer. A no-coverage answer has nothing to be wrong about.
-  if (resp.status !== "no_coverage") {
-    const slot = document.getElementById("report-slot");
-    const entry = { ...item, resp };
-    slot.append(reportButton(entry, slot));
-  }
+  if (resp.status !== "no_coverage") slot.append(reportButton(entry, slot));
 }
 
 /** Sends `item` and shows the answer. Returns the sendIdentify result's kind. */

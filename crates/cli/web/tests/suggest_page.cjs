@@ -1,0 +1,168 @@
+// Browser test for /suggest/: the desk cut down to the one photo a climber just
+// identified. The photo and the answer come from the phone's identify history
+// (IndexedDB), and nothing is sent until the climber agrees to keep the photo.
+// The server is faked with Playwright routes, so this needs only crates/cli/web.
+//
+//   node crates/cli/web/tests/suggest_page.cjs
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const WEB = path.join(__dirname, '..');
+const ORIGIN = 'http://climbid.test';
+
+// What /web/identify answered: one drawn line (dense, part dashed), one climb with no line.
+const RESP = {
+  request_id: '3f9c2a7e61b04d0c', status: 'match', image: { width: 80, height: 60 },
+  area_uuid: '0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10', area_name: 'Pine Wall', photo_kept: false,
+  climbs: [
+    {
+      climb_uuid: 'c-left', name: 'Left Crack', tier: 'solid',
+      line: {
+        points: Array.from({ length: 11 }, (_, i) => [0.3 + i * 0.01, 0.9 - i * 0.08]),
+        dashed: Array.from({ length: 10 }, (_, i) => i >= 6),
+      },
+    },
+    { climb_uuid: 'c-right', name: 'Right Face', tier: 'legend_only', line: null },
+  ],
+};
+
+async function fakeServer(page, editor) {
+  const s = { posts: [], near: [] };
+  await page.route(`${ORIGIN}/**`, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const p = url.pathname;
+    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (p === '/blank') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>blank</title>' });
+    if (p === '/suggest/') {
+      const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('<body>', '<body data-mode="suggest">');
+      return route.fulfill({ contentType: 'text/html', body: html });
+    }
+    if (p === '/suggest/desk.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
+    if (p === '/suggest/desk.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
+    if (p === '/web/me') return json({ email: 'friend@example.com', role: editor ? 'crag_admin' : 'regular', editor });
+    if (p === '/suggest/api/near') {
+      s.near.push(Object.fromEntries(url.searchParams));
+      return json({
+        area_name: 'Pine Wall',
+        tagged: [{ uuid: 'c-left', name: 'Left Crack' }, { uuid: 'c-right', name: 'Right Face' }],
+        areas: [],
+      });
+    }
+    if (p === '/suggest/api/climbs') return json([]);
+    if (p === '/web/suggestions' && req.method() === 'POST') {
+      s.posts.push(req.postDataBuffer().toString('latin1'));
+      return json({ id: 'web_1_x', state: editor ? 'applied' : 'pending', issues: [] }, 201);
+    }
+    if (p.startsWith('/api/')) return route.fulfill({ status: 500, body: 'the suggest page must not call the desk API: ' + p });
+    return route.fulfill({ status: 404, body: 'not faked: ' + p });
+  });
+  return s;
+}
+
+/** Puts one identify answer, with a small JPEG, in the phone's history. */
+async function seedHistory(page) {
+  await page.goto(`${ORIGIN}/blank`);
+  await page.evaluate(async (resp) => {
+    const c = document.createElement('canvas');
+    c.width = 80; c.height = 60;
+    const g = c.getContext('2d');
+    g.fillStyle = '#887766'; g.fillRect(0, 0, 80, 60);
+    const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9));
+    await new Promise((ok, fail) => {
+      const r = indexedDB.open('climbid-identify', 2);
+      r.onupgradeneeded = () => { r.result.createObjectStore('waiting', { keyPath: 'id' }); r.result.createObjectStore('history', { keyPath: 'id' }); };
+      r.onsuccess = () => {
+        const t = r.result.transaction('history', 'readwrite');
+        t.objectStore('history').put({ id: 'e1', at: 1764806400000, blob, resp, lat: 43.41, lng: -89.71, accuracy_m: 9 });
+        t.oncomplete = ok; t.onerror = fail;
+      };
+      r.onerror = fail;
+    });
+  }, RESP);
+}
+
+async function run(browser, editor) {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const s = await fakeServer(page, editor);
+  await seedHistory(page);
+  await page.goto(`${ORIGIN}/suggest/?h=e1`);
+  await page.waitForFunction(() => document.querySelectorAll('#lines li').length > 0);
+
+  // Only the one photo: no list, no photo admin, no mask or test switches.
+  for (const sel of ['nav#photos', '#photos-toggle', '#photo-props', '#mask-mode', '#role-test']) {
+    assert.equal(await page.locator(sel).isVisible(), false, `${sel} is hidden`);
+  }
+  assert.equal(await page.locator('#save').textContent(), editor ? 'Save' : 'Send for review');
+  // The climb list was asked for this wall, near this photo, with its climbs.
+  assert.equal(s.near[0].area, RESP.area_uuid);
+  assert.equal(s.near[0].on, 'c-left,c-right');
+  assert.equal(s.near[0].lat, '43.41');
+
+  // Identify's line is there to fix, simplified, with its dashed end kept hidden.
+  const sidecar = await page.evaluate(() => cur.sidecar);
+  assert.equal(sidecar.lines.length, 1);
+  const l = sidecar.lines[0];
+  assert.equal(l.climb_uuid, 'c-left');
+  assert.ok(l.points.length >= 2 && l.points.length < 11, `simplified to ${l.points.length} points`);
+  assert.deepEqual(l.points[0], [0.3, 0.9]);
+  // The point where it goes out of sight stays, and the rest is hidden.
+  assert.equal(l.points.length, 3);
+  assert.deepEqual(l.points[1], [0.36, 0.42]);
+  assert.deepEqual(l.hidden, [[1, 2]]);
+  assert.equal(sidecar.photo.width, 80);
+
+  // Save asks first; nothing is sent until the box is ticked and Send pressed.
+  await page.click('#save');
+  assert.equal(await page.locator('#consent').isVisible(), true);
+  assert.equal(await page.locator('#consent-review').isVisible(), !editor);
+  assert.equal(await page.locator('#consent-send').isDisabled(), true);
+  await page.click('#consent-cancel');
+  assert.equal(s.posts.length, 0);
+  await page.click('#save');
+  await page.check('#consent-tick');
+  await page.click('#consent-send');
+  await page.waitForFunction(() => !document.getElementById('suggest-done').hidden);
+  assert.equal(s.posts.length, 1);
+  const body = s.posts[0];
+  const field = (name) => (body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`)) || [])[1];
+  assert.equal(field('consent'), 'true');
+  assert.equal(field('request_id'), RESP.request_id);
+  assert.equal(field('answer'), 'match');
+  assert.equal(field('area_uuid'), RESP.area_uuid);
+  assert.equal(field('captured_at_millis'), '1764806400000');
+  assert.match(field('client_id'), /^[a-z0-9]{12}$/);
+  assert.equal(JSON.parse(field('lines'))[0].climb_uuid, 'c-left');
+  assert.ok(body.includes('name="photo"; filename="photo.jpg"'));
+  const done = await page.locator('#suggest-done').textContent();
+  assert.match(done, editor ? /Identify uses these lines now/ : /crag admin will review/);
+
+  // A resend uses the same id, so the server sees a retry, not a new photo.
+  const id = field('client_id');
+  const kept = await page.evaluate(() => new Promise((ok) => {
+    const r = indexedDB.open('climbid-identify');
+    r.onsuccess = () => { const g = r.result.transaction('history').objectStore('history').get('e1'); g.onsuccess = () => ok(g.result); };
+  }));
+  assert.equal(kept.suggestId, id);
+  assert.equal(kept.suggested, editor ? 'applied' : 'pending');
+
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await run(browser, false);
+    await run(browser, true);
+    console.log('suggest page: ok');
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => { console.error(e); process.exit(1); });

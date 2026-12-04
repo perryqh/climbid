@@ -59,3 +59,5 @@ jobs:
         run: node crates/cli/web/tests/desk_touch.cjs
       - name: Desk photo name, delete and restore tests
         run: node crates/cli/web/tests/desk_photos.cjs
+      - name: Suggest page (one photo, consent before sending) tests
+        run: node crates/cli/web/tests/suggest_page.cjs
