@@ -125,6 +125,8 @@ async function run(browser, editor) {
   assert.equal(await page.locator('#consent-send').isDisabled(), true);
   await page.click('#consent-cancel');
   assert.equal(s.posts.length, 0);
+  // The editor run moves Left Crack's start; the other run leaves Identify's line alone.
+  if (editor) await page.evaluate(() => { cur.sidecar.lines[0].points[0] = [0.31, 0.88]; });
   await page.click('#save');
   await page.check('#consent-tick');
   await page.click('#consent-send');
@@ -135,6 +137,8 @@ async function run(browser, editor) {
   assert.equal(field('consent'), 'true');
   assert.equal(field('request_id'), RESP.request_id);
   assert.equal(field('answer'), 'match');
+  // Only lines the climber changed count; an untouched guess is not among them.
+  assert.equal(field('edited'), editor ? 'c-left' : '');
   assert.equal(field('area_uuid'), RESP.area_uuid);
   assert.equal(field('captured_at_millis'), '1764806400000');
   assert.match(field('client_id'), /^[a-z0-9]{12}$/);

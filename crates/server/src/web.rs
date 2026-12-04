@@ -3595,6 +3595,19 @@ pub(crate) mod tests {
         lines: &str,
         seed: u64,
     ) -> Request<Body> {
+        suggest_req_with(cookie, origin, client, consent, lines, seed, &[])
+    }
+
+    /// As [`suggest_req`], with more form fields.
+    fn suggest_req_with(
+        cookie: &str,
+        origin: &str,
+        client: &str,
+        consent: bool,
+        lines: &str,
+        seed: u64,
+        more: &[(&str, &str)],
+    ) -> Request<Body> {
         // Each client id stands for one photo, taken at one time: the same id
         // gives the same time, as a retry from the page does.
         let at = (1_764_806_400_000 + i64::from(client.as_bytes()[client.len() - 1])).to_string();
@@ -3610,6 +3623,7 @@ pub(crate) mod tests {
         if consent {
             fs.push(("consent", "true"));
         }
+        fs.extend_from_slice(more);
         let photo = jpeg(seed);
         let (ct, body) = form(Some(&photo), &fs);
         Request::post("/web/suggestions")
@@ -4609,5 +4623,75 @@ pub(crate) mod tests {
             theirs,
             "resolved ones too, still only theirs"
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_lines_a_climber_changed_are_redrawn_on_other_photos() {
+        // The climber's photo shows the same rock as "wall".
+        let (d, _) = suggest_server_over(true, &[("wall", 7)]);
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        draw(
+            &d,
+            &crag,
+            "wall",
+            &[("Left Crack", 0.3), ("Right Face", 0.6)],
+        )
+        .await;
+        wait_until("wall in the index", || {
+            d.server.index.read().unwrap().references.len() == 1
+        })
+        .await;
+
+        // Identify drew both climbs on the climber's photo, Right Face a little off.
+        // The climber fixed Left Crack only and sent both.
+        let both = r#"[
+            {"climb_uuid": "local:left-crack", "climb_name": "Left Crack",
+             "points": [[0.5, 0.9], [0.55, 0.5], [0.6, 0.1]]},
+            {"climb_uuid": "local:right-face", "climb_name": "Right Face",
+             "points": [[0.7, 0.9], [0.75, 0.5], [0.8, 0.1]]}]"#;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(
+                &friend,
+                ORIGIN,
+                "friend0009",
+                true,
+                both,
+                7,
+                &[("edited", "local:left-crack,local:not-on-the-photo")],
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        // The review list says which lines the climber changed.
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        assert_eq!(
+            json(&body)["suggestions"][0]["edited"],
+            serde_json::json!(["local:left-crack"])
+        );
+
+        let approve = format!("/web/suggestions/{id}/approve");
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        wait_until("wall's Left Crack to follow the fix", || {
+            saved_lines(&d, "wall")[0].1[0][0] > 0.45
+        })
+        .await;
+        // Give a wrong spread of Right Face every chance to land, then check it didn't.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let wall = saved_lines(&d, "wall");
+        assert_eq!(
+            wall.iter().find(|l| l.0 == "Right Face").unwrap().1,
+            vec![[0.6, 0.9], [0.6 + 0.05, 0.5], [0.6 + 0.1, 0.1]],
+            "Identify's untouched guess must not overwrite the wall's own line"
+        );
+        // The new reference keeps both lines as sent.
+        assert_eq!(saved_lines(&d, &id).len(), 2);
     }
 }

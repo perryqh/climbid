@@ -123,9 +123,23 @@ function suggestionRow(s) {
       climbs: s.lines.map((l) => {
         const dashed = l.points.slice(1).map(() => false);
         for (const [a, b] of l.hidden || []) for (let i = a; i < b; i++) dashed[i] = true;
-        return { climb_uuid: l.climb_uuid, name: l.climb_name, tier: "solid", line: { points: l.points, dashed } };
+        // Lines the climber left as Identify drew them are guesses: shown dashed,
+        // kept on the photo, but not redrawn on other photos.
+        const guess = s.edited && !s.edited.includes(l.climb_uuid);
+        return {
+          climb_uuid: l.climb_uuid,
+          name: guess ? `${l.climb_name} (Identify's guess, not changed)` : l.climb_name,
+          tier: guess ? "dashed" : "solid",
+          line: { points: l.points, dashed },
+        };
       }),
     }, svg, list);
+    if (s.edited) {
+      const n = s.edited.length;
+      li.append(el("p", { className: "muted", textContent: n
+        ? `The climber drew or changed ${n} line${n === 1 ? "" : "s"}. Approving redraws only ${n === 1 ? "that climb" : "those climbs"} on other photos.`
+        : "The climber didn't change any line. Approving adds the photo as a reference, but redraws nothing on other photos." }));
+    }
     li.append(el("div", { className: "photo-wrap" }, img, svg), list);
     const ok = el("button", { type: "button", className: "button primary", textContent: "Approve" });
     ok.addEventListener("click", () => decide(s.id, "approve"));
