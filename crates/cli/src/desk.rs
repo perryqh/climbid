@@ -616,6 +616,16 @@ impl State {
         }
     }
 
+    /// The saved sidecar of photo `id`, if it has a readable one.
+    pub fn sidecar(&self, id: &str) -> Option<Sidecar> {
+        self.read_sidecar(id).ok().flatten()
+    }
+
+    /// The file of photo `id`, while it's on the desk.
+    pub fn photo_path(&self, id: &str) -> Option<PathBuf> {
+        self.folder().photos.get(id).map(|e| e.path.clone())
+    }
+
     /// Checks `lines` as a sidecar for a photo that isn't on the desk yet.
     pub fn check_lines(
         &self,

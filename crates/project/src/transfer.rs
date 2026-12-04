@@ -164,6 +164,9 @@ pub struct Projected {
     pub points: Vec<P2>,
     /// Per segment between consecutive points: drawn dashed (hidden in the reference, or unsupported).
     pub dashed: Vec<bool>,
+    /// Per segment: hidden in the reference line itself (behind an arete, over a roof).
+    #[serde(skip)]
+    pub hidden: Vec<bool>,
     pub tier: Tier,
     pub method: Method,
     /// Matches near the line, and how many of them the chosen homography explains.
@@ -305,10 +308,11 @@ pub fn project_line(line: &Line, g: &PairGeometry, p: &Params) -> Option<Project
         }
         seg_hidden
     };
+    let seg_hidden: Vec<bool> = (0..pts.len().saturating_sub(1))
+        .map(|i| hidden[dense[i].1.min(hidden.len() - 1)])
+        .collect();
     let dashed: Vec<bool> = (0..pts.len().saturating_sub(1))
-        .map(|i| {
-            hidden[dense[i].1.min(hidden.len() - 1)] || !(supported_pt[i] && supported_pt[i + 1])
-        })
+        .map(|i| seg_hidden[i] || !(supported_pt[i] && supported_pt[i + 1]))
         .collect();
 
     let inliers = inlier_idx.len();
@@ -325,6 +329,7 @@ pub fn project_line(line: &Line, g: &PairGeometry, p: &Params) -> Option<Project
         climb_name: line.climb_name.clone(),
         points: pts.iter().map(|&q| to_norm(q, g.b_size)).collect(),
         dashed,
+        hidden: seg_hidden,
         tier,
         method,
         corridor_matches: near.len(),

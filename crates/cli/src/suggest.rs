@@ -526,6 +526,7 @@ async fn create(
 
     if who.can_edit() {
         let issues = apply(&st, f.capture, photo, lines).await?;
+        tokio::spawn(spread(st.clone(), id.clone()));
         eprintln!("suggest {id}: applied by an editor");
         return Ok((
             StatusCode::CREATED,
@@ -614,7 +615,8 @@ fn targets(st: &Server, area: Option<&str>, lines: &[Line]) -> Vec<Target> {
 }
 
 /// Makes the photo a reference photo with these lines: saved like a capture, then
-/// its sidecar like a desk save, which swaps it into the live index.
+/// its sidecar like a desk save, which swaps it into the live index. The caller
+/// then runs [`spread`], so these lines win over older ones for the same climbs.
 async fn apply(
     st: &Server,
     capture: NewCapture,
@@ -662,6 +664,196 @@ async fn apply(
         )),
         Err(e) => Err(ApiError::internal(e)),
     }
+}
+
+/// What [`spread`] did on one reference photo, for one climb.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spread {
+    pub photo: String,
+    pub climb: String,
+    /// "redrawn", "set_aside" or "kept" (couldn't be placed, but it was the
+    /// photo's only line, and a photo without lines drops out of matching).
+    pub what: &'static str,
+}
+
+/// Canonical lines: the lines just approved on photo `id` win. Each of its climbs
+/// is redrawn on every other reference photo that has a line for it, by carrying
+/// the new line across the way identify does. Where that can't be done, the old
+/// line is set aside and a report tells the crag admins. Earlier versions of
+/// every sidecar changed are kept in `.history/`.
+pub async fn spread(st: Arc<Server>, id: String) -> Vec<Spread> {
+    let Ok(permit) = st.slots.clone().acquire_owned().await else {
+        return vec![];
+    };
+    let st2 = st.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        spread_now(&st2, &id)
+    })
+    .await;
+    match out {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            eprintln!("canonical lines: {e:#}");
+            vec![]
+        }
+        Err(e) => {
+            eprintln!("canonical lines: {e}");
+            vec![]
+        }
+    }
+}
+
+fn spread_now(st: &Server, id: &str) -> Result<Vec<Spread>> {
+    use climbid_engine_project::canonical::{Carried, carry};
+    use climbid_engine_project::identify::Reference;
+    let (Some(desk), Some(cache)) = (st.desk.as_ref(), st.cache.as_ref()) else {
+        return Ok(vec![]);
+    };
+    let (Some(sidecar), Some(path)) = (desk.sidecar(id), desk.photo_path(id)) else {
+        return Ok(vec![]);
+    };
+    let Some(from) = Reference::load(id, &path, sidecar, cache)? else {
+        return Ok(vec![]);
+    };
+    let approved: Vec<&Line> = from
+        .sidecar
+        .lines
+        .iter()
+        .filter(|l| l.points.len() >= 2)
+        .collect();
+    // Carry the lines onto each other reference photo that has one of these climbs.
+    let mut plans: Vec<(String, Vec<(String, Carried)>)> = Vec::new();
+    {
+        let ix = st.index.read().unwrap_or_else(|e| e.into_inner());
+        for r in ix.references.iter().filter(|r| r.id != id) {
+            let shared: Vec<&Line> = approved
+                .iter()
+                .copied()
+                .filter(|a| r.sidecar.lines.iter().any(|l| l.climb_uuid == a.climb_uuid))
+                .collect();
+            if shared.is_empty() {
+                continue;
+            }
+            let carried = carry(&from.features, &r.features, &shared, &st.params);
+            plans.push((
+                r.id.clone(),
+                shared
+                    .iter()
+                    .map(|l| l.climb_uuid.clone())
+                    .zip(carried)
+                    .collect(),
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    for (photo, carried) in plans {
+        // The sidecar as saved now, not as the index last read it.
+        let Some(current) = desk.sidecar(&photo) else {
+            continue;
+        };
+        let drawn = |l: &Line| l.points.len() >= 2;
+        let unplaced = |l: &Line| {
+            carried
+                .iter()
+                .any(|(c, x)| *c == l.climb_uuid && *x == Carried::Unplaced)
+        };
+        // Setting every line aside would take the photo out of matching altogether.
+        let keep_unplaced = current.lines.iter().filter(|l| drawn(l)).all(unplaced);
+        let mut lines = Vec::new();
+        for l in current.lines {
+            match carried.iter().find(|(c, _)| *c == l.climb_uuid) {
+                None => lines.push(l),
+                Some((_, Carried::Redrawn(new))) => {
+                    out.push(Spread {
+                        photo: photo.clone(),
+                        climb: l.climb_uuid.clone(),
+                        what: "redrawn",
+                    });
+                    lines.push(new.clone());
+                }
+                Some((_, Carried::Unplaced)) if keep_unplaced => {
+                    out.push(Spread {
+                        photo: photo.clone(),
+                        climb: l.climb_uuid.clone(),
+                        what: "kept",
+                    });
+                    lines.push(l);
+                }
+                Some((_, Carried::Unplaced)) => out.push(Spread {
+                    photo: photo.clone(),
+                    climb: l.climb_uuid.clone(),
+                    what: "set_aside",
+                }),
+            }
+        }
+        if out.iter().any(|s| s.photo == photo && s.what != "kept") {
+            match desk.save_lines(&photo, lines) {
+                Ok(Ok(_)) => {}
+                Ok(Err(issues)) => {
+                    eprintln!("canonical lines: {photo} refused: {issues:?}");
+                    out.retain(|s| s.photo != photo);
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("canonical lines: {photo}: {e}");
+                    out.retain(|s| s.photo != photo);
+                    continue;
+                }
+            }
+        }
+        eprintln!("canonical lines from {id}: {photo} updated");
+    }
+    // Tell the crag admins about every line that couldn't follow.
+    if let Some(reports) = &st.reports {
+        let pack = desk.pack();
+        for s in out.iter().filter(|s| s.what != "redrawn") {
+            let name = pack
+                .and_then(|p| p.climbs.get(&s.climb))
+                .map(|c| c.name.clone())
+                .or_else(|| {
+                    approved
+                        .iter()
+                        .find(|l| l.climb_uuid == s.climb)
+                        .map(|l| l.climb_name.clone())
+                })
+                .unwrap_or_else(|| s.climb.clone());
+            let note = if s.what == "kept" {
+                format!(
+                    "{name} was corrected on photo {id}, but that line couldn't be carried onto photo {} \
+                     (the two photos don't match well enough). Its old line is still in use because it's \
+                     that photo's only line. Check it on the desk.",
+                    s.photo
+                )
+            } else {
+                format!(
+                    "{name} was corrected on photo {id}, but that line couldn't be carried onto photo {} \
+                     (the two photos don't match well enough), so its old line there was set aside. \
+                     Redraw it on the desk if that photo shows the climb; the old line is in its history.",
+                    s.photo
+                )
+            };
+            let r = crate::reports::NewReport {
+                reporter: crate::reports::CLIMBID.into(),
+                request_id: s.photo.clone(),
+                what: if s.what == "kept" {
+                    crate::reports::LINE_KEPT
+                } else {
+                    crate::reports::LINE_SET_ASIDE
+                }
+                .into(),
+                note,
+                status: "match".into(),
+                area_uuid: desk.sidecar(&s.photo).and_then(|sc| sc.photo.area_uuid),
+                climbs: vec![s.climb.clone()],
+                ..Default::default()
+            };
+            if let Err(e) = reports.add(&r, None) {
+                eprintln!("canonical lines: report: {e:#}");
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Crag admins and super admins. Reads don't need our `Origin`; writes do.
@@ -762,6 +954,7 @@ async fn approve(
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("the suggestion's photo is missing"))?;
     apply(&st, pending.capture, photo, pending.lines).await?;
+    tokio::spawn(spread(st.clone(), id.clone()));
     suggestions
         .decide(&id, &by, "approved")
         .map_err(ApiError::internal)?;

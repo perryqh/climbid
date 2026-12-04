@@ -1978,11 +1978,18 @@ mod tests {
 
     /// As [`desk_server`], with the capture page's store too when `with_captures`.
     fn desk_server_with(with_desk: bool, with_captures: bool) -> Desk {
+        desk_server_photos(with_desk, with_captures, &[("wall", 7)])
+    }
+
+    /// As [`desk_server_with`], over these photos: (id, texture seed).
+    fn desk_server_photos(with_desk: bool, with_captures: bool, files: &[(&str, u64)]) -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         let annotations = dir.path().join("annotations");
         std::fs::create_dir_all(&photos).unwrap();
-        std::fs::write(photos.join("wall.jpg"), jpeg(7)).unwrap();
+        for (id, seed) in files {
+            std::fs::write(photos.join(format!("{id}.jpg")), jpeg(*seed)).unwrap();
+        }
         let accounts = test_accounts();
         let s = Server::new(
             Index { references: vec![] },
@@ -3436,6 +3443,10 @@ mod tests {
     /// A desk server with captures and suggestions; pending photos go to
     /// `<dir>/kept/suggestions` when `keep`.
     fn suggest_server(keep: bool) -> (Desk, PathBuf) {
+        suggest_server_over(keep, &[("wall", 7)])
+    }
+
+    fn suggest_server_over(keep: bool, files: &[(&str, u64)]) -> (Desk, PathBuf) {
         let Desk {
             _dir,
             server,
@@ -3444,7 +3455,7 @@ mod tests {
             annotations,
             captures,
             cache,
-        } = desk_server_with(true, true);
+        } = desk_server_photos(true, true, files);
         let kept = _dir.path().join("kept").join("suggestions");
         let s = crate::suggest::Suggestions::open(
             &_dir.path().join("suggestions.db"),
@@ -3454,7 +3465,14 @@ mod tests {
         // Rebuild the server around the same folders, now with suggestions.
         drop(app);
         let server = Arc::try_unwrap(server).ok().expect("one owner");
-        let server = Arc::new(server.with_suggestions(s).unwrap());
+        let reports = crate::reports::Reports::open(&_dir.path().join("reports.db"), None).unwrap();
+        let server = Arc::new(
+            server
+                .with_suggestions(s)
+                .unwrap()
+                .with_reports(reports)
+                .unwrap(),
+        );
         let d = Desk {
             app: crate::serve::app(server.clone()),
             server,
@@ -3717,5 +3735,140 @@ mod tests {
         wait_for_index(&d.server, &["Left Crack"]).await;
         assert!(desk_photo_ids(&d, &crag).await.contains(&id));
         assert_eq!(files_in(&kept), 0);
+    }
+
+    /// Draws `lines` (name, x) on desk photo `id` and saves it.
+    async fn draw(d: &Desk, cookie: &str, id: &str, lines: &[(&str, f64)]) {
+        let (s, _, body) = send(
+            &d.app,
+            get(&format!("/desk/api/photos/{id}/annotation"), Some(cookie)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let mut sc = json(&body)["sidecar"].clone();
+        sc["lines"] = lines
+            .iter()
+            .map(|(name, x)| {
+                serde_json::json!({
+                    "climb_uuid": format!("local:{}", name.to_lowercase().replace(' ', "-")),
+                    "climb_name": name,
+                    "points": [[x, 0.9], [x + 0.05, 0.5], [x + 0.1, 0.1]]
+                })
+            })
+            .collect();
+        let mut req = desk_put(Some(cookie), Some(ORIGIN), sc.to_string());
+        *req.uri_mut() = format!("/desk/api/photos/{id}/annotation").parse().unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+    }
+
+    fn saved_lines(d: &Desk, id: &str) -> Vec<(String, Vec<[f64; 2]>)> {
+        let text = std::fs::read_to_string(d.annotations.join(format!("{id}.json"))).unwrap();
+        climbid_engine_topo::format::Sidecar::from_json(&text)
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| (l.climb_name, l.points))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_approved_line_is_redrawn_on_the_walls_other_photos_or_set_aside() {
+        // "wall" and the climber's photo show the same rock; "other" and "lonely" don't.
+        let (d, _) = suggest_server_over(true, &[("wall", 7), ("other", 99), ("lonely", 55)]);
+        let crag = signed_in(&d.app, CRAG).await;
+        draw(
+            &d,
+            &crag,
+            "wall",
+            &[("Left Crack", 0.3), ("Right Face", 0.6)],
+        )
+        .await;
+        draw(&d, &crag, "other", &[("Left Crack", 0.2), ("Pine", 0.7)]).await;
+        draw(&d, &crag, "lonely", &[("Left Crack", 0.4)]).await;
+        for _ in 0..600 {
+            if d.server.index.read().unwrap().references.len() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(d.server.index.read().unwrap().references.len(), 3);
+
+        // A crag admin fixes Left Crack from Identify, on a photo of the same rock as "wall".
+        let fixed = r#"[{"climb_uuid": "local:left-crack", "climb_name": "Left Crack",
+            "points": [[0.5, 0.9], [0.55, 0.5], [0.6, 0.1]]}]"#;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&crag, ORIGIN, "crag00002", true, fixed, 7),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+
+        // "wall": Left Crack now follows the fix; Right Face is untouched.
+        let mut wall = vec![];
+        for _ in 0..1200 {
+            wall = saved_lines(&d, "wall");
+            if wall[0].1[0][0] > 0.45 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let left = &wall.iter().find(|l| l.0 == "Left Crack").unwrap().1;
+        let (a, b) = (left[0], left[left.len() - 1]);
+        assert!(
+            (a[0] - 0.5).abs() < 0.02 && (a[1] - 0.9).abs() < 0.02,
+            "{left:?}"
+        );
+        assert!(
+            (b[0] - 0.6).abs() < 0.02 && (b[1] - 0.1).abs() < 0.02,
+            "{left:?}"
+        );
+        assert_eq!(
+            wall.iter().find(|l| l.0 == "Right Face").unwrap().1,
+            vec![[0.6, 0.9], [0.65, 0.5], [0.7, 0.1]]
+        );
+        // The version before is in the history.
+        let history = std::fs::read_dir(d.annotations.join(crate::desk::HISTORY_DIR))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("wall.")
+            })
+            .count();
+        assert!(history >= 1);
+
+        // "other" doesn't match: its Left Crack is set aside, Pine stays.
+        let other: Vec<String> = saved_lines(&d, "other").into_iter().map(|l| l.0).collect();
+        assert_eq!(other, vec!["Pine".to_string()]);
+        // "lonely" doesn't match either, but Left Crack is its only line: kept, so the
+        // photo still helps matching.
+        let lonely: Vec<String> = saved_lines(&d, "lonely").into_iter().map(|l| l.0).collect();
+        assert_eq!(lonely, vec!["Left Crack".to_string()]);
+
+        // Both are flagged for the crag admins.
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&crag))).await;
+        let mut flags: Vec<(String, String)> = json(&body)["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                assert_eq!(r["reporter"], crate::reports::CLIMBID);
+                (
+                    r["request_id"].as_str().unwrap().to_string(),
+                    r["what"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        flags.sort();
+        assert_eq!(
+            flags,
+            vec![
+                ("lonely".into(), crate::reports::LINE_KEPT.into()),
+                ("other".into(), crate::reports::LINE_SET_ASIDE.into()),
+            ]
+        );
     }
 }

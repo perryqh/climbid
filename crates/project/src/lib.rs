@@ -1,3 +1,4 @@
+pub mod canonical;
 pub mod eval;
 pub mod eval_identify;
 pub mod features;
