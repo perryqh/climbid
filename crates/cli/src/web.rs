@@ -930,6 +930,7 @@ mod tests {
         let (s, _, landing) = send(&app, get("/", None)).await;
         assert_eq!(s, StatusCode::OK);
         assert!(landing.contains("Point your phone at the rock. See every climb."));
+        assert!(!landing.contains("Android"), "the web app is the product now");
         assert!(
             !landing.contains("google-button"),
             "no sign-in on the landing page"
