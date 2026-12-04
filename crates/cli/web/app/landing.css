@@ -9,7 +9,7 @@
   --terra-dark: #9a3a20;
   --focus: #2b5d4a;
   --shadow: 0 18px 40px rgba(28, 25, 21, 0.08);
-  --loop: 8s;
+  --loop: 10s;
   --radius: 22px;
   --serif: ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
   --sans: "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
@@ -116,110 +116,224 @@ nav a:not(.btn):hover { color: var(--ink); }
 }
 .hero-art svg { width: 100%; height: auto; }
 
-/* animation */
-.pose-idle   { animation: fade-idle   var(--loop) linear infinite; }
-.pose-photo  { animation: fade-photo  var(--loop) linear infinite; }
-.pose-point  { animation: fade-point  var(--loop) linear infinite; }
-.q-bubble    { animation: bubble      var(--loop) ease infinite; transform-box: fill-box; transform-origin: 70% 90%; }
-.viewfinder  { animation: finder      var(--loop) ease infinite; }
-.flash       { animation: flash       var(--loop) linear infinite; }
-.phone-glow  { animation: glow        var(--loop) linear infinite; }
+/* animation: one 10s loop.
+   0-12%   the climber looks at a blank wall
+   13-24%  raises the phone, the viewfinder frames the wall, shutter
+   25-38%  location pin, a scan sweeps the frame, the wall is named
+   40-58%  route lines draw bottom to top, each tag pops in after its line
+   55-95%  the climber points at Birch Tree Crack
+   88-100% everything clears and the loop starts over on the same frame */
+.pose-idle, .pose-photo, .pose-point,
+.q-bubble, .viewfinder, .flash, .phone-glow, .scan, .match-dot,
+.chip-gps, .chip-wall, .pin-ring, .route-halo, .route, .tag, .tag-emph {
+  animation-duration: var(--loop);
+  animation-iteration-count: infinite;
+  animation-timing-function: ease;
+}
+.pose-idle  { animation-name: pose-idle; }
+.pose-photo { animation-name: pose-photo; }
+.pose-point { animation-name: pose-point; }
+.q-bubble   { animation-name: bubble; transform-box: fill-box; transform-origin: 30% 100%; }
+.viewfinder { animation-name: finder; transform-box: fill-box; transform-origin: center; }
+.flash      { animation-name: flash; animation-timing-function: linear; }
+.phone-glow { animation-name: glow; animation-timing-function: linear; }
+.scan       { animation-name: scan; animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1); }
+.match-dot  { animation-name: match-dot; transform-box: fill-box; transform-origin: center; opacity: 0; }
+.chip-gps   { animation-name: chip-gps; transform-box: fill-box; transform-origin: left center; opacity: 0; }
+.chip-wall  { animation-name: chip-wall; transform-box: fill-box; transform-origin: left center; opacity: 0; }
+.pin-ring   { animation-name: pin-ring; transform-box: fill-box; transform-origin: center; opacity: 0; }
 .route-halo, .route {
   fill: none; stroke-linecap: round; stroke-linejoin: round;
   stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0;
+  animation-timing-function: cubic-bezier(0.55, 0, 0.35, 1);
 }
-.route-a, .halo-a { animation: draw-a var(--loop) ease-in-out infinite; }
-.route-b, .halo-b { animation: draw-b var(--loop) ease-in-out infinite; }
-.route-c, .halo-c { animation: draw-c var(--loop) ease-in-out infinite; }
-.route-d, .halo-d { animation: draw-d var(--loop) ease-in-out infinite; }
-.tag { animation: tag-in var(--loop) ease infinite; transform-box: fill-box; transform-origin: left center; opacity: 0; }
+.route-a { animation-name: draw-a; }
+.halo-a { animation-name: halo-a; }
+.route-b { animation-name: draw-b; }
+.halo-b { animation-name: halo-b; }
+.route-c { animation-name: draw-c; }
+.halo-c { animation-name: halo-c; }
+.route-d { animation-name: draw-d; }
+.halo-d { animation-name: halo-d; }
+.tag { transform-box: fill-box; transform-origin: left center; opacity: 0; }
 .tag-a { animation-name: tag-a; }
 .tag-b { animation-name: tag-b; }
 .tag-c { animation-name: tag-c; }
 .tag-d { animation-name: tag-d; }
-.tag-emph { animation: tag-emph var(--loop) ease infinite; transform-box: fill-box; transform-origin: center; }
+.tag-emph { animation-name: tag-emph; transform-box: fill-box; transform-origin: left center; }
+.match-dot:nth-of-type(1) { animation-delay: calc(var(--loop) * 0.018); }
+.match-dot:nth-of-type(2) { animation-delay: calc(var(--loop) * 0.022); }
+.match-dot:nth-of-type(3) { animation-delay: calc(var(--loop) * 0.041); }
+.match-dot:nth-of-type(4) { animation-delay: calc(var(--loop) * 0.070); }
+.match-dot:nth-of-type(5) { animation-delay: calc(var(--loop) * 0.083); }
+.match-dot:nth-of-type(6) { animation-delay: calc(var(--loop) * 0.103); }
 
-@keyframes fade-idle {
-  0%, 18% { opacity: 1; } 24%, 100% { opacity: 0; }
+/* Poses cut (100ms) rather than cross-fade, with a small settle so each reads as a move. */
+@keyframes pose-idle {
+  0%, 12% { opacity: 1; transform: none; }
+  12.5%, 95.5% { opacity: 0; }
+  96% { opacity: 1; transform: translateY(3px); }
+  99%, 100% { opacity: 1; transform: none; }
 }
-@keyframes fade-photo {
-  0%, 18% { opacity: 0; } 24%, 64% { opacity: 1; } 70%, 100% { opacity: 0; }
+@keyframes pose-photo {
+  0%, 12% { opacity: 0; transform: translateY(4px); }
+  12.5% { opacity: 1; transform: translateY(4px); }
+  15% { transform: translateY(-2px); }
+  17%, 54.5% { opacity: 1; transform: none; }
+  55%, 100% { opacity: 0; }
 }
-@keyframes fade-point {
-  0%, 64% { opacity: 0; } 70%, 93% { opacity: 1; } 100% { opacity: 0; }
+@keyframes pose-point {
+  0%, 54.5% { opacity: 0; transform: translateX(-4px); }
+  55% { opacity: 1; transform: translateX(-4px); }
+  58%, 95.5% { opacity: 1; transform: none; }
+  96%, 100% { opacity: 0; }
 }
 @keyframes bubble {
-  0%, 4% { opacity: 0; transform: translateY(8px) scale(0.86); }
-  10%, 18% { opacity: 1; transform: translateY(0) scale(1); }
-  22%, 100% { opacity: 0; transform: translateY(-6px) scale(0.9); }
+  0%, 2% { opacity: 0; transform: translateY(8px) scale(0.7); }
+  5% { opacity: 1; transform: translateY(-2px) scale(1.06); }
+  7%, 10% { opacity: 1; transform: none; }
+  12%, 100% { opacity: 0; transform: translateY(-6px) scale(0.9); }
 }
 @keyframes finder {
-  0%, 26% { opacity: 0; }
-  32%, 62% { opacity: 1; }
-  68%, 100% { opacity: 0; }
+  0%, 15% { opacity: 0; transform: scale(1.08); }
+  18% { opacity: 1; transform: scale(0.99); }
+  20%, 39% { opacity: 1; transform: none; }
+  43%, 100% { opacity: 0; transform: scale(1.02); }
 }
 @keyframes flash {
-  0%, 33.5% { opacity: 0; } 35% { opacity: 0.9; } 38%, 100% { opacity: 0; }
+  0%, 22% { opacity: 0; } 22.6% { opacity: 0.85; } 25.5%, 100% { opacity: 0; }
 }
 @keyframes glow {
-  0%, 24% { opacity: 0; } 28%, 64% { opacity: 0.9; } 70%, 100% { opacity: 0; }
+  0%, 14% { opacity: 0; } 17%, 54% { opacity: 0.9; } 55%, 100% { opacity: 0; }
+}
+@keyframes scan {
+  0%, 25% { opacity: 0; transform: translateY(0); }
+  26% { opacity: 1; }
+  36% { opacity: 1; }
+  37%, 100% { opacity: 0; transform: translateY(258px); }
+}
+@keyframes match-dot {
+  0%, 25% { opacity: 0; transform: scale(0.2); }
+  26% { opacity: 1; transform: scale(1.5); }
+  28%, 38% { opacity: 1; transform: none; }
+  41%, 100% { opacity: 0; transform: none; }
+}
+@keyframes chip-gps {
+  0%, 24% { opacity: 0; transform: translateY(6px) scale(0.92); }
+  26%, 37% { opacity: 1; transform: none; }
+  38.5%, 100% { opacity: 0; transform: none; }
+}
+@keyframes chip-wall {
+  0%, 37% { opacity: 0; transform: scale(0.94); }
+  39% { opacity: 1; transform: scale(1.03); }
+  41%, 88% { opacity: 1; transform: none; }
+  91%, 100% { opacity: 0; transform: none; }
+}
+@keyframes pin-ring {
+  0%, 26% { opacity: 0; transform: scale(0.6); }
+  26.5% { opacity: 0.7; transform: scale(0.6); }
+  31% { opacity: 0; transform: scale(2.2); }
+  31.5% { opacity: 0.7; transform: scale(0.6); }
+  36%, 100% { opacity: 0; transform: scale(2.2); }
 }
 @keyframes draw-a {
-  0%, 37% { stroke-dashoffset: 1; opacity: 0; }
-  38% { stroke-dashoffset: 1; opacity: 1; }
-  50%, 92% { stroke-dashoffset: 0; opacity: 1; }
-  96%, 100% { stroke-dashoffset: 1; opacity: 0; }
+  0%, 40% { stroke-dashoffset: 1; opacity: 0; stroke-width: 4.6; }
+  40.2% { stroke-dashoffset: 1; opacity: 1; }
+  48% { stroke-dashoffset: 0; opacity: 1; stroke-width: 4.6; }
+  62%, 82% { stroke-width: 6.4; }
+  86% { stroke-width: 4.6; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes halo-a {
+  0%, 40% { stroke-dashoffset: 1; opacity: 0; stroke-width: 8; }
+  40.2% { stroke-dashoffset: 1; opacity: 1; }
+  48% { stroke-dashoffset: 0; opacity: 1; stroke-width: 8; }
+  62%, 82% { stroke-width: 10.5; }
+  86% { stroke-width: 8; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
 }
 @keyframes draw-b {
-  0%, 41% { stroke-dashoffset: 1; opacity: 0; }
-  42% { stroke-dashoffset: 1; opacity: 1; }
-  54%, 92% { stroke-dashoffset: 0; opacity: 1; }
-  96%, 100% { stroke-dashoffset: 1; opacity: 0; }
+  0%, 43% { stroke-dashoffset: 1; opacity: 0; stroke-width: 4.6; }
+  43.2% { stroke-dashoffset: 1; opacity: 1; }
+  51% { stroke-dashoffset: 0; opacity: 1; stroke-width: 4.6; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes halo-b {
+  0%, 43% { stroke-dashoffset: 1; opacity: 0; stroke-width: 8; }
+  43.2% { stroke-dashoffset: 1; opacity: 1; }
+  51% { stroke-dashoffset: 0; opacity: 1; stroke-width: 8; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
 }
 @keyframes draw-c {
-  0%, 45% { stroke-dashoffset: 1; opacity: 0; }
-  46% { stroke-dashoffset: 1; opacity: 1; }
-  58%, 92% { stroke-dashoffset: 0; opacity: 1; }
-  96%, 100% { stroke-dashoffset: 1; opacity: 0; }
+  0%, 46% { stroke-dashoffset: 1; opacity: 0; stroke-width: 4.6; }
+  46.2% { stroke-dashoffset: 1; opacity: 1; }
+  54% { stroke-dashoffset: 0; opacity: 1; stroke-width: 4.6; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes halo-c {
+  0%, 46% { stroke-dashoffset: 1; opacity: 0; stroke-width: 8; }
+  46.2% { stroke-dashoffset: 1; opacity: 1; }
+  54% { stroke-dashoffset: 0; opacity: 1; stroke-width: 8; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
 }
 @keyframes draw-d {
-  0%, 49% { stroke-dashoffset: 1; opacity: 0; }
-  50% { stroke-dashoffset: 1; opacity: 1; }
-  62%, 92% { stroke-dashoffset: 0; opacity: 1; }
-  96%, 100% { stroke-dashoffset: 1; opacity: 0; }
+  0%, 49% { stroke-dashoffset: 1; opacity: 0; stroke-width: 4.6; }
+  49.2% { stroke-dashoffset: 1; opacity: 1; }
+  57% { stroke-dashoffset: 0; opacity: 1; stroke-width: 4.6; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes halo-d {
+  0%, 49% { stroke-dashoffset: 1; opacity: 0; stroke-width: 8; }
+  49.2% { stroke-dashoffset: 1; opacity: 1; }
+  57% { stroke-dashoffset: 0; opacity: 1; stroke-width: 8; }
+  88% { stroke-dashoffset: 0; opacity: 1; }
+  91%, 100% { stroke-dashoffset: 0; opacity: 0; }
 }
 @keyframes tag-a {
-  0%, 48% { opacity: 0; transform: translateY(6px); }
-  54%, 92% { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; }
+  0%, 46% { opacity: 0; transform: translateY(6px) scale(0.9); }
+  48% { opacity: 1; transform: translateY(-1px) scale(1.04); }
+  49.5%, 88% { opacity: 1; transform: none; }
+  91%, 100% { opacity: 0; transform: none; }
 }
 @keyframes tag-b {
-  0%, 52% { opacity: 0; transform: translateY(6px); }
-  58%, 92% { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; }
+  0%, 49% { opacity: 0; transform: translateY(6px) scale(0.9); }
+  51% { opacity: 1; transform: translateY(-1px) scale(1.04); }
+  52.5%, 88% { opacity: 1; transform: none; }
+  91%, 100% { opacity: 0; transform: none; }
 }
 @keyframes tag-c {
-  0%, 56% { opacity: 0; transform: translateY(6px); }
-  62%, 92% { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; }
+  0%, 52% { opacity: 0; transform: translateY(6px) scale(0.9); }
+  54% { opacity: 1; transform: translateY(-1px) scale(1.04); }
+  55.5%, 88% { opacity: 1; transform: none; }
+  91%, 100% { opacity: 0; transform: none; }
 }
 @keyframes tag-d {
-  0%, 60% { opacity: 0; transform: translateY(6px); }
-  66%, 92% { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; }
+  0%, 55% { opacity: 0; transform: translateY(6px) scale(0.9); }
+  57% { opacity: 1; transform: translateY(-1px) scale(1.04); }
+  58.5%, 88% { opacity: 1; transform: none; }
+  91%, 100% { opacity: 0; transform: none; }
 }
 @keyframes tag-emph {
-  0%, 68% { transform: scale(1); }
-  74%, 90% { transform: scale(1.07); }
-  93%, 100% { transform: scale(1); }
+  0%, 60% { transform: none; }
+  63%, 82% { transform: scale(1.08); }
+  86%, 100% { transform: none; }
 }
 
+/* Without motion: the finished frame, routes and names on the wall. */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .pose-idle, .pose-photo, .q-bubble, .flash, .phone-glow, .viewfinder {
+  .pose-idle, .pose-photo, .q-bubble, .flash, .phone-glow, .viewfinder,
+  .scan, .match-dot, .chip-gps, .pin-ring {
     opacity: 0 !important; animation: none !important;
   }
-  .pose-point { opacity: 1 !important; animation: none !important; }
+  .pose-point, .chip-wall { opacity: 1 !important; transform: none !important; animation: none !important; }
   .route, .route-halo { stroke-dashoffset: 0 !important; opacity: 1 !important; animation: none !important; }
   .tag, .tag-emph { opacity: 1 !important; transform: none !important; animation: none !important; }
 }

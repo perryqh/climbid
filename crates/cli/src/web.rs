@@ -884,15 +884,21 @@ mod tests {
         assert!(!IDENTIFY_HTML.contains("keep_photo"));
     }
 
+    /// The desk's drawing of these climbs on a real reference photo of
+    /// Pedestal Buttress. The hero draws the same lines.
+    const HERO_TOPO: &str = include_str!(
+        "../../../annotations/2f580ae9-c181-511c-bfb2-790b442071c6_1796228769728.json"
+    );
+
     #[test]
     fn landing_climbs_are_the_buttress_they_are_drawn_on() {
         // Names and grades from pack.db, 05: Pedestal Buttress, left to right.
         let mut at = 0;
         for (name, grade) in [
-            ("The Pedestal", "5.4"),
-            ("Lower Diagonal", "5.8"),
-            ("Upper Diagonal", "5.9"),
             ("Birch Tree Crack", "5.8"),
+            ("The Stretcher", "5.9+"),
+            ("Pete's Lament", "5.12a"),
+            ("The Beginning", "5.7"),
         ] {
             let tag = format!(">{name}</text>");
             let i = at
@@ -904,6 +910,123 @@ mod tests {
             assert_eq!(g, grade, "{name}");
             at = i + tag.len();
         }
+    }
+
+    #[test]
+    fn landing_route_lines_are_the_desks_lines() {
+        // Each hero line passes through the desk's points for its climb, mapped
+        // from the photo (normalized, 3064x4080) onto the drawn cliff at the
+        // photo's own aspect ratio.
+        let topo: serde_json::Value = serde_json::from_str(HERO_TOPO).unwrap();
+        let (w, h) = (
+            topo["photo"]["width"].as_f64().unwrap(),
+            topo["photo"]["height"].as_f64().unwrap(),
+        );
+        let (sy, sx) = (655.0, 655.0 * w / h);
+        assert!((sx - 492.0).abs() < 1.0, "x scale {sx}");
+        let map = |p: &serde_json::Value| {
+            let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+            (
+                (320.0 + (x - 0.2) * 492.0).round() as i64,
+                (60.0 + (y - 0.08) * sy).round() as i64,
+            )
+        };
+        for (route, name) in [
+            ("a", "Birch Tree Crack"),
+            ("b", "The Stretcher"),
+            ("c", "Pete's Lament"),
+            ("d", "The Beginning"),
+        ] {
+            let line = topo["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["climb_name"] == name)
+                .unwrap_or_else(|| panic!("{name} not drawn on the photo"));
+            for class in [
+                format!("route route-{route}"),
+                format!("route-halo halo-{route}"),
+            ] {
+                let rest = &LANDING_HTML[LANDING_HTML.find(&class).expect(&class)..];
+                let d = rest
+                    .split(" d=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap();
+                let pts = line["points"].as_array().unwrap();
+                let (x0, y0) = map(&pts[0]);
+                assert!(
+                    d.starts_with(&format!("M{x0} {y0}")),
+                    "{name} starts at {d}"
+                );
+                for p in &pts[1..] {
+                    let (x, y) = map(p);
+                    assert!(
+                        d.contains(&format!(" {x} {y}")) || d.contains(&format!("L{x} {y}")),
+                        "{name}: {x} {y} not on {d}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn landing_hero_names_the_wall_its_climbs_are_on() {
+        assert!(LANDING_HTML.contains(">Pedestal Buttress</text>"));
+        assert!(LANDING_HTML.contains(">Devil's Lake</text>"));
+    }
+
+    #[test]
+    fn landing_animation_holds_still_for_reduced_motion() {
+        // Every class the CSS animates must be pinned in the reduced-motion
+        // block, or someone who asked for no motion still sees it move.
+        let (motion, still) = LANDING_CSS
+            .split_once("@media (prefers-reduced-motion: reduce)")
+            .expect("a reduced-motion block");
+        let mut animated = vec![];
+        for rule in motion.split('}') {
+            let Some((sel, body)) = rule.split_once('{') else {
+                continue;
+            };
+            if !body.contains("animation-name:") {
+                continue;
+            }
+            for class in sel.split(',') {
+                let class = class.trim().trim_start_matches('.');
+                if let Some(c) = class.split(':').next().filter(|c| !c.is_empty()) {
+                    animated.push(c.to_string());
+                }
+            }
+        }
+        assert!(animated.len() > 10, "found {animated:?}");
+        // A class is pinned when the block names it exactly (".route" doesn't
+        // pin ".route-halo").
+        let pinned = |c: &str| {
+            still.match_indices(&format!(".{c}")).any(|(i, m)| {
+                let next = still[i + m.len()..].chars().next();
+                !next.is_some_and(|ch| ch.is_alphanumeric() || ch == '-' || ch == '_')
+            })
+        };
+        // Each animated element in the picture has a class the block pins:
+        // `class="route route-a"` is held still by `.route`.
+        let elements: Vec<Vec<&str>> = LANDING_HTML
+            .split("class=\"")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].split(' ').collect())
+            .collect();
+        for c in &animated {
+            let mine: Vec<_> = elements
+                .iter()
+                .filter(|e| e.contains(&c.as_str()))
+                .collect();
+            assert!(!mine.is_empty(), "{c} animates nothing");
+            for e in mine {
+                assert!(e.iter().any(|x| pinned(x)), "{e:?} still moves");
+            }
+        }
+        assert!(still.contains("animation: none"));
     }
 
     #[test]
