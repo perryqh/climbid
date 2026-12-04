@@ -76,8 +76,6 @@ grep -n '/srv' "$HERE/remote-update.sh" | grep -v '^[0-9]*:#' && fail "remote-up
 echo "-- the server reads web captures next to the photos"
 grep -q -- '--captures /srv/climbid-engine/captures' "$HERE/climbid-engine.service" \
   || fail "the unit doesn't pass --captures"
-grep -q -- '--imports /srv/climbid-engine/imports' "$HERE/climbid-engine.service" \
-  || fail "the unit doesn't pass --imports"
 
 echo "-- nightly backup keeps text data, captures included, and no photos"
 S="$T/srv"
@@ -86,12 +84,10 @@ echo '{}' > "$S/photos/inventory.json"; echo jpeg > "$S/photos/files/photos/a.jp
 echo '{}' > "$S/annotations/a.json"; echo '{}' > "$S/annotations/.history/a.1.json"
 echo '{}' > "$S/captures/inventory.json"; echo jpeg > "$S/captures/photos/web_1_abcdefgh.jpg"
 echo half > "$S/captures/photos/web_2_abcdefgh.jpg.tmp"
-mkdir -p "$S/imports/android-1/photos"; echo '{}' > "$S/imports/android-1/inventory.json"
-echo jpeg > "$S/imports/android-1/photos/a.jpg"
 CLIMBID_ENGINE_SRV="$S" sh "$HERE/backup.sh"
 B=$(ls "$S"/backups/data-*.tar.gz)
 LIST=$(tar -tzf "$B")
-for f in photos/inventory.json annotations/a.json annotations/.history/a.1.json captures/inventory.json imports/android-1/inventory.json; do
+for f in photos/inventory.json annotations/a.json annotations/.history/a.1.json captures/inventory.json; do
   grep -qx "$f" <<<"$LIST" || fail "backup is missing $f"
 done
 grep -q '\.jpg' <<<"$LIST" && fail "backup holds photos"

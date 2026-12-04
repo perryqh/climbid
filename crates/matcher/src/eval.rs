@@ -2,7 +2,7 @@
 //! share a climb, project the climb's line from one onto the other and compare
 //! it with the line drawn there by hand.
 
-use crate::matcher::{Extracted, Kind};
+use crate::matcher::Extracted;
 use crate::transfer::{PairGeometry, Params, Projected, Tier, line_error, project_line, to_px};
 use anyhow::{Context, Result};
 use climbid_engine_topo::folder::{Folder, sidecar_path};
@@ -43,19 +43,12 @@ pub struct PairResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
-    pub matcher: Kind,
     pub photos: usize,
     pub pairs: Vec<PairResult>,
     pub lines: Vec<LineResult>,
 }
 
-pub fn run(
-    photos: &Path,
-    annotations: &Path,
-    out: &Path,
-    params: &Params,
-    kind: Kind,
-) -> Result<Report> {
+pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Result<Report> {
     let folder = Folder::open(photos)?;
     std::fs::create_dir_all(out.join("overlays"))
         .with_context(|| format!("creating {}", out.display()))?;
@@ -74,7 +67,7 @@ pub fn run(
     eprintln!("{} annotated photos; extracting features", sidecars.len());
     let mut feats: BTreeMap<String, Extracted> = BTreeMap::new();
     for id in sidecars.keys() {
-        let f = Extracted::from_path(&folder.photos[id].path, kind)?;
+        let f = Extracted::from_path(&folder.photos[id].path)?;
         eprintln!("  {id}: {} features", f.len());
         feats.insert(id.clone(), f);
     }
@@ -164,7 +157,6 @@ pub fn run(
         }
     }
     let report = Report {
-        matcher: kind,
         photos: sidecars.len(),
         pairs,
         lines,
@@ -204,7 +196,6 @@ fn p90(v: &mut [f64]) -> Option<f64> {
 pub fn markdown(r: &Report) -> String {
     let mut s = String::from("# Line transfer: hold-one-out results\n\n");
     let same = r.pairs.iter().filter(|p| p.same_rock).count();
-    s += &format!("Matcher: {:?}.\n\n", r.matcher);
     s += &format!(
         "{} annotated photos, {} ordered pairs sharing a climb, {} matched as the same rock.\n\n",
         r.photos,

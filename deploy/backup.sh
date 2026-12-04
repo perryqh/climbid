@@ -9,7 +9,7 @@ set -eu
 d=${CLIMBID_ENGINE_SRV:-/srv/climbid-engine}
 mkdir -p "$d/backups"
 dirs=
-for x in photos annotations captures imports; do
+for x in photos annotations captures; do
   if [ -e "$d/$x" ]; then dirs="$dirs $x"; fi
 done
 # shellcheck disable=SC2086 # $dirs is a list of plain names

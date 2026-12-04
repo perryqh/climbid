@@ -297,9 +297,8 @@ pub mod testing {
     }
 }
 
-/// The pack's schema version: `pack_meta.schema_version`, else the manifest beside
-/// the database (`manifest.json` in a climbid-data build, `<stem>_manifest.json` in the
-/// app's assets). `None` when neither has one.
+/// The pack's schema version: `pack_meta.schema_version`, else the `manifest.json`
+/// beside the database that climbid-data writes. `None` when neither has one.
 pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u32>> {
     let has_meta: bool = conn.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'pack_meta'",
@@ -326,10 +325,8 @@ pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u
         return Ok(None);
     };
     let dir = path.parent().unwrap_or(Path::new("."));
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-    let candidates = std::iter::once(dir.join("manifest.json"))
-        .chain(stem.map(|s| dir.join(format!("{s}_manifest.json"))));
-    for m in candidates.filter(|m| m.is_file()) {
+    let m = dir.join("manifest.json");
+    if m.is_file() {
         let text =
             std::fs::read_to_string(&m).with_context(|| format!("reading {}", m.display()))?;
         let v: serde_json::Value =
@@ -457,17 +454,18 @@ mod tests {
         contract_db(None)
             .execute("VACUUM INTO ?1", [db.to_str().unwrap()])
             .unwrap();
-        std::fs::write(
-            dir.path().join("devils_lake_manifest.json"),
-            r#"{"schema_version": 3}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("manifest.json"), r#"{"schema_version": 3}"#).unwrap();
         let err = format!("{:#}", Pack::open(&db).unwrap_err());
         assert!(err.contains("schema_version 3 is not supported"), "{err}");
 
+        std::fs::write(dir.path().join("manifest.json"), r#"{"schema_version": 1}"#).unwrap();
+        assert_eq!(Pack::open(&db).unwrap().climbs.len(), 1);
+
+        // The old app's `<stem>_manifest.json` is not read any more.
+        std::fs::remove_file(dir.path().join("manifest.json")).unwrap();
         std::fs::write(
             dir.path().join("devils_lake_manifest.json"),
-            r#"{"schema_version": 1}"#,
+            r#"{"schema_version": 3}"#,
         )
         .unwrap();
         assert_eq!(Pack::open(&db).unwrap().climbs.len(), 1);

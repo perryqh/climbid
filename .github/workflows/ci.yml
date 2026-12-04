@@ -24,7 +24,7 @@ jobs:
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Deploy script tests
-        run: deploy/test_remote_update.sh && deploy/test_import_field_export.sh
+        run: deploy/test_remote_update.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

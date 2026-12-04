@@ -7,24 +7,24 @@ A climber photographs a wall or boulder. The web app (installable on a phone's h
 ## What lives here
 
 - **The web app**: landing page, sign-in, identify, capture and the desk, served by the same binary (`crates/server/web`).
-- **Reference photos** captured on the web capture page (or imported from the retired Android app's Edit Mode exports), with their GPS, heading, shot type and climb tags.
+- **Reference photos** captured on the web capture page, with their GPS, heading, shot type and climb tags.
 - **Desk annotation tool** for drawing each climb's line on reference photos.
 - **Index build:** global descriptors and local features for every reference photo.
 - **Matcher:** GPS prior, global shortlist, geometric verification, then projecting route lines onto the climber's photo.
-- **Server API:** photo in, annotated photo and ranked walls and climbs out. Abstains with a top-3 list when it can't verify a wall.
+- **Identify API** (for scripts and evals; climbers use the web app): photo in, ranked walls and climbs with their lines out. Abstains with a top-3 list when it can't verify a wall.
 - **Accuracy eval:** held-out test photos split by visit; precision when answering versus answer rate.
 
 ## What doesn't
 
 - Public climb data: OpenBeta areas and climbs in a `pack.db` (climbid-data, open source).
-- The old Android app (climbid, open source), being retired in favour of the web app.
+- The old Android app (climbid, open source), retired in favour of the web app.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a climbid-data `pack.db` |
-| `crates/matcher` | Feature matching (XFeat run in pure Rust with tract, or the older FAST + BRIEF baseline), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
+| `crates/matcher` | Feature matching (XFeat run in pure Rust with tract), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
 | `crates/server` | The identify API and the web app's routes: sign-in, roles, invites, desk, capture, suggestions, reports, rate limits |
 | `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify` and `serve` (runs `crates/server`) |
 | `annotations/` | The route-line sidecars, one per reference photo. The desk tool writes here by default, so new lines show up in `git status` |
@@ -57,7 +57,7 @@ Pick a photo on the left and a climb on the right, then click up the route from 
 
 Without `--pack` the tool still works, but the climb list is limited to the photo's Edit Mode tags and climb IDs aren't checked against OpenBeta.
 
-The photo folder can be any folder of JPEGs, or an unzipped `field_export.zip` from the app's Edit Mode Export: its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: [`docs/field-export.md`](docs/field-export.md)). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
+The photo folder can be any folder of JPEGs, or one laid out like a field export (the server's photos and web captures are): its `inventory.json` supplies each photo's wall and climb tags, GPS fix, heading and shot type (format: [`docs/field-export.md`](docs/field-export.md)). A pack whose `schema_version` isn't one `crates/topo/src/pack.rs` supports is refused.
 
 ## Contracts
 
@@ -78,8 +78,6 @@ cargo run --release -- eval-lines ~/Software/climbid-project/field/2026-12-02 --
 ```
 
 For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
-
-Matching uses XFeat by default (`--matcher xfeat`). `--matcher brief` runs the older FAST + BRIEF baseline, which is fast but falls apart across real changes in viewpoint and light.
 
 XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/matcher/models/LICENSE-xfeat`. `crates/matcher/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
 
@@ -119,7 +117,7 @@ This runs the real identify (GPS prior and fall-back to every reference included
 
 ## Running the identify API
 
-The app calls `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`, owned here: change it in the same PR as the server.
+Scripts and the evals call `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`, owned here: change it in the same PR as the server.
 
 ```sh
 CLIMBID_ENGINE_API_KEYS=dev-key cargo run --release -- serve \
@@ -132,7 +130,7 @@ curl -s http://127.0.0.1:8080/v1/identify -H 'Authorization: Bearer dev-key' \
 
 - **Keys:** `CLIMBID_ENGINE_API_KEYS` (comma-separated) and/or `--api-keys-file` (one per line, `#` comments). The server refuses to start without one. Only their SHA-256 is held in memory.
 - **Answers:** `match` (with `area_uuid` and `climbs`), `no_match` (references near the fix, none shows this rock) or `no_coverage` (no references near the fix). A bad fix still matches: when nothing near matches, every reference is tried. Tiers: `solid`, `dashed` (position approximate), `legend_only` (`line` is null). When it's not sure, `no_match` and `no_coverage` carry up to three `suggestions` (walls by `area_uuid`), with no lines (contract 1.1).
-- **Sign in with Google (invite-only):** start with `--google-client-id <web client ID>` (repeatable), `--allowed-emails FILE` (one email per line) and optionally `--accounts-db` (default `accounts.db`). The app trades a Google ID token at `POST /v1/session` for a session token, which `/v1/identify` then accepts like an API key, with a rate limit per Google account. Emails not invited get `403 not_allowed`. Who is invited lives in the `users` table of `--accounts-db`; the file only adds emails not in it yet (see **Roles** below). Static API keys keep working alongside. The ID token is checked against Google's published keys (audience, issuer, expiry); only SHA-256 of session tokens is stored. A session ends after 90 days without use (`--session-max-idle-days`). "Sign out on all devices" on the web home page ends every session of that account. On the server, `climbid-engine sessions --accounts-db FILE list` shows live sessions per email and `climbid-engine sessions --accounts-db FILE revoke EMAIL` ends all of one email's sessions, for a lost phone or a leaked token. Both are safe to run while the server runs. Sign-in attempts (app and web together) are limited per client address to a burst of 10, then 30 an hour, answering `503 busy` with `Retry-After`; behind Caddy the address is the last `X-Forwarded-For` entry. Google's keys are refetched for an unknown key id at most once a minute.
+- **Sign in with Google (invite-only), for the web app:** start with `--google-client-id <web client ID>` (repeatable), `--allowed-emails FILE` (one email per line) and optionally `--accounts-db` (default `accounts.db`). The web app trades a Google ID token at `POST /web/session` for a session cookie. Emails not invited get `403 not_allowed`. Who is invited lives in the `users` table of `--accounts-db`; the file only adds emails not in it yet (see **Roles** below). The ID token is checked against Google's published keys (audience, issuer, expiry); only SHA-256 of session tokens is stored. A session ends after 90 days without use (`--session-max-idle-days`). "Sign out on all devices" on the web home page ends every session of that account. On the server, `climbid-engine sessions --accounts-db FILE list` shows live sessions per email and `climbid-engine sessions --accounts-db FILE revoke EMAIL` ends all of one email's sessions, for a lost phone or a leaked token. Both are safe to run while the server runs. Sign-in attempts are limited per client address to a burst of 10, then 30 an hour, answering `503 busy` with `Retry-After`; behind Caddy the address is the last `X-Forwarded-For` entry. Google's keys are refetched for an unknown key id at most once a minute. Sessions don't open `/v1/identify`: it takes API keys only (contract 2.0.0 removed the Android app's `/v1/session`).
 - **Photos are not kept.** The upload stays in the request's memory and is dropped with the response. Only a request with `keep_photo=true`, on a server started with `--keep-dir DIR`, writes `DIR/<request_id>.jpg` plus a consent record `DIR/<request_id>.json`. Logs carry the request id, status, climb count and time; no GPS, no image data.
 - **Load:** `--max-inflight` (default 2) identifications run at once; more get `503 busy` with `Retry-After: 5`. Requests over 16 MB get `413`.
 - **Rate limit:** each API key gets a burst of 10, then `--rate-per-hour` (default 120; 0 turns it off). Over that it also gets `503 busy`, with `Retry-After` set to the wait (the contract has no 429 yet).
@@ -158,12 +156,9 @@ deploy/deploy.sh <ip> api.climbid.app          # first install, or a manual upda
 deploy/seed.sh <ip> ~/Software/climbid-project/field/2026-12-02 ./annotations   # new Droplet only
 deploy/setup-deploy-key.sh <ip> api.climbid.app  # once: turns on deploy-on-merge
 deploy/pull.sh <ip> ~/Software/climbid-project/field/server ./annotations       # copy the master data back here
-deploy/import-field-export.sh <ip> field_export.zip   # put an Android Edit Mode export on the Droplet
 ```
 
-**Importing Android Edit Mode exports.** The retired Android app's Edit Mode only exported a `field_export.zip`; it never uploaded. `import-field-export.sh` copies an export, whole, into `/srv/climbid-engine/imports/android-<exported at>/` and restarts. The server reads each folder there after its photos and web captures (`serve --imports`), so photos it already has (same file name) stay as they are, and a folder that doesn't read is skipped with a note in the log rather than stopping the server. It says how many photos are new first (`--dry-run` stops there) and refuses an export it has imported before. The script's header has the `adb` line that gets the zip off the phone.
-
-`seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
+`seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key for `/v1/identify` in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
 
 ## Web app
 

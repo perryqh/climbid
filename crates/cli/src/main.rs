@@ -51,9 +51,6 @@ enum Command {
         /// Output folder.
         #[arg(long, default_value = "eval-lines")]
         out: PathBuf,
-        /// Feature matcher: xfeat (learned, default) or brief (baseline).
-        #[arg(long, default_value = "xfeat")]
-        matcher: String,
     },
     /// Identify the wall in a photo: match it against the annotated reference photos taken
     /// nearby and draw their route lines onto it. Writes identify.json and overlay.jpg.
@@ -152,12 +149,6 @@ enum Command {
         /// a field export. Read alongside --photos. Ignored without the web app.
         #[arg(long)]
         captures: Option<PathBuf>,
-        /// Folder of imported field exports, one unzipped `field_export.zip` per
-        /// subfolder (see deploy/import-field-export.sh). Read after --photos and
-        /// --captures, so a photo already there wins. A subfolder that doesn't
-        /// read is skipped with a note.
-        #[arg(long)]
-        imports: Option<PathBuf>,
         /// SQLite file holding invited people, their roles and sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -246,17 +237,9 @@ fn main() -> anyhow::Result<()> {
             photos,
             annotations,
             out,
-            matcher,
         } => {
-            use climbid_engine_matcher::matcher::Kind;
-            let kind = match matcher.as_str() {
-                "xfeat" => Kind::Xfeat,
-                "brief" => Kind::Brief,
-                other => anyhow::bail!("unknown matcher {other:?}; use xfeat or brief"),
-            };
             let params = climbid_engine_matcher::transfer::Params::default();
-            let report =
-                climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params, kind)?;
+            let report = climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params)?;
             print!(
                 "{}",
                 climbid_engine_matcher::eval::markdown(&report)
@@ -350,7 +333,6 @@ fn main() -> anyhow::Result<()> {
             web_origin,
             pack,
             captures,
-            imports,
             accounts_db,
             session_max_idle_days,
             host,
@@ -367,21 +349,7 @@ fn main() -> anyhow::Result<()> {
             });
             // Create the captures folder first, so it's read with the photos.
             let captures = captures.as_deref().map(capture::Store::open).transpose()?;
-            let (import_dirs, notes) = imports
-                .as_deref()
-                .map(climbid_engine_topo::folder::import_folders)
-                .unwrap_or_default();
-            for n in &notes {
-                eprintln!("imports: {n}");
-            }
-            for d in &import_dirs {
-                println!("imports: reading {}", d.display());
-            }
-            let extra: Vec<&std::path::Path> = captures
-                .iter()
-                .map(|c| c.dir())
-                .chain(import_dirs.iter().map(PathBuf::as_path))
-                .collect();
+            let extra: Vec<&std::path::Path> = captures.iter().map(|c| c.dir()).collect();
             let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
             let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
                 .unwrap_or_default()

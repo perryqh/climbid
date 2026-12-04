@@ -1,10 +1,9 @@
 # Field export format
 
-The Android app's Edit Mode (**Review → Export**) wrote `field_export.zip`.
-The web capture page (`/capture`) writes the same `inventory.json` format into
-the server's captures folder (`crates/server/src/capture.rs`), and the desk reads
-both (`crates/topo/src/folder.rs`). This page moved here from the app repo,
-which is being retired; this repo is now its source.
+The web capture page (`/capture`) writes this `inventory.json` format into the
+server's captures folder (`crates/server/src/capture.rs`), and the server and
+desk read it (`crates/topo/src/folder.rs`). It began as the retired Android
+app's Edit Mode export (`field_export.zip`); this repo is now its source.
 
 - JSON Schema: [`contracts/field-export-inventory-v1.schema.json`](../contracts/field-export-inventory-v1.schema.json)
 - Example: [`contracts/examples/field-export-inventory.json`](../contracts/examples/field-export-inventory.json)

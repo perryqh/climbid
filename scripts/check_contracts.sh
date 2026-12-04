@@ -3,7 +3,7 @@
 # climbid-data's main branch. With --update, overwrites the copy instead.
 #
 # The identify API and field export contracts in contracts/ are sources now,
-# not copies: the app repo that used to own them is being retired.
+# not copies: the retired app repo used to own them.
 #
 #   scripts/check_contracts.sh            # exit 1 if any copy differs
 #   scripts/check_contracts.sh --update   # refresh the copies, then run cargo test

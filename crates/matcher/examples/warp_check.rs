@@ -3,8 +3,7 @@
 //! `cargo run --release -p climbid-engine-matcher --example warp_check -- photo.jpg`
 use climbid_engine_matcher::features::load_upright;
 use climbid_engine_matcher::homography::{Homography, ransac};
-use climbid_engine_matcher::matcher::{Extracted, Kind, match_pair};
-use climbid_engine_matcher::transfer::Params;
+use climbid_engine_matcher::matcher::{Extracted, match_pair};
 use image::DynamicImage;
 use imageproc::geometric_transformations::{Border, Interpolation, Projection, warp};
 use nalgebra::Matrix3;
@@ -40,12 +39,9 @@ fn main() -> anyhow::Result<()> {
             }
         }
         let b = DynamicImage::ImageRgb8(b);
-        for kind in [Kind::Brief, Kind::Xfeat] {
-            let (fa, fb) = (
-                Extracted::from_image(a.clone(), kind)?,
-                Extracted::from_image(b.clone(), kind)?,
-            );
-            let ms = match_pair(&fa, &fb, &Params::default());
+        {
+            let (fa, fb) = (Extracted::from_image(a.clone())?, Extracted::from_image(b)?);
+            let ms = match_pair(&fa, &fb);
             let pairs: Vec<_> = ms
                 .iter()
                 .map(|m| ([m.a[0] * w, m.a[1] * h], [m.b[0] * w, m.b[1] * h]))
@@ -62,7 +58,7 @@ fn main() -> anyhow::Result<()> {
                     .fold(0.0, f64::max)
             });
             println!(
-                "{kind:?} {name}: {} matches, {} inliers, max error {:?} px",
+                "{name}: {} matches, {} inliers, max error {:?} px",
                 ms.len(),
                 fit.map_or(0, |f| f.inliers.len()),
                 err

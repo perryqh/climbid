@@ -1,64 +1,44 @@
-//! Which keypoints and descriptors to match photos with.
+//! One photo's XFeat features, cached by photo hash, and matching two photos.
 
-use crate::features::{self, Feature, Match, load_upright, match_features};
-use crate::transfer::Params;
+use crate::features::{self, Match, load_upright};
 use crate::xfeat::{self, XFeature};
 use anyhow::{Context, Result};
 use image::DynamicImage;
-use serde::Serialize;
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// Learned XFeat features (CVPR 2024), mutual nearest neighbours by cosine similarity.
-    #[default]
-    Xfeat,
-    /// FAST corners with upright BRIEF over a scale pyramid. Fast, but weak across real viewpoint changes.
-    Brief,
-}
-
-pub enum Descriptors {
-    Brief(Vec<Feature>),
-    Xfeat(Vec<XFeature>),
-}
-
-/// One photo, upright at working size, with its features.
+/// One photo, upright at working size, with its XFeat features (CVPR 2024).
 pub struct Extracted {
     /// The working image; None when the features came from the cache.
     pub image: Option<DynamicImage>,
     pub width: u32,
     pub height: u32,
-    pub descriptors: Descriptors,
+    pub features: Vec<XFeature>,
 }
 
 impl Extracted {
-    pub fn from_path(path: &Path, kind: Kind) -> Result<Self> {
-        Self::from_image(load_upright(path)?, kind)
+    pub fn from_path(path: &Path) -> Result<Self> {
+        Self::from_image(load_upright(path)?)
     }
 
     /// From a photo held in memory (a JPEG upload), without touching disk.
-    pub fn from_bytes(bytes: &[u8], kind: Kind) -> Result<Self> {
-        Self::from_image(features::load_upright_bytes(bytes)?, kind)
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_image(features::load_upright_bytes(bytes)?)
     }
 
-    pub fn from_image(image: DynamicImage, kind: Kind) -> Result<Self> {
+    pub fn from_image(image: DynamicImage) -> Result<Self> {
         let (width, height) = (image.width(), image.height());
-        let descriptors = match kind {
-            Kind::Brief => Descriptors::Brief(features::extract(image.clone()).features),
-            Kind::Xfeat => Descriptors::Xfeat(xfeat::detect_and_compute(&image)?),
-        };
+        let features = xfeat::detect_and_compute(&image)?;
         Ok(Self {
             image: Some(image),
             width,
             height,
-            descriptors,
+            features,
         })
     }
 
     /// Features from `cache` when there, else extracted from the photo and written there.
-    /// Only XFeat features are cached; the file name carries the photo's hash, so an
-    /// edited photo never reuses stale features.
+    /// The file name carries the photo's hash, so an edited photo never reuses stale
+    /// features.
     pub fn cached(path: &Path, sha256: &str, cache: &Path) -> Result<Self> {
         let file = cache.join(format!("{sha256}.xfeat"));
         if let Ok(bytes) = std::fs::read(&file)
@@ -66,7 +46,7 @@ impl Extracted {
         {
             return Ok(x);
         }
-        let x = Self::from_path(path, Kind::Xfeat)?;
+        let x = Self::from_path(path)?;
         std::fs::create_dir_all(cache).with_context(|| format!("creating {}", cache.display()))?;
         let tmp = file.with_extension("xfeat.tmp");
         std::fs::write(&tmp, encode(&x)).with_context(|| format!("writing {}", tmp.display()))?;
@@ -76,17 +56,11 @@ impl Extracted {
 
     /// Keeps only the features whose position (fractions of the image) passes `keep`.
     pub fn retain(&mut self, keep: impl Fn([f64; 2]) -> bool) {
-        match &mut self.descriptors {
-            Descriptors::Brief(f) => f.retain(|x| keep(x.pt)),
-            Descriptors::Xfeat(f) => f.retain(|x| keep(x.pt)),
-        }
+        self.features.retain(|x| keep(x.pt));
     }
 
     pub fn len(&self) -> usize {
-        match &self.descriptors {
-            Descriptors::Brief(f) => f.len(),
-            Descriptors::Xfeat(f) => f.len(),
-        }
+        self.features.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -94,17 +68,9 @@ impl Extracted {
     }
 }
 
-/// Tentative matches between two photos extracted with the same kind.
-pub fn match_pair(a: &Extracted, b: &Extracted, p: &Params) -> Vec<Match> {
-    match (&a.descriptors, &b.descriptors) {
-        (Descriptors::Brief(x), Descriptors::Brief(y)) => {
-            match_features(x, y, p.ratio, p.max_hamming)
-        }
-        (Descriptors::Xfeat(x), Descriptors::Xfeat(y)) => {
-            xfeat::match_xfeat(x, y, xfeat::MIN_COSSIM)
-        }
-        _ => Vec::new(),
-    }
+/// Tentative matches between two photos: mutual nearest neighbours by cosine similarity.
+pub fn match_pair(a: &Extracted, b: &Extracted) -> Vec<Match> {
+    xfeat::match_xfeat(&a.features, &b.features, xfeat::MIN_COSSIM)
 }
 
 const MAGIC: &[u8; 4] = b"XF01";
@@ -112,9 +78,7 @@ const MAGIC: &[u8; 4] = b"XF01";
 /// Cache layout (little endian): magic, width, height, count, then per feature
 /// x, y (fractions), score and the 64 descriptor floats.
 fn encode(x: &Extracted) -> Vec<u8> {
-    let Descriptors::Xfeat(f) = &x.descriptors else {
-        return Vec::new();
-    };
+    let f = &x.features;
     let mut out = Vec::with_capacity(16 + f.len() * 67 * 4);
     out.extend_from_slice(MAGIC);
     for v in [x.width, x.height, f.len() as u32] {
@@ -161,7 +125,7 @@ fn decode(b: &[u8]) -> Option<Extracted> {
         image: None,
         width,
         height,
-        descriptors: Descriptors::Xfeat(feats),
+        features: feats,
     })
 }
 
@@ -171,19 +135,56 @@ mod tests {
 
     #[test]
     fn cache_round_trips() {
-        let x = Extracted::from_image(
-            crate::features::tests_support::texture(320, 256, 5),
-            Kind::Xfeat,
-        )
-        .unwrap();
+        let x =
+            Extracted::from_image(crate::features::tests_support::texture(320, 256, 5)).unwrap();
         let y = decode(&encode(&x)).unwrap();
         assert_eq!((y.width, y.height, y.len()), (320, 256, x.len()));
-        let (Descriptors::Xfeat(a), Descriptors::Xfeat(b)) = (&x.descriptors, &y.descriptors)
-        else {
-            panic!()
-        };
+        let (a, b) = (&x.features, &y.features);
         assert_eq!(a[7].desc, b[7].desc);
         assert!((a[7].pt[0] - b[7].pt[0]).abs() < 1e-6);
         assert!(decode(b"nope").is_none());
+    }
+
+    /// Photo-wide RANSAC fit over XFeat matches, with points in pixels of an 800 x 600 image.
+    fn fit(a: &Extracted, b: &Extracted, px_thresh: f64) -> Option<crate::homography::RansacFit> {
+        let px = |p: [f64; 2]| [p[0] * 800.0, p[1] * 600.0];
+        let pairs: Vec<_> = match_pair(a, b)
+            .iter()
+            .map(|m| (px(m.a), px(m.b)))
+            .collect();
+        crate::homography::ransac(&pairs, px_thresh, 1000, 1)
+    }
+
+    #[test]
+    fn different_textures_share_no_geometry() {
+        use crate::features::tests_support::texture;
+        let a = Extracted::from_image(texture(800, 600, 7)).unwrap();
+        let b = Extracted::from_image(texture(800, 600, 99)).unwrap();
+        let inliers = fit(&a, &b, 4.0).map_or(0, |f| f.inliers.len());
+        assert!(inliers < 16, "{inliers} inliers between unrelated images");
+    }
+
+    #[test]
+    fn recovers_a_known_warp() {
+        let a = crate::features::tests_support::texture(800, 600, 7);
+        let truth =
+            nalgebra::Matrix3::new(0.85, 0.06, 40.0, -0.04, 0.9, 30.0, 0.00008, 0.00003, 1.0);
+        let m: [f32; 9] = std::array::from_fn(|i| (truth[(i / 3, i % 3)] / truth[(2, 2)]) as f32);
+        let proj = imageproc::geometric_transformations::Projection::from_matrix(m).unwrap();
+        let b = imageproc::geometric_transformations::warp(
+            &a.to_rgb8(),
+            proj,
+            imageproc::geometric_transformations::Interpolation::Bilinear,
+            imageproc::geometric_transformations::Border::Constant(image::Rgb([0, 0, 0])),
+        );
+        let fa = Extracted::from_image(a).unwrap();
+        let fb = Extracted::from_image(DynamicImage::ImageRgb8(b)).unwrap();
+        let fit = fit(&fa, &fb, 3.0).unwrap();
+        assert!(fit.inliers.len() > 100, "{}", fit.inliers.len());
+        let h = crate::homography::Homography(truth);
+        for p in [[200.0, 150.0], [600.0, 450.0], [400.0, 300.0]] {
+            let err = fit.h.error(p, h.apply(p).unwrap());
+            assert!(err < 2.0, "{err}");
+        }
     }
 }

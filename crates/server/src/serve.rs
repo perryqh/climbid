@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use climbid_engine_matcher::identify::{Candidate, Identification, Index, identify};
-use climbid_engine_matcher::matcher::{Extracted, Kind};
+use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_matcher::transfer::{Params, Tier};
 use climbid_engine_topo::pack::Pack;
 use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
@@ -803,7 +803,7 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
     check_pixels(facts.raw_width, facts.raw_height)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let query = Extracted::from_bytes(photo, Kind::Xfeat)
+    let query = Extracted::from_bytes(photo)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
     let features = query.len();
     let index = st.index.read().unwrap_or_else(|e| e.into_inner());
@@ -930,7 +930,7 @@ pub(crate) mod tests {
             sidecar.lines.push(l);
         }
         // Decode the JPEG, as a real reference would be, so the query matches it closely.
-        let features = Extracted::from_bytes(&jpeg(seed), Kind::Xfeat).unwrap();
+        let features = Extracted::from_bytes(&jpeg(seed)).unwrap();
         Reference {
             id: id.into(),
             sidecar,
