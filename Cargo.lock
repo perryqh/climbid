@@ -415,6 +415,7 @@ dependencies = [
  "climbid-engine-server",
  "climbid-engine-topo",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

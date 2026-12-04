@@ -10,7 +10,8 @@ EnvironmentFile=-/etc/climbid-engine/sign-in.env
 EnvironmentFile=-/etc/climbid-engine/web.env
 ExecStart=/usr/local/bin/climbid-engine serve \
   --photos /srv/climbid-engine/photos \
-  --annotations /srv/climbid-engine/annotations \
+  --annotations /srv/climbid-engine/annotations.db \
+  --import-annotations /srv/climbid-engine/annotations \
   --cache /srv/climbid-engine/cache \
   --api-keys-file /etc/climbid-engine/api-keys \
   --keep-dir /srv/climbid-engine/kept \

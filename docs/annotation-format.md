@@ -57,8 +57,8 @@ Every point is `[x, y]` as fractions (0 to 1) of the photo **as shown upright**,
 
 ## Checks
 
-`climbid-engine check <annotations> [--photos <folder>] [--pack <pack.db>]` exits 1 on any error.
+`climbid-engine check <annotations.db or folder> [--photos <folder>] [--pack <pack.db>]` exits 1 on any error.
 
-Errors: wrong schema, id not matching the file name, coordinates outside 0 to 1, fewer than 2 points, a point repeating the one before, bad or overlapping `hidden` ranges, a malformed climb id, two lines for one climb, a size that isn't the upright photo size, a hash that doesn't match the photo, and (with `--pack`) a climb UUID the pack doesn't have.
+Errors: wrong schema, id not matching the photo it is stored under (the file name, in a folder), coordinates outside 0 to 1, fewer than 2 points, a point repeating the one before, bad or overlapping `hidden` ranges, a malformed climb id, two lines for one climb, a size that isn't the upright photo size, a hash that doesn't match the photo, and (with `--pack`) a climb UUID the pack doesn't have.
 
 Warnings: `local:` climbs, a climb the pack now names differently, a climb outside the photo's area, a sidecar whose photo isn't in `--photos`.
