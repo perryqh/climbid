@@ -22,6 +22,82 @@ function ago(unix) {
 }
 
 const path = (email) => `/web/admin/users/${encodeURIComponent(email)}`;
+const ALL = "*";
+
+// Areas a crag admin can be given: [{uuid, name, path}], from the pack.
+let areas = [];
+const areaByPath = new Map();
+const areaName = (uuid) => (areas.find((a) => a.uuid === uuid) || {}).path || uuid;
+
+async function loadAreas() {
+  try {
+    areas = await climbid.call("/web/admin/areas");
+  } catch (_) {
+    areas = [];
+  }
+  areaByPath.clear();
+  const list = document.getElementById("area-list");
+  list.replaceChildren(...areas.map((a) => {
+    areaByPath.set(a.path, a.uuid);
+    return new Option(a.path, a.path);
+  }));
+}
+
+async function setCrags(email, list) {
+  showError("");
+  try {
+    await climbid.call(`${path(email)}/crags`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ areas: list }),
+    });
+  } catch (e) {
+    showError(e.message);
+  }
+  await load();
+}
+
+// A crag admin's crags: a chip for each (tap × to take it away), a box to add
+// one, and "All crags".
+function crags(u) {
+  const box = document.createElement("div");
+  box.className = "crags";
+  const all = u.areas.includes(ALL);
+  const label = document.createElement("span");
+  label.className = "muted";
+  label.textContent = all ? "Crags: all" : u.areas.length ? "Crags:" : "Crags: none yet, so they can't change anything";
+  box.append(label);
+  if (!all) {
+    for (const uuid of u.areas) {
+      const chip = document.createElement("button");
+      chip.className = "chip";
+      chip.title = "Take this crag away";
+      chip.textContent = `${areaName(uuid)} ×`;
+      chip.addEventListener("click", () => setCrags(u.email, u.areas.filter((a) => a !== uuid)));
+      box.append(chip);
+    }
+    const add = document.createElement("input");
+    add.type = "search";
+    add.setAttribute("list", "area-list");
+    add.placeholder = areas.length ? "Add a crag or wall" : "No pack on the server";
+    add.disabled = !areas.length;
+    add.setAttribute("aria-label", `Add a crag for ${u.email}`);
+    add.addEventListener("change", () => {
+      const uuid = areaByPath.get(add.value);
+      if (!uuid) { showError(add.value ? `No area called ${add.value}` : ""); return; }
+      setCrags(u.email, [...u.areas, uuid]);
+    });
+    box.append(add);
+  }
+  const allLabel = document.createElement("label");
+  const tick = document.createElement("input");
+  tick.type = "checkbox";
+  tick.checked = all;
+  tick.addEventListener("change", () => setCrags(u.email, tick.checked ? [ALL] : []));
+  allLabel.append(tick, " All crags");
+  box.append(allLabel);
+  return box;
+}
 
 async function setRole(email, role) {
   showError("");
@@ -80,6 +156,7 @@ function row(u, me) {
   del.addEventListener("click", () => remove(u.email));
 
   li.append(who, select, del);
+  if (u.role === "crag_admin") li.append(crags(u));
   return li;
 }
 
@@ -107,5 +184,7 @@ document.getElementById("invite").addEventListener("submit", async (e) => {
 
 (async () => {
   const me = await climbid.requireSignIn({ superAdmin: true });
-  if (me) await load();
+  if (!me) return;
+  await loadAreas();
+  await load();
 })();

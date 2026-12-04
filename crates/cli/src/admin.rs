@@ -4,12 +4,15 @@
 //!
 //! - `GET /web/admin/users`: everyone invited, with role and last sign-in use.
 //! - `PUT /web/admin/users/{email}` `{"role": "crag_admin"}`: invite, or change a role.
+//! - `PUT /web/admin/users/{email}/crags` `{"areas": ["<uuid>", ...]}`: the crags
+//!   a crag admin may change (`["*"]`: every crag). Each must be a pack area.
+//! - `GET /web/admin/areas`: the areas that can be picked, with their paths.
 //! - `DELETE /web/admin/users/{email}`: remove; their sessions end at once.
 //!
 //! Changes need our `Origin`, like every web write. The server refuses any change
 //! that would leave nobody a super admin.
 
-use crate::auth::{Role, User, UsersError};
+use crate::auth::{ALL_CRAGS, Crags, Role, User, UsersError};
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, page, web, web_super_admin};
 use axum::extract::rejection::JsonRejection;
@@ -33,6 +36,8 @@ pub fn routes() -> Router<Arc<Server>> {
         )
         .route("/web/admin/users", get(list))
         .route("/web/admin/users/{email}", put(set_role).delete(remove))
+        .route("/web/admin/users/{email}/crags", put(set_crags))
+        .route("/web/admin/areas", get(areas))
 }
 
 fn accounts(st: &Server) -> Result<&crate::auth::Accounts, ApiError> {
@@ -44,7 +49,7 @@ fn accounts(st: &Server) -> Result<&crate::auth::Accounts, ApiError> {
 
 fn users_error(e: UsersError) -> ApiError {
     match e {
-        UsersError::BadEmail => ApiError::bad_request(e.to_string()),
+        UsersError::BadEmail | UsersError::BadAreas => ApiError::bad_request(e.to_string()),
         UsersError::LastSuperAdmin => ApiError::conflict(e.to_string()),
         UsersError::NotFound => ApiError::not_found(e.to_string()),
         UsersError::Internal(m) => ApiError::internal(m),
@@ -115,4 +120,54 @@ async fn remove(
         .map_err(users_error)?;
     eprintln!("admin: removed a person");
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+struct SetCrags {
+    areas: Vec<String>,
+}
+
+async fn set_crags(
+    State(st): State<Arc<Server>>,
+    Path(email): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<SetCrags>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    if web(&st).is_none() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let who = web_super_admin(&st, &headers, true)?;
+    let Json(SetCrags { areas }) = body.map_err(|_| {
+        ApiError::bad_request(
+            "send {\"areas\": [\"<OpenBeta area id>\", ...]} or {\"areas\": [\"*\"]}",
+        )
+    })?;
+    let pack = st.desk.as_ref().and_then(|d| d.pack());
+    for a in areas.iter().map(|a| a.trim()).filter(|a| *a != ALL_CRAGS) {
+        let known = match pack {
+            Some(p) => p.areas.contains_key(a),
+            None => climbid_engine_topo::validate::is_uuid(a),
+        };
+        if !known {
+            return Err(ApiError::bad_request(format!("no area {a} in the pack")));
+        }
+    }
+    let (email, areas) = accounts(&st)?
+        .set_areas(&who.email, &email, &areas)
+        .map_err(users_error)?;
+    eprintln!("admin: crags set ({} areas)", areas.len());
+    Ok(Json(serde_json::json!({ "email": email, "areas": areas })).into_response())
+}
+
+/// Every area with climbs, for the crag picker. Needs the pack; empty without.
+async fn areas(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Response, ApiError> {
+    if web(&st).is_none() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    web_super_admin(&st, &headers, false)?;
+    let out = match st.desk.as_ref().and_then(|d| d.pack()) {
+        Some(p) => crate::desk::area_choices(p, &Crags::All),
+        None => vec![],
+    };
+    Ok(Json(out).into_response())
 }

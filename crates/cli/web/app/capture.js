@@ -301,7 +301,16 @@ async function render() {
 }
 
 (async () => {
-  if (!(await climbid.requireSignIn({ editor: true }))) return;
+  const me = await climbid.requireSignIn({ editor: true });
+  if (!me) return;
+  // A crag admin given some crags can only add photos of walls in them.
+  if (me.crags) {
+    const el = document.getElementById("my-crags");
+    el.textContent = me.crags.length
+      ? `Your crags: ${me.crags.map((c) => c.name).join(", ")}. Tag a wall in one of them.`
+      : "You have no crags yet, so the server won't take photos from you. Ask a super admin.";
+    el.hidden = false;
+  }
   await queue.open();
   loadClimbs();
   const fixLine = document.getElementById("fix");

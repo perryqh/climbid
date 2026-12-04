@@ -223,6 +223,9 @@ enum UsersAction {
     List,
     /// Invite an email, or change its role: super_admin, crag_admin or regular.
     Set { email: String, role: auth::Role },
+    /// Set the crags a crag admin may change: OpenBeta area ids, or `*` for all.
+    /// No ids: none.
+    Crags { email: String, areas: Vec<String> },
     /// Remove an email: it can't sign in, and its sessions end.
     Remove { email: String },
 }
@@ -549,12 +552,31 @@ fn main() -> anyhow::Result<()> {
                         println!("Nobody is invited.");
                     }
                     for u in users {
-                        println!("{}  {}  (set by {})", u.email, u.role, u.updated_by);
+                        let crags = if u.role == auth::Role::CragAdmin {
+                            match u.areas.as_slice() {
+                                [] => "  crags: none".to_string(),
+                                a => format!("  crags: {}", a.join(" ")),
+                            }
+                        } else {
+                            String::new()
+                        };
+                        println!("{}  {}{crags}  (set by {})", u.email, u.role, u.updated_by);
                     }
                 }
                 UsersAction::Set { email, role } => {
                     let email = accounts.set_role("cli", &email, role)?;
                     println!("{email} is now {role}");
+                }
+                UsersAction::Crags { email, areas } => {
+                    let (email, areas) = accounts.set_areas("cli", &email, &areas)?;
+                    println!(
+                        "{email} crags: {}",
+                        if areas.is_empty() {
+                            "none".into()
+                        } else {
+                            areas.join(" ")
+                        }
+                    );
                 }
                 UsersAction::Remove { email } => {
                     let email = accounts.remove_user("cli", &email)?;

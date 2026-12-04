@@ -40,11 +40,23 @@ async function api(method, url, body) {
 }
 
 async function loadPhotos() {
-  const [p, t] = await Promise.all([api('GET', 'api/photos'), api('GET', 'api/trash')]);
+  const [p, t, a] = await Promise.all([api('GET', 'api/photos'), api('GET', 'api/trash'), api('GET', 'api/areas')]);
   photos = p.json || [];
   trash = t.json || [];
+  areaChoices = a.status === 200 && Array.isArray(a.json) ? a.json : [];
+  $('desk-areas').replaceChildren(...areaChoices.map((x) => new Option(x.path, x.path)));
   renderPhotoList();
+  if (!photos.length && !trash.length) hint('No photos in your crags yet. Add some from Capture, or ask a super admin for more crags.');
 }
+
+/** Areas a photo can be put in, [{uuid, name, path}]: only the editor's own crags. */
+let areaChoices = [];
+
+/** How the server found a photo's area, in words. */
+const AREA_FROM = {
+  tagged: 'tagged when taken', climbs: 'from its tagged climbs', lines: 'from the climbs drawn on it',
+  gps: 'nearest to where it was taken', desk: 'set here',
+};
 
 /** What the desk calls a photo: the name given here, else its area, else its file. */
 function photoName(p) { return p.name || (p.area ? p.area.name : p.rel); }
@@ -508,6 +520,43 @@ function renderPhotoProps() {
   const input = $('photo-label');
   if (document.activeElement !== input) input.value = row?.name || '';
   input.placeholder = row ? (row.area ? row.area.name : row.rel) : '';
+  const area = $('photo-area');
+  if (document.activeElement !== area) area.value = areaPath(row);
+  area.disabled = !areaChoices.length;
+  $('photo-area-from').textContent = row?.area
+    ? (AREA_FROM[row.area_from] || '') + (row.area_from === 'desk' ? '. Clear it to go back to the one worked out.' : '')
+    : 'No wall yet: only super admins see it until it has one.';
+}
+
+function areaPath(row) {
+  return row?.area ? (areaChoices.find((x) => x.uuid === row.area.uuid)?.path || row.area.name) : '';
+}
+
+async function setArea() {
+  if (!cur) return;
+  const input = $('photo-area'), id = cur.id;
+  const text = input.value.trim();
+  if (text === areaPath(currentRow())) return;
+  const choice = areaChoices.find((x) => x.path === text);
+  if (text && !choice) { hint(`No wall called ${text} in your crags.`); renderPhotoProps(); return; }
+  const r = await api('PUT', `api/photos/${encodeURIComponent(id)}/area`, JSON.stringify({ area_uuid: choice ? choice.uuid : null }));
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(wall)', message: r.json?.error || `HTTP ${r.status}` }]);
+    renderPhotoProps();
+    return;
+  }
+  const row = photos.find((p) => p.id === id);
+  if (row) { row.area = r.json.area; row.area_from = r.json.area_from; }
+  input.blur();
+  // The formation lists follow the wall.
+  const c = await api('GET', `api/photos/${encodeURIComponent(id)}/climbs`);
+  if (c.status === 200 && cur && cur.id === id) {
+    climbs = c.json;
+    $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
+    renderClimbs();
+  }
+  renderPhotoList(); renderPhotoProps();
+  hint(r.json.area ? `Wall set to ${r.json.area.name}.` : 'Wall cleared.');
 }
 
 async function renamePhoto() {
@@ -726,6 +775,12 @@ function wire() {
     if (e.key === 'Escape') { e.target.value = currentRow()?.name || ''; e.target.blur(); }
   };
   $('delete-photo').onclick = deletePhoto;
+  $('photo-area').onchange = setArea;
+  $('photo-area').onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    // A search box clears itself on Escape; here Escape puts the wall back.
+    if (e.key === 'Escape') { e.preventDefault(); e.target.value = areaPath(currentRow()); e.target.blur(); }
+  };
   $('undo').onclick = () => undo(true);
   $('redo').onclick = () => undo(false);
   $('fit').onclick = fit;

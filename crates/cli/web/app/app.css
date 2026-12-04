@@ -54,6 +54,9 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .people .person { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
 .people .person strong { display: block; font-weight: 600; }
+.people .crags { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.people .crags .chip { border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.people .crags input[type=search] { flex: 1 1 180px; min-width: 0; }
 .climb { min-width: 0; overflow-wrap: anywhere; }
 .grade { color: var(--muted); }
 a.mp { font-size: 13px; color: var(--accent); white-space: nowrap; flex-basis: 100%; padding-left: 24px; }

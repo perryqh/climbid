@@ -46,6 +46,9 @@
     <div id="photo-props" hidden>
       <h2>Photo</h2>
       <label>Name <input id="photo-label" type="text" maxlength="80" autocomplete="off"></label>
+      <label>Wall <input id="photo-area" type="search" list="desk-areas" autocomplete="off" placeholder="Pick the crag or wall"></label>
+      <small id="photo-area-from" class="muted"></small>
+      <datalist id="desk-areas"></datalist>
       <button id="delete-photo" class="danger" title="Take it off the desk and out of Identify. It can be restored.">Delete photo</button>
     </div>
     <p id="suggest-done" role="status" hidden></p>
