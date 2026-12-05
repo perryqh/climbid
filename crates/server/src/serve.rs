@@ -55,6 +55,9 @@ pub struct Server {
     /// can make the server fetch Google's keys, so this is limited even with no
     /// key limit.
     pub(crate) sign_in_limit: Limiter<IpAddr>,
+    /// Emailed links to addresses that aren't invited, per client network, so
+    /// one person can't use up the day's shared allowance (see `email_link.rs`).
+    stranger_link_limit: Limiter<IpAddr>,
     /// Sign in with Google, when configured.
     pub(crate) sign_in: Option<(GoogleVerifier, Accounts)>,
     /// The web pages, when configured: needs sign-in.
@@ -71,6 +74,10 @@ pub struct Server {
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
+    /// The free-space floor uploads check before writing. Off unless set.
+    pub(crate) storage: crate::storage::Storage,
+    /// How long kept identify photos and report photos stay (see [`Server::sweep`]).
+    pub(crate) retention: crate::storage::Retention,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -111,6 +118,10 @@ impl Server {
                 .filter(|&r| r > 0)
                 .map(|r| Limiter::new(r, BURST)),
             sign_in_limit: Limiter::new(SIGN_IN_PER_HOUR, SIGN_IN_BURST),
+            stranger_link_limit: Limiter::per_day(
+                crate::email_link::STRANGER_LINKS_PER_NETWORK_PER_DAY,
+                crate::email_link::STRANGER_LINKS_BURST,
+            ),
             sign_in,
             web: None,
             desk: None,
@@ -119,6 +130,8 @@ impl Server {
             suggestions: None,
             cache: None,
             mailer: None,
+            storage: crate::storage::Storage::default(),
+            retention: crate::storage::Retention::default(),
         })
     }
 
@@ -179,6 +192,44 @@ impl Server {
         Ok(self)
     }
 
+    /// Refuses uploads when the disk they go to has less free space than
+    /// `storage` asks for, and sets how long kept photos stay.
+    pub fn with_storage(
+        mut self,
+        storage: crate::storage::Storage,
+        retention: crate::storage::Retention,
+    ) -> Self {
+        self.storage = storage;
+        self.retention = retention;
+        self
+    }
+
+    /// Deletes kept identify photos and report photos past their retention.
+    /// Blocking: file and SQLite work. A failure is logged and the rest goes on.
+    pub fn sweep(&self) -> crate::storage::Swept {
+        let mut swept = crate::storage::Swept::default();
+        if let Some(dir) = &self.keep_dir {
+            match self.retention.sweep_kept(dir, SystemTime::now()) {
+                Ok(n) => swept.kept_photos = n,
+                Err(e) => eprintln!("retention: sweeping {}: {e}", dir.display()),
+            }
+        }
+        if let Some(reports) = &self.reports {
+            let now = crate::auth::now_unix();
+            match reports.expire_photos(&self.retention, now) {
+                Ok(n) => swept.report_photos = n,
+                Err(e) => eprintln!("retention: report photos: {e:#}"),
+            }
+        }
+        if swept != crate::storage::Swept::default() {
+            eprintln!(
+                "retention: deleted {} kept photo(s), {} report photo(s)",
+                swept.kept_photos, swept.report_photos
+            );
+        }
+        swept
+    }
+
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
     pub(crate) fn take(&self, key: [u8; 32], now: Instant) -> Result<(), u32> {
         match &self.key_limit {
@@ -188,12 +239,26 @@ impl Server {
     }
 
     /// Takes one sign-in attempt for the client at `ip`, or answers 503 with the
-    /// wait. An unknown address (no proxy header) isn't limited.
+    /// wait. An unknown address (no proxy header) isn't limited. IPv6 addresses
+    /// share their /64's bucket (see [`crate::limit::rate_key`]).
     pub(crate) fn take_sign_in(&self, ip: Option<IpAddr>, now: Instant) -> Result<(), ApiError> {
         let Some(ip) = ip else { return Ok(()) };
-        self.sign_in_limit.take(ip, now).map_err(|wait_s| {
-            eprintln!("session: too many sign-in attempts from one address");
-            ApiError::sign_in_limited(wait_s)
+        self.sign_in_limit
+            .take(crate::limit::rate_key(ip), now)
+            .map_err(|wait_s| {
+                eprintln!("session: too many sign-in attempts from one address");
+                ApiError::sign_in_limited(wait_s)
+            })
+    }
+
+    /// Takes one emailed link to an address that isn't invited for the client at
+    /// `ip`. False when that network has had its share today. An unknown address
+    /// isn't limited here; the daily total still holds.
+    pub(crate) fn take_stranger_link(&self, ip: Option<IpAddr>, now: Instant) -> bool {
+        ip.is_none_or(|ip| {
+            self.stranger_link_limit
+                .take(crate::limit::rate_key(ip), now)
+                .is_ok()
         })
     }
 
@@ -324,13 +389,28 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         }
     );
     println!("listening on http://{host}:{port}/v1/identify");
+    let server = Arc::new(server);
+    tokio::spawn(sweep_forever(Arc::downgrade(&server)));
     // The peer address keys the sign-in limit (see `limit::client_ip`).
     axum::serve(
         listener,
-        app(Arc::new(server)).into_make_service_with_connect_info::<SocketAddr>(),
+        app(server).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
     Ok(())
+}
+
+/// Runs the retention sweep at startup and every [`crate::storage::SWEEP_EVERY`],
+/// off the request threads, until the server is dropped.
+async fn sweep_forever(server: std::sync::Weak<Server>) {
+    let mut every = tokio::time::interval(crate::storage::SWEEP_EVERY);
+    loop {
+        every.tick().await;
+        let Some(st) = server.upgrade() else { return };
+        if let Err(e) = tokio::task::spawn_blocking(move || st.sweep()).await {
+            eprintln!("retention: sweep failed: {e}");
+        }
+    }
 }
 
 pub fn app(server: Arc<Server>) -> Router {
@@ -415,6 +495,30 @@ impl ApiError {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
             message: "missing or unknown API key".into(),
+            retry_after: None,
+        }
+    }
+    /// The disk is nearly full, so nothing new is written. Not in the identify
+    /// contract: only the web pages' uploads answer this.
+    pub(crate) fn storage_full() -> Self {
+        Self {
+            status: StatusCode::INSUFFICIENT_STORAGE,
+            code: "storage_full",
+            message: "the server is low on space, so it can't take photos right now; \
+                      try again later"
+                .into(),
+            retry_after: None,
+        }
+    }
+    /// An account has as many suggestions waiting for review as it may.
+    pub(crate) fn too_many_pending(max: i64) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "too_many_pending",
+            message: format!(
+                "you have {max} suggestions waiting for a crag admin; \
+                 you can send more once they've been reviewed"
+            ),
             retry_after: None,
         }
     }
@@ -857,6 +961,8 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
     }
     if form.keep_photo
         && let Some(dir) = &st.keep_dir
+        // Nearly out of disk: answer as usual, but don't keep the photo.
+        && st.storage.room(dir)
     {
         match keep(dir, photo, &form, gps, &resp) {
             Ok(()) => resp.photo_kept = true,
@@ -1402,6 +1508,117 @@ pub(crate) mod tests {
                 .unwrap();
         assert_eq!(record["consent"], "keep_photo=true");
         assert_eq!(record["status"], "match");
+    }
+
+    #[tokio::test]
+    async fn opted_in_photos_are_not_kept_when_the_disk_is_nearly_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Arc::try_unwrap(server(Some(dir.path().into())))
+            .ok()
+            .unwrap()
+            .with_storage(
+                crate::storage::Storage::new(2 << 30).with_probe(|_| Ok(1 << 30)),
+                crate::storage::Retention::default(),
+            );
+        let app = app(Arc::new(st));
+        let mut f = near();
+        f.push(("keep_photo", "true".into()));
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &fields(&f)).await;
+        // Identify still answers; only the photo isn't kept.
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["status"], "match");
+        assert_eq!(v["photo_kept"], false);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_sweep_clears_old_kept_and_report_photos_and_nothing_else() {
+        use std::fs::{File, FileTimes};
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("kept");
+        std::fs::create_dir_all(&keep).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(100 * 24 * 3600);
+        for name in ["old.jpg", "old.json", "new.jpg", "new.json"] {
+            std::fs::write(keep.join(name), b"x").unwrap();
+        }
+        for name in ["old.jpg", "old.json"] {
+            File::options()
+                .write(true)
+                .open(keep.join(name))
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        let reports = crate::reports::Reports::open(
+            &dir.path().join("reports.db"),
+            Some(keep.join("reports")),
+        )
+        .unwrap();
+        let r = crate::reports::NewReport {
+            reporter: "friend@example.com".into(),
+            request_id: "3f9c2a7e61b04d0c".into(),
+            what: "wrong_wall".into(),
+            status: "match".into(),
+            ..Default::default()
+        };
+        let (fresh, _) = reports.add(&r, Some(b"\xFF\xD8\xFFjpeg")).unwrap();
+        let st = Server::new(
+            Index { references: vec![] },
+            &[KEY.into()],
+            Some(keep.clone()),
+            150.0,
+            1,
+            None,
+            Some((
+                crate::auth::testing::verifier(),
+                crate::auth::Accounts::open(Path::new(":memory:"), &[], &[]).unwrap(),
+            )),
+        )
+        .unwrap()
+        .with_web(crate::web::WebConfig::new(
+            vec!["https://climbid.app".into()],
+            crate::auth::testing::CLIENT_ID.into(),
+        ))
+        .unwrap()
+        .with_reports(reports)
+        .unwrap()
+        .with_storage(
+            crate::storage::Storage::default(),
+            crate::storage::Retention {
+                keep_days: 90,
+                report_photo_days: 0,
+            },
+        );
+        // The old kept photo goes; the report is open and new, so its photo stays.
+        assert_eq!(
+            st.sweep(),
+            crate::storage::Swept {
+                kept_photos: 1,
+                report_photos: 0
+            }
+        );
+        assert!(!keep.join("old.jpg").exists() && !keep.join("old.json").exists());
+        assert!(keep.join("new.jpg").exists() && keep.join("new.json").exists());
+        st.reports
+            .as_ref()
+            .unwrap()
+            .resolve(&fresh, "crag@example.com", true)
+            .unwrap();
+        // Resolved now, with zero days to keep: gone once a second has passed.
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(
+            st.sweep(),
+            crate::storage::Swept {
+                kept_photos: 0,
+                report_photos: 1
+            }
+        );
+        assert!(
+            keep.join("new.jpg").exists(),
+            "kept photos under 90 days stay"
+        );
+        assert_eq!(st.reports.as_ref().unwrap().photo(&fresh).unwrap(), None);
     }
 
     #[tokio::test]
