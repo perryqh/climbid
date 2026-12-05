@@ -1,10 +1,11 @@
 name: CI
 
+# Pull requests run this directly. On main, the server workflow calls it and
+# deploys only once every job here has passed.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -23,14 +24,45 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # age for the off-site backup tests; Ubuntu's caddy, the Droplet's
+      # version, to check the rendered Caddyfile for real.
+      - name: Install age and caddy
+        run: sudo apt-get update -q && sudo apt-get install -y -q age caddy && sudo systemctl stop caddy || true
       - name: Deploy script tests
-        run: deploy/test_remote_update.sh && deploy/test_pull.sh
+        env:
+          CADDY_VALIDATE: "1"
+        run: |
+          deploy/test_remote_update.sh
+          deploy/test_pull.sh
+          deploy/test_offsite.sh
+          deploy/test_alerts.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --all-targets --locked
+      # Backs up a running server, restores the encrypted copy into an empty
+      # folder, and checks a server started there has the same data.
+      - name: Restore drill
+        run: |
+          cargo build -p climbid-engine --locked
+          deploy/test_restore.sh target/debug/climbid-engine
+
+  # Known vulnerabilities (RustSec), licenses, and crate sources (deny.toml).
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cargo-deny
+      # From crates.io, so no third-party action; rust-cache keeps the binary.
+      - name: Install cargo-deny
+        run: command -v cargo-deny || cargo install cargo-deny --locked --version 0.22.3
+      - name: cargo deny
+        run: cargo deny --locked check advisories licenses sources bans
 
   # contracts/pack-v2.sql and pack-v3.sql are copies of climbid-data's pack schemas. This fails
   # when one drifts from climbid-data's main: run scripts/check_contracts.sh

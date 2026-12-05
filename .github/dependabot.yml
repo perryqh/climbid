@@ -1,0 +1,22 @@
+# Weekly update PRs for Rust crates and GitHub Actions. Minor and patch bumps
+# come grouped as one PR per ecosystem so a phone review stays short; majors
+# come one per crate. CI (including cargo deny) runs on each.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]

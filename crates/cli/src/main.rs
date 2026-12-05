@@ -535,7 +535,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
             };
-            tokio::runtime::Runtime::new()?.block_on(serve::serve(server, &host, port))
+            serve::runtime()?.block_on(serve::serve(server, &host, port))
         }
         Command::Sessions {
             accounts_db,

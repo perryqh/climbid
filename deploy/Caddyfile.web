@@ -2,6 +2,8 @@
 # /etc/climbid-engine/web-domains exists: its first line replaces WEB_DOMAIN,
 # and each further line becomes a hostname that redirects to it.
 WEB_DOMAIN {
+	# Browsers keep to HTTPS for a year once they've seen this.
+	header Strict-Transport-Security "max-age=31536000"
 	request_body {
 		max_size 16MB
 	}

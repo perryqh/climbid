@@ -1,12 +1,15 @@
 [Unit]
-Description=Nightly copy of the databases and reference inventory (climbid-engine)
+Description=Nightly copy of the databases and reference inventory, sent off-site (climbid-engine)
 
 [Service]
 Type=oneshot
 User=climbid-engine
 Group=climbid-engine
+# Off-site settings (setup-offsite.sh), for the off-site step backup.sh runs last.
+EnvironmentFile=-/etc/climbid-engine/offsite.env
 ExecStart=/usr/local/sbin/climbid-engine-backup
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
+PrivateTmp=true
 ReadWritePaths=/srv/climbid-engine

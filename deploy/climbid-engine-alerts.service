@@ -1,0 +1,13 @@
+[Unit]
+Description=Email when the server, disk, memory or backups need attention (climbid-engine)
+
+[Service]
+Type=oneshot
+User=climbid-engine
+Group=climbid-engine
+ExecStart=/usr/local/sbin/climbid-engine-alerts
+StateDirectory=climbid-engine-alerts
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
