@@ -25,12 +25,18 @@ struct Bucket {
 
 impl<K: Hash + Eq> Limiter<K> {
     pub fn new(per_hour: u32, burst: u32) -> Self {
-        assert!(
-            per_hour > 0 && burst > 0,
-            "a limiter needs a rate and a burst"
-        );
+        Self::per_seconds(per_hour, 3600, burst)
+    }
+
+    /// `per_day` requests a day after the burst.
+    pub fn per_day(per_day: u32, burst: u32) -> Self {
+        Self::per_seconds(per_day, 24 * 3600, burst)
+    }
+
+    fn per_seconds(n: u32, seconds: u32, burst: u32) -> Self {
+        assert!(n > 0 && burst > 0, "a limiter needs a rate and a burst");
         Self {
-            per_s: f64::from(per_hour) / 3600.0,
+            per_s: f64::from(n) / f64::from(seconds),
             burst: f64::from(burst),
             buckets: Mutex::new(HashMap::new()),
         }
@@ -90,6 +96,22 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr
     }
 }
 
+/// The rate-limit key for a client address. One IPv6 customer usually gets a
+/// whole /64 (18 quintillion addresses), so keying on the full address would let
+/// one phone or server get a fresh bucket per request: IPv6 addresses key on
+/// their /64. An IPv4 address sent as IPv6 (`::ffff:a.b.c.d`) keys as itself.
+pub fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(std::net::Ipv6Addr::from(
+                u128::from(v6) & !((1u128 << 64) - 1),
+            )),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +147,42 @@ mod tests {
         let t1 = t0 + Duration::from_secs(2);
         l.take(MAX_TRACKED + 1, t1).unwrap();
         assert_eq!(l.tracked(), 1);
+    }
+
+    #[test]
+    fn a_daily_bucket_refills_over_the_day() {
+        let l = Limiter::per_day(24, 2); // one an hour
+        let t0 = Instant::now();
+        assert_eq!(l.take("a", t0), Ok(()));
+        assert_eq!(l.take("a", t0), Ok(()));
+        assert_eq!(l.take("a", t0), Err(3600));
+        assert_eq!(l.take("a", t0 + Duration::from_secs(3600)), Ok(()));
+    }
+
+    #[test]
+    fn ipv6_addresses_key_on_their_64_and_ipv4_on_the_address() {
+        let k = |s: &str| rate_key(s.parse().unwrap());
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(k("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), ip("2001:db8:1:2::"));
+        assert_eq!(k("2001:db8:1:2::1"), k("2001:db8:1:2:ffff:ffff:ffff:ffff"));
+        assert_ne!(k("2001:db8:1:2::1"), k("2001:db8:1:3::1"), "another /64");
+        assert_eq!(k("198.51.100.7"), ip("198.51.100.7"));
+        assert_ne!(k("198.51.100.7"), k("198.51.100.8"), "IPv4 isn't grouped");
+        assert_eq!(k("::ffff:198.51.100.7"), ip("198.51.100.7"));
+        assert_eq!(k("::1"), ip("::"), "loopback is a /64 like any other");
+    }
+
+    #[test]
+    fn one_64_shares_a_bucket() {
+        let l = Limiter::new(60, 2);
+        let t0 = Instant::now();
+        for a in ["2001:db8::1", "2001:db8::2"] {
+            assert_eq!(l.take(rate_key(a.parse().unwrap()), t0), Ok(()));
+        }
+        let third: IpAddr = "2001:db8::ffff:1".parse().unwrap();
+        assert!(l.take(rate_key(third), t0).is_err());
+        let other: IpAddr = "2001:db8:0:1::1".parse().unwrap();
+        assert_eq!(l.take(rate_key(other), t0), Ok(()));
     }
 
     fn headers(xff: &[&str]) -> HeaderMap {

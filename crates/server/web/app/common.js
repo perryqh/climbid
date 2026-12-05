@@ -6,11 +6,15 @@ const climbid = {
   async me() {
     try {
       const r = await fetch("/web/me", { credentials: "same-origin" });
-      return r.ok ? r.json() : null;
+      this.who = r.ok ? await r.json() : null;
     } catch (_) {
-      return null; // no signal and nothing kept from an earlier visit
+      this.who = null; // no signal and nothing kept from an earlier visit
     }
+    return this.who;
   },
+
+  /** Who /web/me last said is signed in, or null. */
+  who: null,
 
   /** Sends to this server; the session cookie and Origin go with it. */
   async call(path, opts = {}) {

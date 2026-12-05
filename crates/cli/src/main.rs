@@ -175,6 +175,23 @@ enum Command {
         #[arg(long, default_value_t = auth::SESSION_MAX_IDLE.as_secs() / 86_400,
               value_parser = clap::value_parser!(u64).range(1..=3650))]
         session_max_idle_days: u64,
+        /// Days a sign-in session lasts from sign-in, however often it's used.
+        #[arg(long, default_value_t = auth::SESSION_MAX_AGE.as_secs() / 86_400,
+              value_parser = clap::value_parser!(u64).range(1..=3650))]
+        session_max_age_days: u64,
+        /// Refuse photo uploads (captures, suggestions, kept and report photos)
+        /// when the disk has less than this many MB free. 0: never refuse.
+        #[arg(long, default_value_t = climbid_engine_server::storage::MIN_FREE_MB)]
+        min_free_mb: u64,
+        /// Days an opted-in identify photo stays in --keep-dir. Also the most any
+        /// report photo is kept.
+        #[arg(long, default_value_t = climbid_engine_server::storage::KEEP_DAYS,
+              value_parser = clap::value_parser!(u64).range(1..=3650))]
+        keep_days: u64,
+        /// Days a report's photo stays once the report is resolved.
+        #[arg(long, default_value_t = climbid_engine_server::storage::REPORT_PHOTO_DAYS,
+              value_parser = clap::value_parser!(u64).range(0..=3650))]
+        report_photo_days: u64,
         /// Requests each API key may make per hour, after a burst of 10. 0: no limit.
         #[arg(long, default_value_t = 120)]
         rate_per_hour: u32,
@@ -376,6 +393,10 @@ fn main() -> anyhow::Result<()> {
             captures,
             accounts_db,
             session_max_idle_days,
+            session_max_age_days,
+            min_free_mb,
+            keep_days,
+            report_photo_days,
             host,
             port,
         } => {
@@ -428,6 +449,9 @@ fn main() -> anyhow::Result<()> {
                 )?
                 .with_max_idle(std::time::Duration::from_secs(
                     session_max_idle_days * 86_400,
+                ))
+                .with_max_age(std::time::Duration::from_secs(
+                    session_max_age_days * 86_400,
                 ));
                 let seeded = accounts.seeded();
                 if seeded.added > 0 {
@@ -456,7 +480,18 @@ fn main() -> anyhow::Result<()> {
                 max_inflight,
                 Some(rate_per_hour),
                 sign_in,
-            )?;
+            )?
+            .with_storage(
+                climbid_engine_server::storage::Storage::new(min_free_mb.saturating_mul(1 << 20)),
+                climbid_engine_server::storage::Retention {
+                    keep_days,
+                    report_photo_days,
+                },
+            );
+            println!(
+                "uploads refused under {min_free_mb} MB free; kept photos {keep_days} days, \
+                 report photos {report_photo_days} days after resolving"
+            );
             // Identify counters for the health page sit beside the accounts.
             let metrics_db = accounts_db.with_file_name("metrics.db");
             let server =

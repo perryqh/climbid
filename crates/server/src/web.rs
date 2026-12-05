@@ -155,7 +155,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/captures", post(capture))
         .route("/web/config", get(config))
         .route("/web/session", post(sign_in).delete(sign_out))
-        .route("/web/me", get(me))
+        .route("/web/me", get(me).delete(delete_me))
         .route("/web/identify", post(identify))
         .merge(crate::admin::routes())
         .merge(crate::invites::routes())
@@ -551,6 +551,66 @@ async fn me(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Respons
     Ok(Json(MeOut::new(&st, who)).into_response())
 }
 
+/// What "Delete my data" deleted.
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct Forgotten {
+    /// Suggestions waiting for review, with their photos.
+    pub suggestions: usize,
+    /// Reports that lost the account's address, notes and location.
+    pub reports: usize,
+    /// Photos shared with those reports.
+    pub report_photos: usize,
+    /// Lines on reference photos that no longer name the account.
+    pub lines: usize,
+    /// Sessions ended, on every device.
+    pub sessions: usize,
+}
+
+/// Deletes what the server keeps for `email`. Sessions go last, so a failure
+/// part way leaves the person signed in to try again. Blocking: SQLite and files.
+pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
+    let mut f = Forgotten::default();
+    if let Some(s) = &st.suggestions {
+        f.suggestions = s.forget(email)?;
+    }
+    if let Some(r) = &st.reports {
+        (f.reports, f.report_photos) = r.forget(email)?;
+    }
+    if let Some(d) = &st.desk {
+        f.lines = d.store().forget_author(email)?;
+    }
+    if let Some((_, accounts)) = &st.sign_in {
+        f.sessions = accounts.forget(email)?;
+    }
+    Ok(f)
+}
+
+/// `DELETE /web/me`: "Delete my data" for whoever is signed in. Answers with what
+/// went, and clears the cookie: every session of the account has ended.
+async fn delete_me(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(w) = web(&st) else {
+        return Ok(not_found());
+    };
+    let who = web_user(&st, &headers, true)?;
+    let st2 = st.clone();
+    let f = tokio::task::spawn_blocking(move || forget_account(&st2, &who.email))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    // No address in the log: that's the point.
+    eprintln!(
+        "web: deleted an account's data ({} suggestion(s), {} report(s), {} report photo(s), \
+         {} line(s), {} session(s))",
+        f.suggestions, f.reports, f.report_photos, f.lines, f.sessions
+    );
+    let mut r = Json(f).into_response();
+    r.headers_mut().insert(header::SET_COOKIE, cookie(w, "", 0));
+    Ok(r)
+}
+
 async fn identify(
     State(st): State<Arc<Server>>,
     headers: HeaderMap,
@@ -594,6 +654,10 @@ async fn save_capture(
 ) -> Result<(StatusCode, CaptureOut), ApiError> {
     use crate::capture::{NewCapture, SaveError, Saved, now_millis};
     let who = web_editor(st, headers)?;
+    // Before reading the upload: the page keeps the photo and tries again later.
+    if !st.storage.room(store.dir()) {
+        return Err(ApiError::storage_full());
+    }
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let mut c = NewCapture::default();
     let mut photo: Option<Vec<u8>> = None;
@@ -718,6 +782,7 @@ pub(crate) mod tests {
         keep_dir: Option<PathBuf>,
         rate_per_hour: Option<u32>,
         references: bool,
+        storage: Option<crate::storage::Storage>,
     }
 
     impl Default for Opts {
@@ -728,6 +793,7 @@ pub(crate) mod tests {
                 keep_dir: None,
                 rate_per_hour: None,
                 references: false,
+                storage: None,
             }
         }
     }
@@ -749,6 +815,10 @@ pub(crate) mod tests {
             Some((verifier(), accounts)),
         )
         .unwrap();
+        let s = match o.storage {
+            Some(st) => s.with_storage(st, crate::storage::Retention::default()),
+            None => s,
+        };
         let s = if o.web {
             let origins = o.origins.iter().map(|x| x.to_string()).collect();
             let photos = o.keep_dir.as_ref().map(|k| k.join("reports"));
@@ -1585,6 +1655,30 @@ pub(crate) mod tests {
         assert_eq!(json(&body)["error"]["code"], "busy");
         assert!(h.contains_key(header::RETRY_AFTER));
         let (s, _, _) = send(&app, from("203.0.113.20")).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn web_sign_in_limits_an_ipv6_network_not_each_address() {
+        let app = server();
+        let from = |ip: String| {
+            let mut req = sign_in_req(PERRY, Some(ORIGIN));
+            req.headers_mut()
+                .insert("x-forwarded-for", HeaderValue::from_str(&ip).unwrap());
+            let proxy: std::net::SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            req.extensions_mut()
+                .insert(axum::extract::ConnectInfo(proxy));
+            req
+        };
+        // A new address in the same /64 each time still runs out.
+        for i in 0..10 {
+            let (s, _, body) = send(&app, from(format!("2001:db8:7:7::{:x}", i + 1))).await;
+            assert_eq!(s, StatusCode::OK, "attempt {i}: {body}");
+        }
+        let (s, _, body) = send(&app, from("2001:db8:7:7:dead:beef:0:1".into())).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        // The next /64 over is someone else.
+        let (s, _, _) = send(&app, from("2001:db8:7:8::1".into())).await;
         assert_eq!(s, StatusCode::OK);
     }
 
@@ -2630,8 +2724,11 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{out}");
-        // Out of matching at once, not after a rebuild.
-        assert!(index_lines(&d.server).is_empty());
+        // Out of matching at once: identify skips it from the moment the delete
+        // answers, and the index itself drops it in the background, without
+        // waiting for an identify holding the index.
+        assert_eq!(d.server.changes.deleted(), ["wall"]);
+        wait_for_index(&d.server, &[]).await;
         let fix = near();
         let (s, _, body) = send(
             &d.app,
@@ -3659,6 +3756,40 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(&kept_dir).unwrap().count(), 1);
     }
 
+    /// Storage that always reports 1 GB free against a 2 GB floor.
+    fn low_disk() -> crate::storage::Storage {
+        crate::storage::Storage::new(2 << 30).with_probe(|_| Ok(1 << 30))
+    }
+
+    #[tokio::test]
+    async fn a_report_goes_in_without_its_photo_when_the_disk_is_nearly_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = build(Opts {
+            keep_dir: Some(dir.path().into()),
+            storage: Some(low_disk()),
+            ..Default::default()
+        });
+        let friend = signed_in(&app, FRIEND).await;
+        let crag = signed_in(&app, CRAG).await;
+        let mut fs = REPORT.to_vec();
+        fs.push(("share_photo", "true"));
+        let (s, _, body) = send(
+            &app,
+            report_req(Some(&friend), Some(ORIGIN), Some(&jpeg(7)), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["photo_kept"], false);
+        let kept_dir = dir.path().join("reports");
+        assert!(!kept_dir.exists() || std::fs::read_dir(&kept_dir).unwrap().count() == 0);
+        // The report itself is there for the crag admin.
+        let (_, _, body) = send(&app, get("/web/reports", Some(&crag))).await;
+        let reports = json(&body)["reports"].as_array().unwrap().clone();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0]["has_photo"], false);
+        assert_eq!(reports[0]["note"], "It's the Pedestal");
+    }
+
     #[test]
     fn the_identify_page_flags_wrong_answers_without_the_photo_unless_ticked() {
         let store = STORE_JS;
@@ -3815,6 +3946,336 @@ pub(crate) mod tests {
         // ...but not the desk's own.
         let (s, _, _) = send(&d.app, get("/desk/api/photos", Some(&friend))).await;
         assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    /// Rebuilds `d` around the same folders with `storage`'s free-space floor.
+    fn with_storage(d: Desk, storage: crate::storage::Storage) -> Desk {
+        let Desk {
+            _dir,
+            server,
+            app,
+            photos,
+            annotations,
+            captures,
+            cache,
+        } = d;
+        drop(app);
+        let server = Arc::try_unwrap(server).ok().expect("one owner");
+        let server = Arc::new(server.with_storage(storage, crate::storage::Retention::default()));
+        Desk {
+            app: crate::serve::app(server.clone()),
+            server,
+            photos,
+            annotations,
+            captures,
+            cache,
+            _dir,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_climber_may_have_twenty_suggestions_waiting_and_no_more() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let max = crate::suggest::MAX_PENDING_PER_ACCOUNT;
+        for i in 0..max {
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req(&friend, ORIGIN, &format!("friend{i:04}"), true, LINE, 11),
+            )
+            .await;
+            assert_eq!(s, StatusCode::CREATED, "{i}: {body}");
+        }
+        assert_eq!(files_in(&kept), max as usize);
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friendmore", true, LINE, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(json(&body)["error"]["code"], "too_many_pending");
+        assert!(
+            json(&body)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("waiting for a crag admin")
+        );
+        assert_eq!(files_in(&kept), max as usize, "nothing written");
+        // A retry of one already sent still answers as before.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0000", true, LINE, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["state"], "pending");
+        // Another climber isn't held up by it.
+        let other = signed_in(&d.app, PERRY).await;
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&other))).await;
+        assert_eq!(json(&body)["role"], "super_admin");
+    }
+
+    #[tokio::test]
+    async fn suggestions_and_captures_are_refused_when_the_disk_is_nearly_full() {
+        let (d, kept) = suggest_server(true);
+        let d = with_storage(d, low_disk());
+        let friend = signed_in(&d.app, FRIEND).await;
+        let perry = signed_in(&d.app, PERRY).await;
+        let before = captured(&d).len();
+        for cookie in [&friend, &perry] {
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req(cookie, ORIGIN, "friend0001", true, LINE, 11),
+            )
+            .await;
+            assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+            assert_eq!(json(&body)["error"]["code"], "storage_full");
+        }
+        assert_eq!(files_in(&kept), 0);
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(
+                Some(&perry),
+                Some(ORIGIN),
+                Some(&jpeg(21)),
+                &capture_fields(now_ms() - 5_000),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE, "{body}");
+        assert_eq!(captured(&d).len(), before);
+        // Refusals that come first still come first: no session, wrong site.
+        let (s, _, _) = send(
+            &d.app,
+            capture_req(
+                None,
+                Some(ORIGIN),
+                Some(&jpeg(21)),
+                &capture_fields(now_ms()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&friend, EVIL, "friend0001", true, LINE, 11),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+
+    // ---- Delete my data ----
+
+    #[tokio::test]
+    async fn delete_my_data_removes_a_climbers_photos_and_name_and_signs_them_out() {
+        let (d, kept) = suggest_server(true);
+        // Reports that keep shared photos, next to the suggestions.
+        let report_photos = d._dir.path().join("kept").join("reports");
+        let Desk {
+            _dir,
+            server,
+            app,
+            photos,
+            annotations,
+            captures,
+            cache,
+        } = d;
+        drop(app);
+        let mut server = Arc::try_unwrap(server).ok().expect("one owner");
+        server.reports = Some(Arc::new(
+            crate::reports::Reports::open(&_dir.path().join("r.db"), Some(report_photos.clone()))
+                .unwrap(),
+        ));
+        let server = Arc::new(server);
+        let d = Desk {
+            app: crate::serve::app(server.clone()),
+            server,
+            photos,
+            annotations,
+            captures,
+            cache,
+            _dir,
+        };
+
+        let phone = signed_in(&d.app, FRIEND).await;
+        let laptop = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        // One suggestion approved (now a reference photo), one still waiting.
+        let (_, _, body) = send(
+            &d.app,
+            suggest_req(&phone, ORIGIN, "friend0001", true, LINE, 11),
+        )
+        .await;
+        let approved = json(&body)["id"].as_str().unwrap().to_string();
+        let (s, _, body) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                &format!("/web/suggestions/{approved}/approve"),
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&phone, ORIGIN, "friend0002", true, LINE, 12),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        assert_eq!(files_in(&kept), 1);
+        // A report with the photo shared, and the crag admin's own report.
+        let mut fs = REPORT.to_vec();
+        fs.extend([("share_photo", "true"), ("lat", "43.41"), ("lng", "-89.71")]);
+        for cookie in [&phone, &crag] {
+            let (s, _, body) = send(
+                &d.app,
+                report_req(Some(cookie), Some(ORIGIN), Some(&jpeg(7)), &fs),
+            )
+            .await;
+            assert_eq!(s, StatusCode::CREATED, "{body}");
+            assert_eq!(json(&body)["photo_kept"], true);
+        }
+        assert_eq!(files_in(&report_photos), 2);
+        let origins = || {
+            d.server
+                .desk
+                .as_ref()
+                .unwrap()
+                .store()
+                .origins_of_photo(&approved)
+                .unwrap()
+        };
+        assert!(origins().iter().any(|o| o.by.as_deref() == Some(FRIEND)));
+
+        // Refused without our origin or a session, and nothing changes.
+        let del = |cookie: Option<&str>, origin: Option<&str>| {
+            admin_req("DELETE", "/web/me", cookie, origin, None)
+        };
+        for (cookie, origin, want) in [
+            (Some(phone.as_str()), None, StatusCode::FORBIDDEN),
+            (Some(phone.as_str()), Some(EVIL), StatusCode::FORBIDDEN),
+            (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                Some("climbid_session=forged"),
+                Some(ORIGIN),
+                StatusCode::UNAUTHORIZED,
+            ),
+        ] {
+            let (s, _, _) = send(&d.app, del(cookie, origin)).await;
+            assert_eq!(s, want, "{cookie:?} {origin:?}");
+        }
+        assert_eq!(files_in(&kept), 1);
+        assert_eq!(files_in(&report_photos), 2);
+        let (s, _, _) = send(&d.app, get("/web/me", Some(&laptop))).await;
+        assert_eq!(s, StatusCode::OK);
+
+        let (s, h, body) = send(&d.app, del(Some(&phone), Some(ORIGIN))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body),
+            serde_json::json!({
+                "suggestions": 1, "reports": 1, "report_photos": 1,
+                "lines": origins().len(), "sessions": 2
+            })
+        );
+        assert!(
+            h[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        // Signed out on every device.
+        for c in [&phone, &laptop] {
+            let (s, _, _) = send(&d.app, get("/web/me", Some(c))).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED);
+        }
+        // The waiting photo is gone; the approved one stays a reference photo,
+        // without the climber's name.
+        assert_eq!(files_in(&kept), 0);
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        let list = json(&body)["suggestions"].as_array().unwrap().clone();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["id"], approved.as_str());
+        assert_eq!(list[0]["suggester"], crate::auth::DELETED_ACCOUNT);
+        assert!(desk_photo_ids(&d, &crag).await.contains(&approved));
+        assert!(origins().iter().all(|o| o.by.is_none()));
+        assert!(
+            origins()
+                .iter()
+                .all(|o| o.approved_by.as_deref() == Some(CRAG))
+        );
+        // Their report stays for the crag admin, without photo, name, note or place;
+        // the crag admin's own report is untouched.
+        assert_eq!(files_in(&report_photos), 1);
+        let (_, _, body) = send(&d.app, get("/web/reports?all=true", Some(&crag))).await;
+        let reports = json(&body)["reports"].as_array().unwrap().clone();
+        assert_eq!(reports.len(), 2);
+        let theirs = reports
+            .iter()
+            .find(|r| r["reporter"] == crate::auth::DELETED_ACCOUNT)
+            .unwrap();
+        assert_eq!(theirs["has_photo"], false);
+        assert_eq!(theirs["note"], "");
+        assert!(theirs["lat"].is_null() && theirs["lng"].is_null());
+        assert_eq!(theirs["what"], "wrong_wall");
+        let mine = reports.iter().find(|r| r["reporter"] == CRAG).unwrap();
+        assert_eq!(mine["has_photo"], true);
+        assert_eq!(mine["note"], "It's the Pedestal");
+        // The crag admin is still signed in, and the climber can sign in again.
+        let (s, _, _) = send(&d.app, get("/web/me", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK);
+        let again = signed_in(&d.app, FRIEND).await;
+        let (s, _, body) = send(&d.app, get("/web/me", Some(&again))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(json(&body)["role"], "regular");
+        // Nothing left to delete the second time.
+        let (_, _, body) = send(&d.app, del(Some(&again), Some(ORIGIN))).await;
+        assert_eq!(
+            json(&body),
+            serde_json::json!({
+                "suggestions": 0, "reports": 0, "report_photos": 0, "lines": 0, "sessions": 1
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_my_data_works_for_any_role_and_touches_only_that_account() {
+        let app = server();
+        let perry = signed_in(&app, PERRY).await;
+        let friend = signed_in(&app, FRIEND).await;
+        let (s, _, body) = send(
+            &app,
+            admin_req("DELETE", "/web/me", Some(&perry), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["sessions"], 1);
+        let (s, _, _) = send(&app, get("/web/me", Some(&perry))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send(&app, get("/web/me", Some(&friend))).await;
+        assert_eq!(s, StatusCode::OK);
+        // Still a super admin once signed in again: roles aren't data to delete.
+        let perry = signed_in(&app, PERRY).await;
+        let (_, _, body) = send(&app, get("/web/me", Some(&perry))).await;
+        assert_eq!(json(&body)["role"], "super_admin");
+    }
+
+    #[test]
+    fn the_home_page_offers_delete_my_data_and_clears_the_phone_on_sign_out() {
+        assert!(INDEX_HTML.contains(r#"<button id="delete-data" class="link danger">"#));
+        let js = INDEX_JS;
+        assert!(js.contains(r#"climbid.call("/web/me", { method: "DELETE" })"#));
+        // Both sign-outs and the delete clear what the phone keeps.
+        assert_eq!(js.matches("await clearLocalData();").count(), 2);
+        assert!(STORE_JS.contains(r#"indexedDB.deleteDatabase("climbid-identify")"#));
+        assert!(
+            STORE_JS.contains(r#"const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all"];"#)
+        );
+        // What the service worker keeps per person is what sign-out clears.
+        assert!(SW_JS.contains(r#"const DATA = ["/web/me", "/desk/api/climbs/all"];"#));
     }
 
     #[tokio::test]

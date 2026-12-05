@@ -127,6 +127,8 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
   .row .icon, .tool .i { color: var(--sand); }
   .hero { border: 1px solid var(--line); }
 }
+.account .danger { color: var(--error); }
+.notice { max-width: 420px; margin: 0 auto 16px; padding: 10px 14px; border-radius: 10px; background: var(--tint); color: var(--fg); text-align: center; }
 .account { margin-top: 28px; text-align: center; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; }
 
 /* While Identify works: the photo, a terracotta beam sweeping it, the points the

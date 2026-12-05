@@ -196,6 +196,11 @@ impl Reports {
         self.photos.is_some()
     }
 
+    /// Where shared photos go, when they're kept.
+    pub fn photo_dir(&self) -> Option<&std::path::Path> {
+        self.photos.as_deref()
+    }
+
     /// Saves a checked report and, when given and this store keeps photos, its
     /// photo. Returns the new id and whether the photo was kept.
     pub fn add(&self, r: &NewReport, photo: Option<&[u8]>) -> Result<(String, bool)> {
@@ -330,6 +335,68 @@ impl Reports {
         Ok(n == 1)
     }
 
+    /// Deletes report photos past `r`: resolved more than `report_photo_days`
+    /// before `now`, or filed more than `keep_days` before it, resolved or not.
+    /// The reports stay, without their photos. Returns how many went.
+    pub fn expire_photos(&self, r: &crate::storage::Retention, now: i64) -> Result<usize> {
+        let day = 24 * 3600_i64;
+        let days = |d: u64| i64::try_from(d).unwrap_or(i64::MAX).saturating_mul(day);
+        let ids: Vec<String> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id FROM reports WHERE has_photo = 1 AND \
+                 ((resolved_unix IS NOT NULL AND resolved_unix < ?1) OR created_unix < ?2)",
+            )?;
+            stmt.query_map(
+                params![
+                    now.saturating_sub(days(r.report_photo_days)),
+                    now.saturating_sub(days(r.keep_days))
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<Result<_, _>>()?
+        };
+        for id in &ids {
+            self.drop_photo(id)?;
+        }
+        Ok(ids.len())
+    }
+
+    /// "Delete my data" for `email`: deletes the photos it shared with reports,
+    /// and takes its address, notes and location off them. What the answer was
+    /// and what was wrong stay, for the crag admins. Returns (reports, photos).
+    pub fn forget(&self, email: &str) -> Result<(usize, usize)> {
+        let with_photo: Vec<String> = self
+            .conn()
+            .prepare("SELECT id FROM reports WHERE reporter = ?1 AND has_photo = 1")?
+            .query_map([email], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in &with_photo {
+            self.drop_photo(id)?;
+        }
+        let n = self.conn().execute(
+            "UPDATE reports SET reporter = ?2, note = '', lat = NULL, lng = NULL, \
+             accuracy_m = NULL WHERE reporter = ?1",
+            params![email, crate::auth::DELETED_ACCOUNT],
+        )?;
+        Ok((n, with_photo.len()))
+    }
+
+    /// Deletes report `id`'s photo file and marks it as having none.
+    fn drop_photo(&self, id: &str) -> Result<()> {
+        if let Some(dir) = &self.photos {
+            let path = dir.join(format!("{id}.jpg"));
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("deleting {}", path.display())),
+            }
+        }
+        self.conn()
+            .execute("UPDATE reports SET has_photo = 0 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     /// The shared photo of report `id`, if it has one.
     pub fn photo(&self, id: &str) -> Result<Option<Vec<u8>>> {
         let has: Option<bool> = self
@@ -436,6 +503,8 @@ async fn create(
     {
         return Err(ApiError::bad_request("the photo must be a readable JPEG"));
     }
+    // Nearly out of disk: the report still goes in, without its photo.
+    let photo = photo.filter(|_| reports.photo_dir().is_none_or(|d| st.storage.room(d)));
     let (id, photo_kept) = reports
         .add(&r, photo.as_deref())
         .map_err(ApiError::internal)?;
@@ -678,6 +747,75 @@ mod tests {
         assert_eq!(done.resolved_by.as_deref(), Some("crag@example.com"));
         assert!(s.resolve(&a, "crag@example.com", false).unwrap());
         assert_eq!(s.list(false).unwrap().len(), 2);
+    }
+
+    /// Moves report `id`'s filing and resolution back in time.
+    fn backdate(s: &Reports, id: &str, created: i64, resolved: Option<i64>) {
+        s.conn()
+            .execute(
+                "UPDATE reports SET created_unix = ?2, resolved_unix = ?3 WHERE id = ?1",
+                params![id, created, resolved],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn photos_expire_after_resolution_or_at_the_keep_limit_and_reports_stay() {
+        use crate::storage::Retention;
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("p");
+        let s = Reports::open(&dir.path().join("reports.db"), Some(photos.clone())).unwrap();
+        let jpeg = &b"\xFF\xD8\xFFjpeg"[..];
+        let day = 24 * 3600;
+        let now = 1_900_000_000;
+        let r = Retention {
+            keep_days: 90,
+            report_photo_days: 30,
+        };
+        let add = |created_days_ago: i64, resolved_days_ago: Option<i64>| {
+            let (id, _) = s.add(&report(), Some(jpeg)).unwrap();
+            backdate(
+                &s,
+                &id,
+                now - created_days_ago * day,
+                resolved_days_ago.map(|d| now - d * day),
+            );
+            id
+        };
+        let resolved_long_ago = add(60, Some(31));
+        let resolved_lately = add(60, Some(29));
+        let open_old = add(91, None);
+        let open_new = add(89, None);
+        let (no_photo, _) = s.add(&report(), None).unwrap();
+        backdate(&s, &no_photo, now - 400 * day, None);
+
+        assert_eq!(s.expire_photos(&r, now).unwrap(), 2);
+        for gone in [&resolved_long_ago, &open_old] {
+            assert_eq!(s.photo(gone).unwrap(), None);
+            assert!(!photos.join(format!("{gone}.jpg")).exists());
+            let rep = s.get(gone).unwrap().expect("the report stays");
+            assert!(!rep.has_photo);
+            assert_eq!(rep.note, report().note);
+        }
+        for kept in [&resolved_lately, &open_new] {
+            assert_eq!(s.photo(kept).unwrap().as_deref(), Some(jpeg));
+            assert!(s.get(kept).unwrap().unwrap().has_photo);
+        }
+        assert_eq!(s.list(true).unwrap().len(), 5);
+        assert_eq!(s.expire_photos(&r, now).unwrap(), 0, "nothing twice");
+    }
+
+    #[test]
+    fn an_expired_photo_already_gone_from_disk_is_still_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("p");
+        let s = Reports::open(&dir.path().join("reports.db"), Some(photos.clone())).unwrap();
+        let (id, _) = s.add(&report(), Some(b"\xFF\xD8\xFFjpeg")).unwrap();
+        backdate(&s, &id, 0, None);
+        std::fs::remove_file(photos.join(format!("{id}.jpg"))).unwrap();
+        let r = crate::storage::Retention::default();
+        assert_eq!(s.expire_photos(&r, 1_900_000_000).unwrap(), 1);
+        assert!(!s.get(&id).unwrap().unwrap().has_photo);
     }
 
     #[test]

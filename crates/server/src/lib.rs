@@ -14,6 +14,7 @@
 //! - [`limit`]: rate limits.
 //! - [`health`]: identify counters and the health page for super admins.
 //! - [`coverage`]: which walls have reference photos and lines.
+//! - [`storage`]: the free-space floor for uploads, and photo retention.
 
 pub mod admin;
 pub mod auth;
@@ -26,6 +27,7 @@ pub mod invites;
 pub mod limit;
 pub mod reports;
 pub mod serve;
+pub mod storage;
 pub mod suggest;
 pub mod waitlist;
 pub mod web;
