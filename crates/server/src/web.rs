@@ -2628,8 +2628,11 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{out}");
-        // Out of matching at once, not after a rebuild.
-        assert!(index_lines(&d.server).is_empty());
+        // Out of matching at once: identify skips it from the moment the delete
+        // answers, and the index itself drops it in the background, without
+        // waiting for an identify holding the index.
+        assert_eq!(d.server.changes.deleted(), ["wall"]);
+        wait_for_index(&d.server, &[]).await;
         let fix = near();
         let (s, _, body) = send(
             &d.app,
