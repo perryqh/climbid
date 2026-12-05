@@ -7,11 +7,16 @@
 #     taken with `climbid-engine backup-db` so a write in progress can't tear it;
 #   - the inventory.json files of the reference photos and web captures, and the
 #     old annotations folder while it's still there.
-# Photos are covered by the Droplet's daily DigitalOcean backup.
-# CLIMBID_ENGINE_SRV and CLIMBID_ENGINE_BIN override the folder and binary (tests).
+# Photos are covered by the Droplet's daily DigitalOcean backup, and weekly by
+# the off-site copy. Last, it runs climbid-engine-offsite (offsite.sh), which
+# sends the new tarball off the Droplet when off-site storage is set up; its
+# failure fails the backup, so alerts.sh reports it.
+# CLIMBID_ENGINE_SRV, CLIMBID_ENGINE_BIN and CLIMBID_ENGINE_OFFSITE override the
+# folder, binary and off-site script (tests).
 set -eu
 d=${CLIMBID_ENGINE_SRV:-/srv/climbid-engine}
 bin=${CLIMBID_ENGINE_BIN:-/usr/local/bin/climbid-engine}
+offsite=${CLIMBID_ENGINE_OFFSITE:-/usr/local/sbin/climbid-engine-offsite}
 mkdir -p "$d/backups"
 snap="$d/backups/.snapshot"
 rm -rf "$snap"
@@ -32,3 +37,5 @@ tar -czf "$d/backups/data-$(date -u +%Y%m%d).tar.gz" \
   --exclude='*.jpg' --exclude='*.jpeg' --exclude='*.JPG' --exclude='*.tmp' \
   -C "$snap" databases -C "$d" $dirs
 ls -1t "$d"/backups/data-*.tar.gz | tail -n +15 | xargs -r rm -f
+# Installed by the deploy after the one that ships it; skip until then.
+if [ -x "$offsite" ]; then "$offsite"; fi

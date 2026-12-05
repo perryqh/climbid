@@ -1,7 +1,9 @@
-# Builds the server on every push. On main it also runs the tests (ci.yml runs them for
-# pull requests), publishes the Linux server binary as the
-# `server-latest` release asset, then deploys it to the Droplet (once
-# deploy/setup-deploy-key.sh has stored the DEPLOY_* secrets). The Droplet rolls
+# Builds the server on every push. On main it also runs every ci.yml job (format,
+# clippy, tests, deploy-script tests, restore drill, contracts, browser tests,
+# dependency audit) and, only once all of them and the build pass, publishes the
+# Linux server binary as the `server-latest` release asset, then deploys it to
+# the Droplet (once deploy/setup-deploy-key.sh has stored the DEPLOY_* secrets).
+# A red CI run on main never ships, however fast the merge. The Droplet rolls
 # back by itself if the new version isn't healthy, and this job then fails.
 name: server
 
@@ -35,10 +37,6 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # ci.yml already runs the tests on every pull request. On main they run here
-      # too, in release mode, because this job gates the deploy.
-      - if: github.event_name != 'pull_request'
-        run: cargo test --release --workspace --locked
       - run: cargo build --release -p climbid-engine --locked
       - name: Name the binary
         run: |
@@ -52,8 +50,13 @@ jobs:
             climbid-engine-x86_64-linux.sha256
           retention-days: 7
 
+  # The whole CI workflow, on main only (pull requests run it on their own).
+  ci:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
   publish:
-    needs: build
+    needs: [build, ci]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

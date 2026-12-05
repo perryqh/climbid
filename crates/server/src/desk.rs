@@ -107,6 +107,10 @@ pub struct State {
     /// suggestion, or a redraw from another photo. Without it, a redraw that read
     /// the lines just before a desk save would save over that save's lines.
     edits: Mutex<()>,
+    /// Each photo's row status on the photo list (from validating its sidecar) and
+    /// line count, so listing doesn't read and check every sidecar each time.
+    /// Forgotten whenever that photo's sidecar is saved, deleted or restored.
+    statuses: Mutex<HashMap<String, (&'static str, usize)>>,
 }
 
 impl State {
@@ -151,6 +155,7 @@ impl State {
             writes: Mutex::default(),
             edits: Mutex::default(),
             on_edit: Mutex::default(),
+            statuses: Mutex::default(),
         })
     }
 
@@ -279,7 +284,7 @@ impl State {
     }
 
     /// Taken before `writes` whenever both are held.
-    fn lock_edits(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn lock_edits(&self) -> std::sync::MutexGuard<'_, ()> {
         self.edits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -525,46 +530,79 @@ struct PhotoRow {
 /// The photos in the editor's crags.
 async fn list_photos(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Json<Vec<PhotoRow>> {
     let crags = crags(scope);
-    let photos: Vec<PhotoEntry> = st
-        .folder()
-        .photos
-        .values()
-        .filter(|e| st.check_area(e, &crags).is_ok())
-        .cloned()
-        .collect();
-    let rows = photos
-        .iter()
-        .map(|entry| {
-            let (status, lines) = match st.read_sidecar(&entry.id) {
-                Ok(None) => ("none", 0),
-                Err(_) => ("invalid", 0),
-                Ok(Some(s)) => {
-                    let ctx = validate::Context {
-                        file_stem: Some(&entry.id),
-                        photo: None,
-                        pack: st.pack.as_ref(),
-                    };
-                    let issues = validate::validate(&s, &ctx);
-                    let status = if validate::has_errors(&issues) {
-                        "invalid"
-                    } else if issues.is_empty() {
-                        "ok"
-                    } else {
-                        "warnings"
-                    };
-                    (status, s.lines.len())
-                }
-            };
-            PhotoRow {
-                entry: entry.clone(),
-                name: st.name(&entry.id),
-                area_from: entry.area.as_ref().and(st.area_from(&entry.id)),
-                status,
-                lines,
-            }
-        })
-        .collect();
+    // Reads sidecars from SQLite for photos not listed since their last change.
+    let rows = tokio::task::spawn_blocking(move || st.photo_rows(&crags))
+        .await
+        .unwrap_or_default();
     Json(rows)
+}
+
+impl State {
+    fn photo_rows(&self, crags: &Crags) -> Vec<PhotoRow> {
+        let photos: Vec<PhotoEntry> = self
+            .folder()
+            .photos
+            .values()
+            .filter(|e| self.check_area(e, crags).is_ok())
+            .cloned()
+            .collect();
+        photos
+            .into_iter()
+            .map(|entry| {
+                let (status, lines) = self.status(&entry.id);
+                PhotoRow {
+                    name: self.name(&entry.id),
+                    area_from: entry.area.as_ref().and(self.area_from(&entry.id)),
+                    entry,
+                    status,
+                    lines,
+                }
+            })
+            .collect()
+    }
+
+    /// Photo `id`'s list status and line count, from the cache or its sidecar.
+    fn status(&self, id: &str) -> (&'static str, usize) {
+        if let Some(&s) = self.statuses().get(id) {
+            return s;
+        }
+        let s = match self.read_sidecar(id) {
+            Ok(None) => ("none", 0),
+            Err(_) => ("invalid", 0),
+            Ok(Some(s)) => {
+                let ctx = validate::Context {
+                    file_stem: Some(id),
+                    photo: None,
+                    pack: self.pack.as_ref(),
+                };
+                let issues = validate::validate(&s, &ctx);
+                let status = if validate::has_errors(&issues) {
+                    "invalid"
+                } else if issues.is_empty() {
+                    "ok"
+                } else {
+                    "warnings"
+                };
+                (status, s.lines.len())
+            }
+        };
+        self.statuses().insert(id.to_string(), s);
+        s
+    }
+
+    /// Drops photo `id`'s cached list status: its sidecar changed.
+    fn forget_status(&self, id: &str) {
+        self.statuses().remove(id);
+    }
+
+    fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, (&'static str, usize)>> {
+        self.statuses.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_statuses(&self) -> usize {
+        self.statuses().len()
+    }
 }
 
 async fn photo_image(
@@ -661,11 +699,17 @@ async fn put_annotation(
             ));
         }
     };
-    // Held from reading `before` until saved, so a redraw can't slip in between.
-    let edit = st.lock_edits();
-    let before = st.read_sidecar(&id).ok().flatten();
-    let saved = st.save_sidecar(&id, sidecar);
-    drop(edit);
+    // Off the request thread: the save reads and writes SQLite, may hash the
+    // photo, and may wait for another sidecar change to finish.
+    let (st2, id2) = (st.clone(), id.clone());
+    let (before, saved) = tokio::task::spawn_blocking(move || {
+        // Held from reading `before` until saved, so a redraw can't slip in between.
+        let _edit = st2.lock_edits();
+        let before = st2.read_sidecar(&id2).ok().flatten();
+        (before, st2.save_sidecar(&id2, sidecar))
+    })
+    .await
+    .map_err(ApiError::internal)?;
     match saved {
         Ok(Ok((sidecar, issues))) => {
             let changed = changed_climbs(before.as_ref(), &sidecar);
@@ -771,6 +815,7 @@ impl State {
         self.store
             .put_sidecar(id, &sidecar.to_json_pretty(), self.keep_history)
             .map_err(ApiError::internal)?;
+        self.forget_status(id);
         if let Some((tag, from)) = inferred {
             self.areas_mut()
                 .found
@@ -991,6 +1036,7 @@ async fn delete_photo(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .insert(id.clone(), (entry, record));
+    st.forget_status(&id);
     if let Some(hook) = &st.on_remove {
         hook(id.clone());
     }
@@ -1058,6 +1104,7 @@ async fn restore_photo(
     st.check_area(&entry, &crags(scope))?;
     // One transaction: the sidecar comes back as it was and the record goes.
     st.store.restore_photo(&id).map_err(ApiError::internal)?;
+    st.forget_status(&id);
     st.trash
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -2018,6 +2065,68 @@ mod tests {
             Some(sidecar.to_string()),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn the_photo_list_keeps_statuses_and_refreshes_them_on_change() {
+        let f = fixture();
+        let row = |v: &serde_json::Value| {
+            let r = v
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == "flat_1")
+                .cloned();
+            r.map(|r| {
+                (
+                    r["status"].as_str().unwrap().to_string(),
+                    r["lines"].as_u64().unwrap(),
+                )
+            })
+        };
+        let (s, v) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(row(&v), Some(("none".into(), 0)));
+        assert_eq!(
+            f.state.cached_statuses(),
+            1,
+            "listing caches each photo's status"
+        );
+
+        // A save shows on the next listing.
+        let (s, _) = save_one_line(&f, "Fresh Line").await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, v) = call(&f.app, "GET", "/api/photos", None).await;
+        let saved = row(&v).unwrap();
+        assert_ne!(saved.0, "none");
+        assert_eq!(saved.1, 1);
+
+        // A save that is refused changes nothing.
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut bad = a["sidecar"].clone();
+        bad["lines"] =
+            serde_json::json!([{"climb_uuid": "", "climb_name": "", "points": [[2.0, 2.0]]}]);
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(bad.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let (_, v) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(row(&v), Some(saved.clone()));
+
+        // Deleted: off the list and out of the cache. Restored: listed as it was.
+        let (s, _) = call(&f.app, "DELETE", "/api/photos/flat_1", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(f.state.cached_statuses(), 0);
+        let (_, v) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(row(&v), None);
+        let (s, _) = call(&f.app, "POST", "/api/trash/flat_1/restore", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, v) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(row(&v), Some(saved));
     }
 
     fn history(f: &Fixture) -> Vec<String> {

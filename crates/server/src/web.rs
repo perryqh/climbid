@@ -204,14 +204,7 @@ async fn desk_guard(State(st): State<Arc<Server>>, mut req: Request, next: Next)
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
     let h = r.headers_mut();
-    h.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("same-origin"),
-    );
+    // nosniff and the referrer policy: `serve::security_headers`, on every response.
     if html {
         h.insert(
             header::CONTENT_SECURITY_POLICY,
@@ -247,14 +240,7 @@ pub(crate) fn web(st: &Server) -> Option<&WebConfig> {
 fn with_headers(mut r: Response, content_type: &'static str, html: bool) -> Response {
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    h.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("same-origin"),
-    );
+    // nosniff and the referrer policy: `serve::security_headers`, on every response.
     if html {
         h.insert(
             header::CONTENT_SECURITY_POLICY,
@@ -2237,6 +2223,77 @@ pub(crate) mod tests {
         panic!("index has {:?}, wanted {want:?}", index_lines(server));
     }
 
+    /// On a one-thread runtime, as the one-CPU Droplet used to run: a desk save
+    /// stuck behind another sidecar change must not hold up other requests.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_desk_save_waiting_for_a_lock_does_not_hold_up_other_requests() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let body = sidecar_with_line(&d, &perry, "Left Crack").await;
+        let desk = d.server.desk.clone().unwrap();
+        // Another change (say a redraw from another photo) holds the edits lock.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _edit = desk.lock_edits();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let app = d.app.clone();
+        let req = desk_put(Some(&perry), Some(ORIGIN), body);
+        let save = tokio::spawn(async move { send(&app, req).await });
+        tokio::task::yield_now().await;
+        let me = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            send(&d.app, get("/web/me", Some(&perry))),
+        )
+        .await
+        .expect("a waiting save held up another request");
+        assert_eq!(me.0, StatusCode::OK);
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        let (s, _, b) = save.await.unwrap();
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+
+    #[test]
+    fn the_server_runtime_has_several_request_threads() {
+        let rt = crate::serve::runtime().unwrap();
+        assert!(rt.metrics().num_workers() >= crate::serve::MIN_WORKERS);
+    }
+
+    #[tokio::test]
+    async fn every_response_says_nosniff_and_same_origin_referrers() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let mut reqs = vec![
+            ("health", get("/v1/health", None)),
+            ("unknown page", get("/no-such-page", None)),
+            ("signed-out me", get("/web/me", None)),
+            ("page", get("/app", None)),
+            ("desk list", get("/desk/api/photos", Some(&perry))),
+            (
+                "desk photo",
+                get("/desk/api/photos/wall/image", Some(&perry)),
+            ),
+        ];
+        reqs.push((
+            "API without a key",
+            Request::post("/v1/identify").body(Body::empty()).unwrap(),
+        ));
+        for (what, req) in reqs {
+            let (_, h, _) = send(&d.app, req).await;
+            assert_eq!(h["x-content-type-options"], "nosniff", "{what}");
+            assert_eq!(h[header::REFERRER_POLICY], "same-origin", "{what}");
+            assert_eq!(
+                h.get_all("x-content-type-options").iter().count(),
+                1,
+                "{what}: set once"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn no_desk_routes_without_the_desk() {
         let d = desk_server(false);
@@ -2686,7 +2743,14 @@ pub(crate) mod tests {
         let perry = signed_in(&d.app, PERRY).await;
         let body = sidecar_with_line(&d, &perry, "Left Crack").await;
         // Hold the identify slot, so the save's rebuild waits until after the delete.
-        let busy = d.server.slots.clone().acquire_many_owned(1).await.unwrap();
+        let busy = d
+            .server
+            .slots
+            .sem
+            .clone()
+            .acquire_many_owned(1)
+            .await
+            .unwrap();
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
         assert_eq!(s, StatusCode::OK);
         let (s, _, _) = send(
@@ -2705,10 +2769,17 @@ pub(crate) mod tests {
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(d.server.slots.available_permits(), 0);
+        assert_eq!(d.server.slots.sem.available_permits(), 0);
         drop(busy);
         // Let the rebuild run to the end, then check it didn't put the photo back.
-        let _done = d.server.slots.clone().acquire_many_owned(1).await.unwrap();
+        let _done = d
+            .server
+            .slots
+            .sem
+            .clone()
+            .acquire_many_owned(1)
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(
             index_lines(&d.server).is_empty(),

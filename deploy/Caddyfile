@@ -1,6 +1,8 @@
 # HTTPS for the identify API. remote-update.sh replaces DOMAIN (from /etc/climbid-engine/domain). No access log: requests
 # carry photos and GPS, and the server logs only request id, status and timing.
 DOMAIN {
+	# Browsers keep to HTTPS for a year once they've seen this.
+	header Strict-Transport-Security "max-age=31536000"
 	request_body {
 		max_size 16MB
 	}

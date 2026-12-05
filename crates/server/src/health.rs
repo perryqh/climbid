@@ -577,7 +577,7 @@ pub(crate) fn build(st: &Server, now: i64) -> Result<HealthOut> {
             uptime_s: m.started.elapsed().as_secs(),
             references,
             desk_photos: st.desk.as_ref().map(|d| d.photo_count()),
-            slots_free: st.slots.available_permits(),
+            slots_free: st.slots.sem.available_permits(),
             memory_mb: memory_mb(),
         },
     })
@@ -627,6 +627,8 @@ pub(crate) mod testing {
             Some((verifier(), accounts(crag_areas))),
         )
         .unwrap()
+        // A taken slot answers busy at once, so tests needn't wait.
+        .with_slot_wait(std::time::Duration::ZERO)
         .with_web(WebConfig::new(vec![ORIGIN.into()], CLIENT_ID.into()))
         .unwrap();
         let s = if reports {
@@ -950,7 +952,7 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST);
         // Every slot taken: busy.
         {
-            let _held = st.slots.clone().try_acquire_owned().unwrap();
+            let _held = st.slots.sem.clone().try_acquire_owned().unwrap();
             let (s, _, _) = send(&app, web_identify(&friend, &jpeg(7), &[])).await;
             assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
         }
