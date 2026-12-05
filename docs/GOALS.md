@@ -20,6 +20,7 @@ Everything else exists to make that answer right:
 3. **The desk** (`/desk/`): crag admins draw each climb's line on reference photos. The newest approved line for a climb spreads to the other photos that show it.
 4. **Suggestions and reports**: any signed-in climber can fix or add lines after an identify, or say "this is wrong". Crag admins approve them for their own crags.
 5. **People and roles** (`/admin`): regular, crag admin and super admin, with crag admins scoped to the crags they know.
+6. **Coverage and health**: `/coverage` shows anyone signed in which walls have reference photos with lines (so Identify works there), which have photos only, and which have nothing, as dots on a plain plot of crags ClimbID already has photos for (not a map for planning). `/health` shows super admins answer, no-match and busy rates and identify time, from counters only.
 
 ## How it's built (decided)
 

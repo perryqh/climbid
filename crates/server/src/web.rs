@@ -181,6 +181,8 @@ pub fn routes() -> Router<Arc<Server>> {
         .merge(crate::reports::routes())
         .merge(crate::suggest::routes())
         .merge(crate::digest::routes())
+        .merge(crate::health::routes())
+        .merge(crate::coverage::routes())
 }
 
 /// The desk at `/desk/`, when the server has one: editors only. Reads need an

@@ -3,7 +3,7 @@
 # by climbid-engine-backup.timer. Copies the small data into
 # /srv/climbid-engine/backups and keeps 14 nights:
 #   - a consistent copy of each SQLite database in /srv/climbid-engine (annotations,
-#     accounts, reports, suggestions; not pack.db, which climbid-data rebuilds),
+#     accounts, reports, suggestions, metrics; not pack.db, which climbid-data rebuilds),
 #     taken with `climbid-engine backup-db` so a write in progress can't tear it;
 #   - the inventory.json files of the reference photos and web captures, and the
 #     old annotations folder while it's still there.

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Health · ClimbID</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3ece2'/%3E%3Cg transform='translate(16 16.3) scale(.48) translate(-54 -53)'%3E%3Cpath d='M54 84C54 84 30 62 30 46a24 24 0 0 1 48 0C78 62 54 84 54 84Z' fill='%2324382e'/%3E%3Cpath d='M38 58L48 36L54 42L60 30L70 58Z' fill='%23e8c4a0'/%3E%3Cpath d='M50 57C52 51 51 47 55 42S59 35 60 32' fill='none' stroke='%23c24e2f' stroke-width='3.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#24382e">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<link rel="stylesheet" href="/web/app.css">
+<script src="/web/common.js" defer></script>
+<script src="/web/health.js" defer></script>
+</head>
+<body>
+<header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
+<main>
+  <h1>Server health</h1>
+  <p class="muted">How Identify is doing, from counters only: no photos, places or accounts are recorded. Times are matching time on the server, not the upload.</p>
+  <p id="error" class="error" hidden></p>
+  <p id="live" class="live"></p>
+  <section>
+    <h2>Identify</h2>
+    <div class="table-wrap"><table id="windows" class="stats">
+      <thead><tr><th></th><th scope="col">This hour</th><th scope="col">24 hours</th><th scope="col">7 days</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+  <section>
+    <h2>Matching time, last 7 days</h2>
+    <ul id="times" class="bars"></ul>
+    <p id="no-times" class="muted" hidden>No identifies this week.</p>
+  </section>
+  <section>
+    <h2>Day by day</h2>
+    <p class="muted">Days in UTC, newest first.</p>
+    <div class="table-wrap"><table id="days" class="stats days">
+      <thead><tr><th scope="col">Day</th><th scope="col">Asked</th><th scope="col">Match</th><th scope="col">No match</th><th scope="col">None near</th><th scope="col">Busy</th><th scope="col">p95</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+  <section id="reports-section">
+    <h2>Reports per wall</h2>
+    <p class="muted">Climbers' "This is wrong" reports, by week, most reported walls first.</p>
+    <div class="table-wrap"><table id="reports" class="stats weeks">
+      <thead></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="no-reports" class="muted" hidden>No reports in the last 8 weeks.</p>
+  </section>
+  <p class="muted"><a href="/coverage">Coverage map</a> · <a href="/reports">Reports</a></p>
+</main>
+</body>
+</html>

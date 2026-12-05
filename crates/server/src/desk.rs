@@ -184,6 +184,16 @@ impl State {
         self.folder().photos.len()
     }
 
+    /// Every photo on the desk (deleted ones aren't) with its area's uuid, as
+    /// the desk shows it.
+    pub fn photo_areas(&self) -> Vec<(String, Option<String>)> {
+        self.folder()
+            .photos
+            .values()
+            .map(|e| (e.id.clone(), e.area.as_ref().map(|a| a.uuid.clone())))
+            .collect()
+    }
+
     fn folder(&self) -> std::sync::RwLockReadGuard<'_, Folder> {
         self.folder.read().unwrap_or_else(|e| e.into_inner())
     }

@@ -218,6 +218,7 @@ function show(item, resp, secs, dark) {
   slot.append(linesButton(entry));
   // Flag a wrong answer. A no-coverage answer has nothing to be wrong about.
   if (resp.status !== "no_coverage") slot.append(reportButton(entry, slot));
+  else slot.append(coverageLink(entry));
 }
 
 // What the scan's caption says, and from how many seconds into the wait.

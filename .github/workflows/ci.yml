@@ -109,3 +109,5 @@ jobs:
         run: node crates/server/web/tests/identify_upload.cjs
       - name: Identify auto-shoot, share image and sends
         run: node crates/server/web/tests/identify_extras.cjs
+      - name: Coverage map and health page
+        run: node crates/server/web/tests/coverage_health.cjs

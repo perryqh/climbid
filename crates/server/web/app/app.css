@@ -257,3 +257,63 @@ body.vf-open { overflow: hidden; }
 
 /* ---- Share ---- */
 .share { display: inline-flex; align-items: center; gap: 8px; margin: 8px 8px 8px 0; flex-wrap: wrap; }
+
+/* ---- Coverage (/coverage) ---- */
+.legend { list-style: none; padding: 0; margin: 8px 0 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 14px; color: var(--muted); }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.dot { width: 14px; height: 14px; border-radius: 50%; flex: none; display: inline-block; box-sizing: border-box; }
+.dot.lines { background: var(--pine); }
+.dot.photos { border: 3px solid #b7791f; background: transparent; }
+.dot.none { width: 9px; height: 9px; margin: 0 2.5px; background: #9b948b; }
+.near { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; }
+.crag { margin-top: 20px; }
+.crag > p { margin: 0 0 8px; }
+.plot { display: block; width: 100%; max-width: 480px; height: auto; margin: 4px 0 8px; touch-action: manipulation; }
+.plot-bg { fill: var(--card); stroke: var(--line); }
+.plot .hit { fill: transparent; cursor: pointer; }
+.plot .mark-dot { stroke: var(--card); stroke-width: 2; }
+.plot .lines .mark-dot { fill: var(--pine); }
+.plot .photos .mark-dot { fill: var(--card); stroke: #b7791f; stroke-width: 3.5; }
+.plot .none .mark-dot { fill: #9b948b; }
+.plot .picked .mark-dot { stroke: var(--accent); stroke-width: 4; }
+.plot .mark:focus { outline: none; }
+.plot .mark:focus-visible .mark-dot { stroke: var(--accent); stroke-width: 4; }
+.plot .you path { stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round; }
+.plot-note { margin: 0 0 8px; font-size: 13px; }
+.walls { list-style: none; padding: 0; margin: 0; }
+.wall { padding: 10px 6px; border-bottom: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.wall.picked { background: var(--tint); }
+.wall-head { display: flex; align-items: center; gap: 12px; }
+.wall-head div { min-width: 0; }
+.wall-head strong, .wall-head span.muted { display: block; }
+.wall details { margin: 6px 0 0 26px; font-size: 14px; }
+.wall summary { cursor: pointer; color: var(--accent); padding: 4px 0; }
+.wall .missing { margin: 4px 0; padding-left: 18px; }
+.wall-links { margin: 6px 0 0 26px; font-size: 14px; }
+.wall .mp { display: inline-block; margin: 4px 0 0 26px; font-size: 14px; color: var(--muted); }
+@media (prefers-color-scheme: dark) {
+  .dot.lines, .plot .lines .mark-dot { background: #7fb894; fill: #7fb894; }
+  .dot.photos { border-color: #e0a84a; }
+  .plot .photos .mark-dot { stroke: #e0a84a; }
+}
+
+/* ---- Health (/health) ---- */
+.live { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.stats { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.stats th, .stats td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.stats th[scope=row], .stats thead th:first-child { text-align: left; font-weight: 600; }
+.stats thead th { color: var(--muted); font-weight: 600; font-size: 13px; }
+.stats td.warn { color: var(--error); font-weight: 700; }
+.stats.days th, .stats.days td { padding: 6px 4px; font-size: 13px; }
+.stats.days thead th { white-space: normal; vertical-align: bottom; }
+.stats tr.quiet td { color: var(--muted); }
+.stats.weeks th[scope=row] { white-space: normal; min-width: 8em; }
+.stats.weeks td { color: var(--muted); }
+.stats.weeks td.hot { color: var(--fg); font-weight: 700; }
+.bars { list-style: none; padding: 0; margin: 8px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.bars li { display: grid; grid-template-columns: 5.5em 1fr 3em; align-items: center; gap: 8px; padding: 3px 0; }
+.bar-track { height: 12px; }
+.bar { display: block; height: 12px; min-width: 2px; background: var(--pine); border-radius: 0 4px 4px 0; }
+.bar-value { text-align: right; color: var(--muted); }
+@media (prefers-color-scheme: dark) { .bar { background: #7fb894; } }
