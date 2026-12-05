@@ -1120,11 +1120,22 @@ async fn list(
     };
     let who = editor(&st, &headers, false)?;
     let all = q.is_ok_and(|Query(q)| q.all);
-    let mut out = suggestions.list(all).map_err(ApiError::internal)?;
-    // Only the ones for their crags.
+    let out = for_crags(&st, suggestions, &who, all).map_err(ApiError::internal)?;
+    Ok(no_store(Json(ListOut { suggestions: out }).into_response()))
+}
+
+/// The suggestions for walls in `who`'s crags (decided ones too when `all`),
+/// newest first, with their wall's name. The review list and the daily digest.
+pub(crate) fn for_crags(
+    st: &Server,
+    suggestions: &Suggestions,
+    who: &crate::auth::Who,
+    all: bool,
+) -> Result<Vec<Suggestion>> {
+    let mut out = suggestions.list(all)?;
     out.retain(|s| {
-        let area = area_of(&st, s.area_uuid.as_deref(), &s.lines, s.gps);
-        in_crags(&st, &who, area.as_deref())
+        let area = area_of(st, s.area_uuid.as_deref(), &s.lines, s.gps);
+        in_crags(st, who, area.as_deref())
     });
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         for s in &mut out {
@@ -1135,7 +1146,7 @@ async fn list(
                 .map(|a| a.name.clone());
         }
     }
-    Ok(no_store(Json(ListOut { suggestions: out }).into_response()))
+    Ok(out)
 }
 
 async fn photo(

@@ -433,9 +433,21 @@ async fn list(
     };
     let who = editor(&st, &headers, false)?;
     let all = q.is_ok_and(|Query(q)| q.all);
-    let mut out = reports.list(all).map_err(ApiError::internal)?;
+    let out = for_crags(&st, reports, &who, all).map_err(ApiError::internal)?;
+    Ok(no_store(Json(ListOut { reports: out }).into_response()))
+}
+
+/// The reports for walls in `who`'s crags (resolved ones too when `all`), newest
+/// first, with wall and climb names. The reports list and the daily digest.
+pub(crate) fn for_crags(
+    st: &Server,
+    reports: &Reports,
+    who: &Who,
+    all: bool,
+) -> Result<Vec<Report>> {
+    let mut out = reports.list(all)?;
     // A crag admin sees the reports for their crags only.
-    out.retain(|r| in_crags(&st, &who, r));
+    out.retain(|r| in_crags(st, who, r));
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         for r in &mut out {
             r.area_name = r
@@ -448,7 +460,7 @@ async fn list(
             }
         }
     }
-    Ok(no_store(Json(ListOut { reports: out }).into_response()))
+    Ok(out)
 }
 
 /// Crag admins and super admins. Reads don't need our `Origin`; writes do.

@@ -81,6 +81,8 @@ pub struct Server {
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
+    /// The hour (UTC) crag admins get their daily digest; None: no digest.
+    pub(crate) digest_hour: Option<u32>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -131,6 +133,7 @@ impl Server {
             suggestions: None,
             cache: None,
             mailer: None,
+            digest_hour: None,
         })
     }
 
@@ -198,6 +201,13 @@ impl Server {
 
     /// Waits up to `wait` for an identify slot instead of [`SLOT_WAIT`]. Zero
     /// answers busy at once when every slot is taken.
+    /// Sends crag admins a daily digest at `hour` (UTC), when there is a mailer.
+    pub fn with_digest(mut self, hour: u32) -> Result<Self> {
+        anyhow::ensure!(hour < 24, "--digest-hour must be 0 to 23");
+        self.digest_hour = Some(hour);
+        Ok(self)
+    }
+
     pub fn with_slot_wait(mut self, wait: Duration) -> Self {
         self.slot_wait = wait;
         self
@@ -465,10 +475,12 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         }
     );
     println!("listening on http://{host}:{port}/v1/identify");
+    let server = Arc::new(server);
+    crate::digest::start(&server);
     // The peer address keys the sign-in limit (see `limit::client_ip`).
     axum::serve(
         listener,
-        app(Arc::new(server)).into_make_service_with_connect_info::<SocketAddr>(),
+        app(server).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
     Ok(())

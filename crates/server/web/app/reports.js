@@ -171,8 +171,35 @@ async function loadSuggestions() {
   }
 }
 
+/** The daily summary email: shown only when this server sends them. */
+async function loadDigest() {
+  try {
+    const d = await climbid.call("/web/digest");
+    const box = document.getElementById("digest");
+    box.checked = d.daily;
+    document.getElementById("digest-box").hidden = !d.available;
+    box.addEventListener("change", async () => {
+      showError("");
+      try {
+        const r = await climbid.call("/web/digest", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ daily: box.checked }),
+        });
+        box.checked = r.daily;
+      } catch (e) {
+        box.checked = !box.checked;
+        showError(e.message);
+      }
+    });
+  } catch (_) {
+    // An older server, or none: no box.
+  }
+}
+
 (async () => {
   if (!(await climbid.requireSignIn({ editor: true }))) return;
+  loadDigest();
   document.getElementById("show-all").addEventListener("change", load);
   document.getElementById("show-decided").addEventListener("change", loadSuggestions);
   await Promise.all([loadSuggestions(), load()]);
