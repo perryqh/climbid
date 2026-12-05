@@ -52,7 +52,8 @@ async function renderDetail(id) {
   drawAnswer(e.resp, document.getElementById("lines"), document.getElementById("climbs"));
   addSendToggles(e.resp, document.getElementById("climbs"));
   const slot = document.getElementById("report-slot");
-  slot.replaceChildren();
+  const offer = typeof referenceOffer === "function" ? referenceOffer(e) : null;
+  slot.replaceChildren(...(offer ? [offer] : []));
   if (e.resp.climbs.length) slot.append(shareButton(e));
   slot.append(linesButton(e));
   if (e.resp.status !== "no_coverage") slot.append(reportButton(e, slot));

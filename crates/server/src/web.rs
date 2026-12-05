@@ -48,6 +48,7 @@ const IDENTIFY_JS: &str = include_str!("../web/app/identify.js");
 const HISTORY_HTML: &str = include_str!("../web/app/history.html");
 const HISTORY_JS: &str = include_str!("../web/app/history.js");
 const STORE_JS: &str = include_str!("../web/app/store.js");
+const REFERENCE_JS: &str = include_str!("../web/app/reference.js");
 const SENDS_HTML: &str = include_str!("../web/app/sends.html");
 const SENDS_JS: &str = include_str!("../web/app/sends.js");
 const SHARE_JS: &str = include_str!("../web/app/share.js");
@@ -125,6 +126,10 @@ pub fn routes() -> Router<Arc<Server>> {
         .route(
             "/web/store.js",
             get(|s| asset(s, "text/javascript", STORE_JS)),
+        )
+        .route(
+            "/web/reference.js",
+            get(|s| asset(s, "text/javascript", REFERENCE_JS)),
         )
         .route("/sends", get(|s| page(s, SENDS_HTML)))
         .route(
@@ -1467,6 +1472,7 @@ pub(crate) mod tests {
             ("/web/common.js", "text/javascript"),
             ("/web/index.js", "text/javascript"),
             ("/web/identify.js", "text/javascript"),
+            ("/web/reference.js", "text/javascript"),
             ("/sw.js", "text/javascript"),
             ("/manifest.webmanifest", "application/manifest+json"),
             ("/web/icon-192.png", "image/png"),
@@ -4513,6 +4519,271 @@ pub(crate) mod tests {
         let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
         assert_eq!(json(&body)["suggestions"][0]["state"], "approved");
         assert_eq!(json(&body)["suggestions"][0]["decided_by"], CRAG);
+    }
+
+    // ---- New views offered as reference photos ----
+
+    /// What the identify page sends when a climber offers a new view: a match,
+    /// Identify's lines untouched.
+    const NEW_VIEW: &[(&str, &str)] =
+        &[("reason", "new_view"), ("answer", "match"), ("edited", "")];
+
+    #[tokio::test]
+    async fn a_new_view_is_refused_without_consent_or_a_match_and_nothing_is_kept() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let before = captured(&d).len();
+        // No consent, from a regular climber or a crag admin: refused.
+        for cookie in [&friend, &crag] {
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req_with(cookie, ORIGIN, "view0001", false, LINE, 11, NEW_VIEW),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            assert!(body.contains("consent=true"), "{body}");
+        }
+        // consent=yes or 1 is not consent.
+        for not_yes in ["yes", "1", "TRUE", ""] {
+            let mut more = NEW_VIEW.to_vec();
+            more.push(("consent", not_yes));
+            let (s, _, _) = send(
+                &d.app,
+                suggest_req_with(&friend, ORIGIN, "view0001", false, LINE, 11, &more),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{not_yes:?}");
+        }
+        // A new view of a wall Identify didn't recognise isn't one.
+        for answer in ["no_match", "no_coverage"] {
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req_with(
+                    &friend,
+                    ORIGIN,
+                    "view0001",
+                    true,
+                    LINE,
+                    11,
+                    &[("reason", "new_view"), ("answer", answer)],
+                ),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{answer}: {body}");
+            assert!(body.contains("needs answer match"), "{body}");
+        }
+        // Reasons the server doesn't know are refused, not stored.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(
+                &friend,
+                ORIGIN,
+                "view0001",
+                true,
+                LINE,
+                11,
+                &[("reason", "<b>hi</b>"), ("answer", "match")],
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        // From another site: refused.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req_with(&friend, EVIL, "view0001", true, LINE, 11, NEW_VIEW),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        // Signed out: refused.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req_with("", ORIGIN, "view0001", true, LINE, 11, NEW_VIEW),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // Nothing kept anywhere: no pending photo, no reference photo, no row.
+        assert_eq!(files_in(&kept), 0);
+        assert_eq!(captured(&d).len(), before);
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_new_view_waits_for_review_and_its_guessed_lines_overwrite_nothing() {
+        // The climber's photo shows the same rock as "wall".
+        let (d, kept) = suggest_server_over(true, &[("wall", 7)]);
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        draw(&d, &crag, "wall", &[("Left Crack", 0.3)]).await;
+        wait_until("wall in the index", || {
+            d.server.index.read().unwrap().references.len() == 1
+        })
+        .await;
+
+        // Identify's line, a little off, sent untouched with the photo.
+        let guess = r#"[{"climb_uuid": "local:left-crack", "climb_name": "Left Crack",
+             "points": [[0.5, 0.9], [0.55, 0.5], [0.6, 0.1]], "hidden": [[1, 2]]}]"#;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(&friend, ORIGIN, "view0002", true, guess, 7, NEW_VIEW),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "pending");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        assert_eq!(files_in(&kept), 1);
+        // A retry from the page changes nothing.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(&friend, ORIGIN, "view0002", true, guess, 7, NEW_VIEW),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(files_in(&kept), 1);
+        // Pending: not a reference photo yet.
+        assert!(!desk_photo_ids(&d, &crag).await.contains(&id));
+
+        // The review list says why it came, and that no line was the climber's.
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        let row = &json(&body)["suggestions"][0];
+        assert_eq!(row["id"], id.as_str());
+        assert_eq!(row["reason"], "new_view");
+        assert_eq!(row["answer"], "match");
+        assert_eq!(row["edited"], serde_json::json!([]));
+        assert_eq!(row["lines"][0]["hidden"], serde_json::json!([[1, 2]]));
+
+        let approve = format!("/web/suggestions/{id}/approve");
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        wait_until("the new view on the desk", || {
+            crate::desk::testdb::has(&d.annotations, &id)
+        })
+        .await;
+        assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        assert_eq!(files_in(&kept), 0, "the pending copy moved, not copied");
+        // Give a wrong spread every chance to land, then check it didn't: a guess
+        // never overwrites the wall's own line.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(
+            saved_lines(&d, "wall"),
+            vec![(
+                "Left Crack".to_string(),
+                vec![[0.3, 0.9], [0.3 + 0.05, 0.5], [0.3 + 0.1, 0.1]]
+            )]
+        );
+        // The new reference photo keeps Identify's line as sent.
+        assert_eq!(
+            saved_lines(&d, &id),
+            vec![(
+                "Left Crack".to_string(),
+                vec![[0.5, 0.9], [0.55, 0.5], [0.6, 0.1]]
+            )]
+        );
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        let row = &json(&body)["suggestions"][0];
+        assert_eq!(row["state"], "approved");
+        assert_eq!(row["reason"], "new_view");
+    }
+
+    #[tokio::test]
+    async fn a_crag_admins_new_view_is_a_reference_photo_at_once() {
+        let (d, kept) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(&crag, ORIGIN, "view0003", true, LINE, 13, NEW_VIEW),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "applied");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        wait_for_index(&d.server, &["Left Crack"]).await;
+        assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        // Nothing waits for review, and no pending copy is kept.
+        assert_eq!(files_in(&kept), 0);
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn new_views_count_toward_the_waiting_cap_and_stop_when_the_disk_is_nearly_full() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let max = crate::suggest::MAX_PENDING_PER_ACCOUNT;
+        for i in 0..max {
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req_with(
+                    &friend,
+                    ORIGIN,
+                    &format!("view{i:04}"),
+                    true,
+                    LINE,
+                    11,
+                    NEW_VIEW,
+                ),
+            )
+            .await;
+            assert_eq!(s, StatusCode::CREATED, "{i}: {body}");
+        }
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(&friend, ORIGIN, "viewmore", true, LINE, 11, NEW_VIEW),
+        )
+        .await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_eq!(json(&body)["error"]["code"], "too_many_pending");
+        assert_eq!(files_in(&kept), max as usize, "nothing more written");
+
+        // Nearly out of disk: refused before the photo is read, for anyone.
+        let (d, kept) = suggest_server(true);
+        let d = with_storage(d, low_disk());
+        for who in [FRIEND, CRAG] {
+            let cookie = signed_in(&d.app, who).await;
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req_with(&cookie, ORIGIN, "view0001", true, LINE, 11, NEW_VIEW),
+            )
+            .await;
+            assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE, "{who}: {body}");
+        }
+        assert_eq!(files_in(&kept), 0);
+    }
+
+    #[test]
+    fn the_new_view_offer_sends_nothing_until_the_climber_ticks_the_box() {
+        let js = REFERENCE_JS;
+        // The only upload is inside Send's handler, after the tick is checked
+        // there, and consent=true is set only in the form that handler sends.
+        assert_eq!(js.matches("climbid.call(").count(), 1);
+        assert_eq!(js.matches("\"/web/suggestions\"").count(), 1);
+        assert_eq!(js.matches("form.append(\"consent\", \"true\")").count(), 1);
+        assert_eq!(js.matches("form.append(\"photo\"").count(), 1);
+        let handler = js.find("send.addEventListener(\"click\"").unwrap();
+        let guard = js.find("if (!tick.checked) return;").unwrap();
+        let call = js.find("climbid.call(").unwrap();
+        assert!(handler < guard && guard < call);
+        // Send starts disabled and every way back unticks the box.
+        assert!(js.contains("send.disabled = true;\n  const cancel"));
+        assert!(js.matches("tick.checked = false;").count() >= 2);
+        // It is offered only for a new view of a wall Identify recognised.
+        assert!(js.contains("resp.status === \"match\" && resp.new_view === true"));
+        // The guesses stay guesses: nothing counts as drawn by the climber.
+        assert!(js.contains("form.append(\"edited\", \"\");"));
+        assert!(js.contains("form.append(\"reason\", \"new_view\");"));
+        // Every page that can show an answer loads it before using it.
+        for html in [IDENTIFY_HTML, HISTORY_HTML, INDEX_HTML] {
+            let store = html.find("/web/store.js").unwrap();
+            let reference = html.find("/web/reference.js").expect("loads reference.js");
+            assert!(store < reference);
+        }
+        assert!(IDENTIFY_JS.contains("referenceOffer(entry) : null"));
+        assert!(HISTORY_JS.contains("referenceOffer(e) : null"));
     }
 
     #[tokio::test]

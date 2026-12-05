@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 2.0.0
+  version: 2.1.0
   description: |
     Authentication: a static API key, sent as `Authorization: Bearer <key>`.
     The API serves scripts and the accuracy eval; climbers identify through the
@@ -227,6 +227,14 @@ components:
             - `no_location`: neither the request nor the photo had a location. Turn on location.
             - `poor_location`: no reference photos near a poor fix. Wait for a better fix and retry.
             - `different_angle`: try from another spot, with distinctive features (roofs, cracks, corners) in frame.
+        new_view:
+          type: boolean
+          description: |
+            Added in 2.1.0; absent from older servers, and absent (never `false`) when
+            it doesn't apply. `true` only for `match`: the photo was recognised, but only
+            just, because it shows the wall from an angle or in a light the reference
+            photos barely cover. A client may offer to send it as a reference photo; it
+            must ask the climber first, since that keeps the photo.
         photo_kept:
           type: boolean
           description: "`true` only when `keep_photo=true` was sent and the photo was stored."
