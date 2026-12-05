@@ -2,6 +2,10 @@
 
 Private, closed source. Read this before writing code. It applies to every agent and every human.
 
+## Goals first
+
+Read [`docs/GOALS.md`](docs/GOALS.md) before proposing or building a feature. If it doesn't serve a goal there, or it's on the non-goals list, ask Perry before building it. A decision that changes the goals changes that page in the same PR.
+
 ## The repos
 
 | Repo | Visibility | Holds |
