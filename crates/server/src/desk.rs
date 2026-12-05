@@ -103,6 +103,10 @@ pub struct State {
     /// One sidecar, name or delete change at a time, so a save can't bring back a
     /// sidecar that a delete has just moved away.
     writes: Mutex<()>,
+    /// One read, change and save of a sidecar at a time: a desk save, an approved
+    /// suggestion, or a redraw from another photo. Without it, a redraw that read
+    /// the lines just before a desk save would save over that save's lines.
+    edits: Mutex<()>,
 }
 
 impl State {
@@ -145,6 +149,7 @@ impl State {
             store,
             areas: RwLock::new(book),
             writes: Mutex::default(),
+            edits: Mutex::default(),
             on_edit: Mutex::default(),
         })
     }
@@ -261,6 +266,11 @@ impl State {
 
     fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
         self.writes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Taken before `writes` whenever both are held.
+    fn lock_edits(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.edits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn name(&self, id: &str) -> Option<String> {
@@ -641,8 +651,12 @@ async fn put_annotation(
             ));
         }
     };
+    // Held from reading `before` until saved, so a redraw can't slip in between.
+    let edit = st.lock_edits();
     let before = st.read_sidecar(&id).ok().flatten();
-    match st.save_sidecar(&id, sidecar) {
+    let saved = st.save_sidecar(&id, sidecar);
+    drop(edit);
+    match saved {
         Ok(Ok((sidecar, issues))) => {
             let changed = changed_climbs(before.as_ref(), &sidecar);
             let by = actor.map(|Extension(Actor(who))| who);
@@ -775,16 +789,37 @@ impl State {
         id: &str,
         lines: Vec<climbid_engine_topo::format::Line>,
     ) -> Result<Result<Vec<Issue>, Vec<Issue>>, String> {
-        let entry = self.entry(id).map_err(|e| e.1)?;
-        let facts = self.facts(&entry).map_err(|e| e.1)?;
-        let mut sidecar = match self.read_sidecar(id) {
-            Ok(Some(s)) => s,
-            _ => folder::template(&entry, &facts),
+        self.update_lines(id, |_| Some(lines))
+            .map(|saved| saved.expect("always saves"))
+    }
+
+    /// Reads photo `id`'s saved sidecar (`None`: it has none yet), lets `change`
+    /// decide its new lines, and saves them, with no other sidecar change in
+    /// between. `change` returning `None` saves nothing and gives `Ok(None)`.
+    /// The new lines go on the saved sidecar, or on the photo's template.
+    #[allow(clippy::type_complexity)]
+    pub fn update_lines(
+        &self,
+        id: &str,
+        change: impl FnOnce(Option<&Sidecar>) -> Option<Vec<climbid_engine_topo::format::Line>>,
+    ) -> Result<Option<Result<Vec<Issue>, Vec<Issue>>>, String> {
+        let _edit = self.lock_edits();
+        let current = self.read_sidecar(id).ok().flatten();
+        let Some(lines) = change(current.as_ref()) else {
+            return Ok(None);
+        };
+        let mut sidecar = match current {
+            Some(s) => s,
+            None => {
+                let entry = self.entry(id).map_err(|e| e.1)?;
+                let facts = self.facts(&entry).map_err(|e| e.1)?;
+                folder::template(&entry, &facts)
+            }
         };
         sidecar.lines = lines;
         match self.save_sidecar(id, sidecar) {
-            Ok(Ok((_, issues))) => Ok(Ok(issues)),
-            Ok(Err(issues)) => Ok(Err(issues)),
+            Ok(Ok((_, issues))) => Ok(Some(Ok(issues))),
+            Ok(Err(issues)) => Ok(Some(Err(issues))),
             Err(e) => Err(e.1),
         }
     }
@@ -1745,6 +1780,7 @@ mod tests {
     struct Fixture {
         _dir: tempfile::TempDir,
         app: Router,
+        state: Arc<State>,
         annotations: PathBuf,
     }
 
@@ -1778,9 +1814,12 @@ mod tests {
         let pack = dir.path().join("pack.db");
         pk::write(&pack);
         let annotations = dir.path().join("annotations.db");
-        let state = setup(State::load(&photos, &annotations, Some(&pack)).unwrap());
+        let state = Arc::new(setup(
+            State::load(&photos, &annotations, Some(&pack)).unwrap(),
+        ));
         Fixture {
-            app: app(Arc::new(state)),
+            app: app(state.clone()),
+            state,
             annotations,
             _dir: dir,
         }
@@ -1973,6 +2012,163 @@ mod tests {
 
     fn history(f: &Fixture) -> Vec<String> {
         testdb::history(&f.annotations, "flat_1")
+    }
+
+    fn line(climb: &str, name: &str, x: f64) -> climbid_engine_topo::format::Line {
+        serde_json::from_value(serde_json::json!({
+            "climb_uuid": climb, "climb_name": name, "points": [[x, 0.9], [x, 0.3]]
+        }))
+        .unwrap()
+    }
+
+    fn saved_lines(f: &Fixture) -> Vec<(String, String)> {
+        f.state
+            .sidecar("flat_1")
+            .map(|s| {
+                s.lines
+                    .into_iter()
+                    .map(|l| (l.climb_uuid, l.climb_name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    type Updated = Result<Option<Result<Vec<Issue>, Vec<Issue>>>, String>;
+
+    /// Starts an `update_lines` on flat_1 that adds `add` to the lines it read,
+    /// and holds it after the read until the returned sender is used.
+    fn held_update(
+        f: &Fixture,
+        add: climbid_engine_topo::format::Line,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<Updated>,
+    ) {
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let st = f.state.clone();
+        let t = std::thread::spawn(move || {
+            st.update_lines("flat_1", |current| {
+                let mut lines = current.map(|s| s.lines.clone()).unwrap_or_default();
+                read_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+                lines.push(add);
+                Some(lines)
+            })
+        });
+        read_rx.recv().unwrap();
+        (go_tx, t)
+    }
+
+    #[tokio::test]
+    async fn two_line_updates_at_once_both_land() {
+        let f = fixture();
+        let (go, first) = held_update(&f, line(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.4));
+        // A second update starts while the first has read but not saved.
+        let st = f.state.clone();
+        let second = std::thread::spawn(move || {
+            st.update_lines("flat_1", |current| {
+                let mut lines = current.map(|s| s.lines.clone()).unwrap_or_default();
+                lines.push(line(pk::THE_FLATIRON, "The Flatiron", 0.6));
+                Some(lines)
+            })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!second.is_finished(), "the second waits for the first");
+        go.send(()).unwrap();
+        first.join().unwrap().unwrap().unwrap().unwrap();
+        second.join().unwrap().unwrap().unwrap().unwrap();
+        assert_eq!(
+            saved_lines(&f),
+            vec![
+                (pk::BIG_FLAT_IRON.to_string(), "Big Flat Iron".to_string()),
+                (pk::THE_FLATIRON.to_string(), "The Flatiron".to_string()),
+            ],
+            "neither update saved over the other"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_desk_save_during_a_line_update_is_not_saved_over() {
+        let f = fixture();
+        let (go, update) = held_update(&f, line(pk::THE_FLATIRON, "The Flatiron", 0.6));
+        // Someone saves Big Flat Iron on the desk while the update is held.
+        let app = f.app.clone();
+        let (_, a) = call(&app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sidecar = a["sidecar"].clone();
+        sidecar["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron",
+            "points": [[0.4, 0.9], [0.45, 0.3]]
+        }]);
+        let save = tokio::spawn(async move {
+            call(
+                &app,
+                "PUT",
+                "/api/photos/flat_1/annotation",
+                Some(sidecar.to_string()),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!save.is_finished(), "the desk save waits for the update");
+        go.send(()).unwrap();
+        update.join().unwrap().unwrap().unwrap().unwrap();
+        let (s, body) = save.await.unwrap();
+        assert_eq!(s, StatusCode::OK, "{body}");
+        // The desk save came last, so its lines are the ones saved: the update
+        // didn't write lines it read before the desk save over it.
+        assert_eq!(
+            saved_lines(&f),
+            vec![(pk::BIG_FLAT_IRON.to_string(), "Big Flat Iron".to_string())]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_photo_deleted_during_a_line_update_stays_deleted() {
+        let f = fixture();
+        save_one_line(&f, "Big Flat Iron").await;
+        let (go, update) = held_update(&f, line(pk::THE_FLATIRON, "The Flatiron", 0.6));
+        let (s, body) = call(&f.app, "DELETE", "/api/photos/flat_1", None).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        go.send(()).unwrap();
+        assert!(update.join().unwrap().is_err(), "the update is refused");
+        // No sidecar came back, and the trash still has the one it took.
+        assert!(!testdb::has(&f.annotations, "flat_1"));
+        assert!(f.state.is_deleted("flat_1"));
+        let (_, trash) = call(&f.app, "GET", "/api/trash", None).await;
+        assert_eq!(trash[0]["lines"], 1, "{trash}");
+    }
+
+    #[tokio::test]
+    async fn a_line_update_that_changes_nothing_writes_nothing() {
+        let f = fixture_with(State::with_history);
+        save_one_line(&f, "Big Flat Iron").await;
+        let before = testdb::text(&f.annotations, "flat_1");
+        let mut seen = None;
+        let out = f.state.update_lines("flat_1", |current| {
+            seen = current.map(|s| s.lines.len());
+            None
+        });
+        assert_eq!(out, Ok(None));
+        assert_eq!(seen, Some(1), "it was shown the saved lines");
+        assert_eq!(testdb::text(&f.annotations, "flat_1"), before);
+        assert!(history(&f).is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_a_sidecar_a_line_update_starts_from_the_photos_template() {
+        let f = fixture();
+        let out = f.state.update_lines("flat_1", |current| {
+            assert!(current.is_none());
+            Some(vec![line(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.4)])
+        });
+        assert!(matches!(out, Ok(Some(Ok(_)))), "{out:?}");
+        let s = f.state.sidecar("flat_1").unwrap();
+        assert_eq!(s.lines.len(), 1);
+        assert_eq!(s.photo.area_uuid.as_deref(), Some(pk::FLATIRON));
+        // An unknown photo gets nothing written.
+        assert!(f.state.update_lines("nope", |_| Some(vec![])).is_err());
+        assert!(!testdb::has(&f.annotations, "nope"));
     }
 
     #[tokio::test]
@@ -2507,6 +2703,120 @@ mod tests {
         assert_eq!(list, serde_json::json!([]));
         let (_, areas) = call(&nobody, "GET", "/api/areas", None).await;
         assert_eq!(areas, serde_json::json!([]));
+    }
+
+    /// Saves these (climb, name) lines on photo `id` with the unscoped desk.
+    async fn draw(c: &Crag, id: &str, lines: &[(&str, &str)]) {
+        let desk = app(c.st.clone());
+        let (_, a) = call(&desk, "GET", &format!("/api/photos/{id}/annotation"), None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["lines"] = lines
+            .iter()
+            .enumerate()
+            .map(|(i, (climb, name))| {
+                let x = 0.2 + 0.1 * i as f64;
+                serde_json::json!({"climb_uuid": climb, "climb_name": name,
+                                   "points": [[x, 0.9], [x, 0.2]]})
+            })
+            .collect();
+        let uri = format!("/api/photos/{id}/annotation");
+        let (s, out) = call(&desk, "PUT", &uri, Some(sc.to_string())).await;
+        assert_eq!(s, StatusCode::OK, "{id}: {out}");
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_finds_lines_and_their_origins_in_their_crags_only() {
+        let c = crag();
+        const SHARED: &str = "local:shared-crack";
+        draw(&c, "flat_1", &[(pk::BIG_FLAT_IRON, "Big Flat Iron")]).await;
+        draw(&c, "ped_1", &[(SHARED, "Shared Crack")]).await;
+        draw(
+            &c,
+            "west_1",
+            &[(pk::WEST_CLIMB, "Other Side"), (SHARED, "Shared Crack")],
+        )
+        .await;
+        let east = as_crag_admin(&c, &[pk::PARK]);
+        let everyone = app(c.st.clone());
+        let found = |v: &serde_json::Value| -> Vec<(String, u64)> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    (
+                        x["uuid"].as_str().unwrap().to_string(),
+                        x["photos"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+
+        // Searching: West Bluff's climb isn't found, and a climb on both crags
+        // counts only the East Bluff photo.
+        let (s, all) = call(&east, "GET", "/api/lines?q=", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            found(&all),
+            vec![(pk::BIG_FLAT_IRON.to_string(), 1), (SHARED.to_string(), 1)]
+        );
+        let (_, other) = call(&east, "GET", "/api/lines?q=other", None).await;
+        assert_eq!(other, serde_json::json!([]));
+        // A super admin finds everything.
+        let (_, all) = call(&everyone, "GET", "/api/lines?q=", None).await;
+        assert_eq!(
+            found(&all),
+            vec![
+                (pk::BIG_FLAT_IRON.to_string(), 1),
+                (pk::WEST_CLIMB.to_string(), 1),
+                (SHARED.to_string(), 2)
+            ]
+        );
+
+        // A climb's photos: only theirs, even asking for the other crag's climb.
+        let photos = |v: &serde_json::Value| -> Vec<String> {
+            v["photos"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["photo_id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (s, shared) = call(&east, "GET", &format!("/api/lines/{SHARED}"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(photos(&shared), ["ped_1"]);
+        let (_, west) = call(
+            &east,
+            "GET",
+            &format!("/api/lines/{}", pk::WEST_CLIMB),
+            None,
+        )
+        .await;
+        assert_eq!(photos(&west), Vec::<String>::new());
+        let (_, shared) = call(&everyone, "GET", &format!("/api/lines/{SHARED}"), None).await;
+        let mut both = photos(&shared);
+        both.sort();
+        assert_eq!(both, ["ped_1", "west_1"]);
+
+        // A photo's origins: theirs yes, the other crag's and unplaced ones no.
+        let (s, mine) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(mine[0]["climb_uuid"], pk::BIG_FLAT_IRON);
+        for (id, why) in [
+            ("west_1", "isn't one of your crags"),
+            ("none_1", "has no area yet"),
+        ] {
+            let (s, out) = call(&east, "GET", &format!("/api/photos/{id}/origins"), None).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{id}: {out}");
+            assert!(out["error"].as_str().unwrap().contains(why), "{out}");
+        }
+        let (s, _) = call(&everyone, "GET", "/api/photos/west_1/origins", None).await;
+        assert_eq!(s, StatusCode::OK);
+        // No crags at all: nothing found anywhere.
+        let none = as_crag_admin(&c, &[]);
+        let (_, all) = call(&none, "GET", "/api/lines?q=", None).await;
+        assert_eq!(all, serde_json::json!([]));
+        let (_, shared) = call(&none, "GET", &format!("/api/lines/{SHARED}"), None).await;
+        assert_eq!(photos(&shared), Vec::<String>::new());
     }
 
     #[tokio::test]
