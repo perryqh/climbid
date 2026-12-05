@@ -1,18 +1,24 @@
 //! One photo's XFeat features, cached by photo hash, and matching two photos.
 
+use crate::descriptors::{self, Descriptors};
 use crate::features::{self, Match, load_upright};
 use crate::xfeat::{self, XFeature};
 use anyhow::{Context, Result};
 use image::DynamicImage;
 use std::path::Path;
 
-/// One photo, upright at working size, with its XFeat features (CVPR 2024).
+/// One photo, upright at working size, with its XFeat features (CVPR 2024), stored
+/// flat: positions, scores and descriptors in parallel arrays, best score first.
+#[derive(Clone)]
 pub struct Extracted {
     /// The working image; None when the features came from the cache.
     pub image: Option<DynamicImage>,
     pub width: u32,
     pub height: u32,
-    pub features: Vec<XFeature>,
+    /// Keypoint positions as fractions of the image.
+    points: Vec<[f32; 2]>,
+    scores: Vec<f32>,
+    descriptors: Descriptors,
 }
 
 impl Extracted {
@@ -28,12 +34,24 @@ impl Extracted {
     pub fn from_image(image: DynamicImage) -> Result<Self> {
         let (width, height) = (image.width(), image.height());
         let features = xfeat::detect_and_compute(&image)?;
-        Ok(Self {
-            image: Some(image),
+        let mut x = Self::from_features(width, height, &features);
+        x.image = Some(image);
+        Ok(x)
+    }
+
+    /// From detector output, without the image.
+    pub fn from_features(width: u32, height: u32, features: &[XFeature]) -> Self {
+        Self {
+            image: None,
             width,
             height,
-            features,
-        })
+            points: features
+                .iter()
+                .map(|f| [f.pt[0] as f32, f.pt[1] as f32])
+                .collect(),
+            scores: features.iter().map(|f| f.score).collect(),
+            descriptors: Descriptors::from_rows(features.iter().map(|f| f.desc.as_slice())),
+        }
     }
 
     /// Features from `cache` when there, else extracted from the photo and written there.
@@ -56,11 +74,33 @@ impl Extracted {
 
     /// Keeps only the features whose position (fractions of the image) passes `keep`.
     pub fn retain(&mut self, keep: impl Fn([f64; 2]) -> bool) {
-        self.features.retain(|x| keep(x.pt));
+        let mask: Vec<bool> = (0..self.len()).map(|i| keep(self.point(i))).collect();
+        let mut it = mask.iter();
+        self.points.retain(|_| *it.next().unwrap());
+        let mut it = mask.iter();
+        self.scores.retain(|_| *it.next().unwrap());
+        self.points.shrink_to_fit();
+        self.scores.shrink_to_fit();
+        self.descriptors.retain_mask(&mask);
     }
 
     pub fn len(&self) -> usize {
-        self.features.len()
+        self.points.len()
+    }
+
+    /// Position of feature `i`, as fractions of the image.
+    pub fn point(&self, i: usize) -> [f64; 2] {
+        let [x, y] = self.points[i];
+        [x as f64, y as f64]
+    }
+
+    pub fn descriptors(&self) -> &Descriptors {
+        &self.descriptors
+    }
+
+    /// Heap bytes held by the features (not the working image).
+    pub fn feature_bytes(&self) -> usize {
+        self.points.capacity() * 8 + self.scores.capacity() * 4 + self.descriptors.heap_bytes()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -68,27 +108,51 @@ impl Extracted {
     }
 }
 
-/// Tentative matches between two photos: mutual nearest neighbours by cosine similarity.
+/// Tentative matches between two photos: mutual nearest neighbours by cosine similarity,
+/// in order of `a`'s features.
 pub fn match_pair(a: &Extracted, b: &Extracted) -> Vec<Match> {
-    xfeat::match_xfeat(&a.features, &b.features, xfeat::MIN_COSSIM)
+    descriptors::mutual_nearest(&a.descriptors, &b.descriptors, xfeat::MIN_COSSIM)
+        .into_iter()
+        .map(|(i, j, s)| Match {
+            a: a.point(i),
+            b: b.point(j),
+            distance: ((1.0 - s) * 1000.0) as u32,
+        })
+        .collect()
 }
+
+/// Features of `a` among its best-scoring [`PRESCREEN_K`] that have a close neighbour
+/// in `b`: a quick look at whether two photos might share rock, at about a sixteenth
+/// of the cost of [`match_pair`].
+pub fn prescreen(a: &Extracted, b: &Extracted) -> usize {
+    descriptors::count_close(
+        &a.descriptors,
+        PRESCREEN_K,
+        &b.descriptors,
+        xfeat::MIN_COSSIM,
+    )
+}
+
+/// Features [`prescreen`] looks at. They come first because features are kept best
+/// score first.
+pub const PRESCREEN_K: usize = 256;
 
 const MAGIC: &[u8; 4] = b"XF01";
 
 /// Cache layout (little endian): magic, width, height, count, then per feature
 /// x, y (fractions), score and the 64 descriptor floats.
+/// Descriptors are written as floats after quantizing, so reading them back gives the
+/// same quantized values, and the format stays the one older builds wrote and read.
 fn encode(x: &Extracted) -> Vec<u8> {
-    let f = &x.features;
-    let mut out = Vec::with_capacity(16 + f.len() * 67 * 4);
+    let n = x.len();
+    let mut out = Vec::with_capacity(16 + n * 67 * 4);
     out.extend_from_slice(MAGIC);
-    for v in [x.width, x.height, f.len() as u32] {
+    for v in [x.width, x.height, n as u32] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    for k in f {
-        for v in [k.pt[0] as f32, k.pt[1] as f32, k.score]
-            .iter()
-            .chain(&k.desc)
-        {
+    for i in 0..n {
+        let [px, py] = x.points[i];
+        for v in [px, py, x.scores[i]].iter().chain(&x.descriptors.row(i)) {
             out.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -111,21 +175,14 @@ fn decode(b: &[u8]) -> Option<Extracted> {
         .iter()
         .map(|c| f32::from_le_bytes(*c))
         .collect();
-    let feats = floats
-        .as_chunks::<67>()
-        .0
-        .iter()
-        .map(|c| XFeature {
-            pt: [c[0] as f64, c[1] as f64],
-            score: c[2],
-            desc: c[3..].to_vec(),
-        })
-        .collect();
+    let rows = floats.as_chunks::<67>().0;
     Some(Extracted {
         image: None,
         width,
         height,
-        features: feats,
+        points: rows.iter().map(|c| [c[0], c[1]]).collect(),
+        scores: rows.iter().map(|c| c[2]).collect(),
+        descriptors: Descriptors::from_rows(rows.iter().map(|c| &c[3..])),
     })
 }
 
@@ -139,9 +196,16 @@ mod tests {
             Extracted::from_image(crate::features::tests_support::texture(320, 256, 5)).unwrap();
         let y = decode(&encode(&x)).unwrap();
         assert_eq!((y.width, y.height, y.len()), (320, 256, x.len()));
-        let (a, b) = (&x.features, &y.features);
-        assert_eq!(a[7].desc, b[7].desc);
-        assert!((a[7].pt[0] - b[7].pt[0]).abs() < 1e-6);
+        // The same features back (to float rounding): a cached photo matches as a fresh one.
+        for i in 0..x.len() {
+            let (a, b) = (x.descriptors.row(i), y.descriptors.row(i));
+            assert!(
+                a.iter().zip(&b).all(|(p, q)| (p - q).abs() <= 1e-6),
+                "row {i}"
+            );
+        }
+        assert_eq!(x.points, y.points);
+        assert_eq!(x.scores, y.scores);
         assert!(decode(b"nope").is_none());
     }
 

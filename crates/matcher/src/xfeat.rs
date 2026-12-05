@@ -7,7 +7,6 @@
 //! heatmap. Everything after that (NMS, scoring, top-k, sampling descriptors,
 //! matching) mirrors `XFeat.detectAndCompute` and `XFeat.match` here.
 
-use crate::features::Match;
 use anyhow::{Context, Result};
 use image::{DynamicImage, imageops::FilterType};
 use std::collections::HashMap;
@@ -23,7 +22,8 @@ pub const MIN_COSSIM: f32 = 0.82;
 
 type Plan = Arc<TypedRunnableModel>;
 
-/// Optimized models by input size; photos from one phone share a size, so this stays tiny.
+/// Optimized models by input size. Photos only ever use [`INPUT_SIZES`], so this holds
+/// at most four (plus any size a parity check asks for with [`detect_on_gray`]).
 fn plan(h: usize, w: usize) -> Result<Plan> {
     static PLANS: OnceLock<Mutex<HashMap<(usize, usize), Plan>>> = OnceLock::new();
     let plans = PLANS.get_or_init(Mutex::default);
@@ -49,38 +49,116 @@ pub struct XFeature {
     pub desc: Vec<f32>,
 }
 
-/// Network input: mean of RGB, resized down to multiples of 32 (as XFeat's preprocess does),
-/// values 0 to 255. Resizing happens at 0 to 1 because `image` clamps float pixels to that range.
-pub fn gray_input(image: &DynamicImage) -> (usize, usize, Vec<f32>) {
+/// The network's input sizes, (height, width): 4:3 and 16:9, landscape and portrait.
+/// Every photo is fitted to one of them, so the model is compiled at most four times
+/// however varied the photos' shapes. A 4:3 phone photo at the 1600 px working size
+/// lands on the first exactly as before fixed sizes (1600 x 1200 squeezed to 1184, a
+/// multiple of 32 as XFeat needs).
+pub const INPUT_SIZES: [(usize, usize); 4] = [(1184, 1600), (1600, 1184), (896, 1600), (1600, 896)];
+
+/// Within this many pixels of an input size in both directions, a photo is squeezed
+/// to fill it (as XFeat's own rounding down to multiples of 32 does). Further off, it
+/// keeps its shape and the rest is padding.
+const SQUEEZE_PX: usize = 32;
+
+/// A prepared network input: `h` x `w` gray values 0 to 255, of which the photo fills
+/// the top-left `content_h` x `content_w` and the rest repeats its edge pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Input {
+    pub h: usize,
+    pub w: usize,
+    pub content_h: usize,
+    pub content_w: usize,
+    pub data: Vec<f32>,
+}
+
+/// The input size for a `w` x `h` photo: the orientation that fits, then the aspect
+/// ratio closest to the photo's. Returns (height, width).
+pub fn input_size(w: u32, h: u32) -> (usize, usize) {
+    let aspect = |a: f64, b: f64| (a.max(1.0) / b.max(1.0)).ln();
+    let photo = aspect(w as f64, h as f64);
+    *INPUT_SIZES
+        .iter()
+        .filter(|(sh, sw)| (w >= h) == (sw >= sh))
+        .min_by(|a, b| {
+            let d = |s: &&(usize, usize)| (aspect(s.1 as f64, s.0 as f64) - photo).abs();
+            d(a).total_cmp(&d(b))
+        })
+        .expect("an input size for each orientation")
+}
+
+/// Network input: mean of RGB, fitted to its [`input_size`] (squeezed when close,
+/// else scaled down to fit, never up, and padded), values 0 to 255. Resizing happens
+/// at 0 to 1 because `image` clamps float pixels to that range.
+pub fn gray_input(image: &DynamicImage) -> Input {
     let rgb = image.to_rgb32f();
     let (w, h) = rgb.dimensions();
     let mut gray = image::ImageBuffer::<image::Luma<f32>, Vec<f32>>::new(w, h);
     for (x, y, p) in rgb.enumerate_pixels() {
         gray.put_pixel(x, y, image::Luma([(p[0] + p[1] + p[2]) / 3.0]));
     }
-    let (h32, w32) = ((h / 32 * 32) as usize, (w / 32 * 32) as usize);
-    let gray = if (w32 as u32, h32 as u32) != (w, h) {
-        image::imageops::resize(&gray, w32 as u32, h32 as u32, FilterType::Triangle)
+    let (ih, iw) = input_size(w, h);
+    let s = (iw as f64 / w.max(1) as f64)
+        .min(ih as f64 / h.max(1) as f64)
+        .min(1.0);
+    let fit = |v: u32, max: usize| ((v as f64 * s).round() as usize).clamp(1, max);
+    let (mut cw, mut ch) = (fit(w, iw), fit(h, ih));
+    if iw - cw < SQUEEZE_PX && ih - ch < SQUEEZE_PX {
+        (cw, ch) = (iw, ih);
+    }
+    let gray = if (cw as u32, ch as u32) != (w, h) {
+        image::imageops::resize(&gray, cw as u32, ch as u32, FilterType::Triangle)
     } else {
         gray
     };
-    (
-        h32,
-        w32,
-        gray.into_raw().into_iter().map(|v| v * 255.0).collect(),
-    )
+    let src = gray.into_raw();
+    let mut data = Vec::with_capacity(ih * iw);
+    for y in 0..ih {
+        let row = &src[y.min(ch - 1) * cw..][..cw];
+        data.extend(row.iter().map(|v| v * 255.0));
+        let edge = row[cw - 1] * 255.0;
+        data.extend(std::iter::repeat_n(edge, iw - cw));
+    }
+    Input {
+        h: ih,
+        w: iw,
+        content_h: ch,
+        content_w: cw,
+        data,
+    }
+}
+
+/// Compiles the model for every input size now, so no request pays for it later.
+pub fn warm_up() -> Result<()> {
+    for (h, w) in INPUT_SIZES {
+        plan(h, w)?;
+    }
+    Ok(())
 }
 
 /// Keypoints and descriptors for one image.
 pub fn detect_and_compute(image: &DynamicImage) -> Result<Vec<XFeature>> {
-    let (h, w, data) = gray_input(image);
-    detect_on_gray(h, w, data)
+    detect(gray_input(image))
 }
 
-/// The same, from a prepared `h` x `w` gray tensor (values 0 to 255).
+/// The same, from a prepared `h` x `w` gray tensor (values 0 to 255) that is all
+/// photo: for checking parity with the Python reference at its own size.
 pub fn detect_on_gray(h: usize, w: usize, data: Vec<f32>) -> Result<Vec<XFeature>> {
-    let input: Tensor = tract_ndarray::Array4::from_shape_vec((1, 1, h, w), data)?.into();
-    let out = plan(h, w)?.run(tvec!(input.into()))?;
+    detect(Input {
+        h,
+        w,
+        content_h: h,
+        content_w: w,
+        data,
+    })
+}
+
+/// Keypoints and descriptors from a prepared input. Keypoints in the padding are
+/// dropped before the top-k; positions are fractions of the photo's part.
+pub fn detect(input: Input) -> Result<Vec<XFeature>> {
+    let (h, w, ch, cw) = (input.h, input.w, input.content_h, input.content_w);
+    let tensor: Tensor = tract_ndarray::Array4::from_shape_vec((1, 1, h, w), input.data)?.into();
+    let out = plan(h, w)?.run(tvec!(tensor.into()))?;
     let feats = out[0].to_plain_array_view::<f32>()?; // 1 x 64 x h/8 x w/8
     let heat = out[1].to_plain_array_view::<f32>()?; // 1 x 1 x h x w
     let rel = out[2].to_plain_array_view::<f32>()?; // 1 x 1 x h/8 x w/8
@@ -89,11 +167,11 @@ pub fn detect_on_gray(h: usize, w: usize, data: Vec<f32>) -> Result<Vec<XFeature
     let rel = rel.as_slice().context("reliability layout")?;
     let feats = feats.as_slice().context("feature layout")?;
 
-    // 5x5 non-maximum suppression over the heatmap.
+    // 5x5 non-maximum suppression over the heatmap, inside the photo's part.
     let r = NMS_KERNEL / 2;
     let mut kpts: Vec<(usize, usize)> = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
+    for y in 0..ch {
+        for x in 0..cw {
             let v = heat[y * w + x];
             if v <= DETECTION_THRESHOLD {
                 continue;
@@ -146,7 +224,7 @@ pub fn detect_on_gray(h: usize, w: usize, data: Vec<f32>) -> Result<Vec<XFeature
             let n = desc.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
             desc.iter_mut().for_each(|v| *v /= n);
             XFeature {
-                pt: [x as f64 / w as f64, y as f64 / h as f64],
+                pt: [x as f64 / cw as f64, y as f64 / ch as f64],
                 score,
                 desc,
             }
@@ -217,48 +295,92 @@ fn sample_bicubic(map: &[f32], th: usize, tw: usize, x: f32, y: f32, h: usize, w
     v
 }
 
-/// Mutual nearest neighbours by cosine similarity, above `min_cossim`.
-pub fn match_xfeat(a: &[XFeature], b: &[XFeature], min_cossim: f32) -> Vec<Match> {
-    let dot = |p: &[f32], q: &[f32]| p.iter().zip(q).map(|(x, y)| x * y).sum::<f32>();
-    let mut best_ab = vec![(usize::MAX, f32::MIN); a.len()];
-    let mut best_ba = vec![(usize::MAX, f32::MIN); b.len()];
-    for (i, fa) in a.iter().enumerate() {
-        for (j, fb) in b.iter().enumerate() {
-            let s = dot(&fa.desc, &fb.desc);
-            if s > best_ab[i].1 {
-                best_ab[i] = (j, s);
-            }
-            if s > best_ba[j].1 {
-                best_ba[j] = (i, s);
-            }
-        }
-    }
-    best_ab
-        .iter()
-        .enumerate()
-        .filter(|(i, (j, s))| *j != usize::MAX && *s > min_cossim && best_ba[*j].0 == *i)
-        .map(|(i, (j, s))| Match {
-            a: a[i].pt,
-            b: b[*j].pt,
-            distance: ((1.0 - s) * 1000.0) as u32,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn solid(w: u32, h: u32, rgb: [u8; 3]) -> DynamicImage {
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb(rgb)))
+    }
+
     #[test]
-    fn gray_input_is_0_to_255_after_resizing() {
-        let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
-            70,
-            40,
-            image::Rgb([200, 100, 0]),
-        ));
-        let (h, w, g) = gray_input(&img);
-        assert_eq!((h, w), (32, 64));
-        assert!(g.iter().all(|v| (v - 100.0).abs() < 0.5), "{}", g[0]);
+    fn every_photo_shape_gets_one_of_four_input_sizes() {
+        // Phone photos at the working size, both ways up.
+        assert_eq!(input_size(1600, 1200), (1184, 1600));
+        assert_eq!(input_size(1200, 1600), (1600, 1184));
+        assert_eq!(input_size(1600, 1205), (1184, 1600)); // Pixel, 4080 x 3072
+        assert_eq!(input_size(1600, 900), (896, 1600));
+        assert_eq!(input_size(900, 1600), (1600, 896));
+        // Square goes landscape; 3:2 is nearer 4:3; very wide is nearer 16:9.
+        assert_eq!(input_size(1200, 1200), (1184, 1600));
+        assert_eq!(input_size(1600, 1066), (1184, 1600));
+        assert_eq!(input_size(1600, 600), (896, 1600));
+        assert_eq!(input_size(1, 1), (1184, 1600));
+        // Whatever the shape, only the four sizes come out.
+        let mut seen = std::collections::BTreeSet::new();
+        for w in (1..=1600).step_by(37) {
+            for h in (1..=1600).step_by(41) {
+                seen.insert(input_size(w, h));
+            }
+        }
+        assert_eq!(seen.len(), 4);
+        assert!(seen.iter().all(|s| INPUT_SIZES.contains(s)));
+        for (h, w) in INPUT_SIZES {
+            assert_eq!((h % 32, w % 32), (0, 0), "XFeat needs multiples of 32");
+        }
+    }
+
+    #[test]
+    fn a_phone_photo_is_squeezed_as_before_fixed_sizes() {
+        // 1600 x 1200 used to become 1600 x 1184 (rounding down to 32); it still does.
+        let x = gray_input(&solid(1600, 1200, [200, 100, 0]));
+        assert_eq!(
+            (x.h, x.w, x.content_h, x.content_w),
+            (1184, 1600, 1184, 1600)
+        );
+        assert_eq!(x.data.len(), 1184 * 1600);
+        assert!(
+            x.data.iter().all(|v| (v - 100.0).abs() < 0.5),
+            "{}",
+            x.data[0]
+        );
+        let x = gray_input(&solid(900, 1600, [30, 30, 30]));
+        assert_eq!((x.h, x.w, x.content_h, x.content_w), (1600, 896, 1600, 896));
+    }
+
+    #[test]
+    fn an_odd_shape_keeps_its_aspect_and_is_padded_with_its_edge() {
+        // Square: scaled to 1184 x 1184, then 416 columns of padding on the right.
+        let mut img = image::RgbImage::from_pixel(1200, 1200, image::Rgb([0, 0, 0]));
+        for y in 0..1200 {
+            for x in 1100..1200 {
+                img.put_pixel(x, y, image::Rgb([90, 90, 90]));
+            }
+        }
+        let x = gray_input(&DynamicImage::ImageRgb8(img));
+        assert_eq!(
+            (x.h, x.w, x.content_h, x.content_w),
+            (1184, 1600, 1184, 1184)
+        );
+        for y in [0, 600, 1183] {
+            let row = &x.data[y * 1600..(y + 1) * 1600];
+            assert!(row[..1000].iter().all(|&v| v < 0.5));
+            assert!(
+                row[1184..].iter().all(|&v| (v - 90.0).abs() < 0.5),
+                "padding repeats the edge"
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_photo_is_padded_not_enlarged() {
+        let x = gray_input(&solid(70, 40, [200, 100, 0]));
+        assert_eq!((x.h, x.w, x.content_h, x.content_w), (896, 1600, 40, 70));
+        assert!(x.data.iter().all(|v| (v - 100.0).abs() < 0.5));
+        // Bottom rows repeat the last photo row too.
+        let x = gray_input(&solid(1, 1, [255, 255, 255]));
+        assert_eq!((x.content_h, x.content_w), (1, 1));
+        assert!(x.data.iter().all(|v| (v - 255.0).abs() < 0.5));
     }
 
     #[test]
@@ -271,6 +393,21 @@ mod tests {
     }
 
     #[test]
+    fn no_keypoint_comes_from_the_padding() {
+        // Rock texture in the top-left 300 x 200 of a padded input: every keypoint is a
+        // fraction of that part, so inside 0..1.
+        let img = crate::features::tests_support::texture(300, 200, 3);
+        let x = gray_input(&img);
+        assert_eq!((x.content_h, x.content_w), (200, 300));
+        let f = detect(x).unwrap();
+        assert!(f.len() > 100, "{}", f.len());
+        assert!(
+            f.iter()
+                .all(|k| (0.0..1.0).contains(&k.pt[0]) && (0.0..1.0).contains(&k.pt[1]))
+        );
+    }
+
+    #[test]
     fn runs_on_a_small_image_and_matches_itself() {
         let img = crate::features::tests_support::texture(320, 256, 3);
         let f = detect_and_compute(&img).unwrap();
@@ -279,7 +416,18 @@ mod tests {
             f.iter()
                 .all(|x| (x.desc.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-3)
         );
-        let m = match_xfeat(&f, &f, MIN_COSSIM);
+        let d = crate::descriptors::Descriptors::from_rows(f.iter().map(|x| x.desc.as_slice()));
+        let m = crate::descriptors::mutual_nearest(&d, &d, MIN_COSSIM);
         assert_eq!(m.len(), f.len());
+    }
+
+    #[test]
+    fn warm_up_compiles_every_input_size() {
+        warm_up().unwrap();
+        for (h, w) in INPUT_SIZES {
+            let t = std::time::Instant::now();
+            plan(h, w).unwrap();
+            assert!(t.elapsed().as_millis() < 50, "{h} x {w} was not cached");
+        }
     }
 }
