@@ -3920,6 +3920,131 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_suggestion_being_approved_cant_be_decided_again_and_a_failed_approval_waits_again() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0005", true, LINE, 15),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let approve = format!("/web/suggestions/{id}/approve");
+        let reject = format!("/web/suggestions/{id}/reject");
+        let store = d.server.suggestions.clone().unwrap();
+
+        // Another admin's approval is under way: both decisions get a conflict,
+        // and nothing is applied or deleted.
+        assert!(store.claim(&id, "other@example.com").unwrap());
+        for path in [&approve, &reject] {
+            let (s, _, body) = send(
+                &d.app,
+                admin_req("POST", path, Some(&crag), Some(ORIGIN), None),
+            )
+            .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{path}: {body}");
+            assert!(body.contains("reload"), "{body}");
+        }
+        assert_eq!(files_in(&kept), 1);
+        assert!(!desk_photo_ids(&d, &crag).await.contains(&id));
+        // The photo still shows while it's applied.
+        let (s, _, _) = send(
+            &d.app,
+            get(&format!("/web/suggestions/{id}/photo"), Some(&crag)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(store.release(&id).unwrap());
+
+        // An approval that fails part way leaves it waiting, not stuck.
+        let photo = kept.join(format!("{id}.jpg"));
+        let bytes = std::fs::read(&photo).unwrap();
+        std::fs::remove_file(&photo).unwrap();
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        let row = &json(&body)["suggestions"][0];
+        assert_eq!(row["id"], id.as_str());
+        assert_eq!(row["state"], "pending");
+        assert_eq!(row["decided_by"], serde_json::Value::Null);
+        assert!(!desk_photo_ids(&d, &crag).await.contains(&id));
+
+        // With the photo back, it approves once, and then nothing more.
+        std::fs::write(&photo, bytes).unwrap();
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        for path in [&approve, &reject] {
+            let (s, _, _) = send(
+                &d.app,
+                admin_req("POST", path, Some(&crag), Some(ORIGIN), None),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
+        }
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"][0]["state"], "approved");
+        assert_eq!(json(&body)["suggestions"][0]["decided_by"], CRAG);
+        assert!(!store.release(&id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn two_approvals_at_once_apply_the_suggestion_once() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0006", true, LINE, 16),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let approve = format!("/web/suggestions/{id}/approve");
+        let reject = format!("/web/suggestions/{id}/reject");
+        let (a, b) = tokio::join!(
+            send(
+                &d.app,
+                admin_req("POST", &approve, Some(&crag), Some(ORIGIN), None)
+            ),
+            send(
+                &d.app,
+                admin_req("POST", &reject, Some(&crag), Some(ORIGIN), None)
+            ),
+        );
+        let ok = [a.0, b.0].iter().filter(|s| **s == StatusCode::OK).count();
+        assert_eq!(ok, 1, "approve {} / reject {}", a.0, b.0);
+        for s in [a.0, b.0] {
+            assert!(
+                [StatusCode::OK, StatusCode::CONFLICT, StatusCode::NOT_FOUND].contains(&s),
+                "{s}"
+            );
+        }
+        assert_eq!(files_in(&kept), 0);
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;
+        let state = json(&body)["suggestions"][0]["state"].clone();
+        // Whichever won, the reference set agrees with the record.
+        let on_desk = desk_photo_ids(&d, &crag).await.contains(&id);
+        if a.0 == StatusCode::OK {
+            assert_eq!(state, "approved");
+            assert!(on_desk);
+        } else {
+            assert_eq!(state, "rejected");
+            assert!(!on_desk);
+        }
+    }
+
+    #[tokio::test]
     async fn a_rejected_suggestions_photo_is_deleted() {
         let (d, kept) = suggest_server(true);
         let friend = signed_in(&d.app, FRIEND).await;

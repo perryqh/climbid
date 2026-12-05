@@ -148,6 +148,8 @@ function suggestionRow(s) {
       if (confirm("Reject these lines? The climber's photo is deleted.")) decide(s.id, "reject");
     });
     li.append(el("div", { className: "actions" }, ok, no));
+  } else if (s.state === "applying") {
+    li.append(el("p", { className: "muted", textContent: `Being approved by ${s.decided_by || "someone"} right now` }));
   } else {
     const verb = s.state === "approved" ? "Approved" : "Rejected";
     const extra = s.state === "approved" ? `, reference photo ${s.id}` : ", photo deleted";
