@@ -125,6 +125,15 @@ pub struct Version {
     pub json: String,
 }
 
+/// An earlier version of a sidecar, with its place in history.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Earlier {
+    /// Grows with each version kept, across all photos.
+    pub seq: i64,
+    pub replaced_at: String,
+    pub json: String,
+}
+
 /// What [`Store::import_folder`] brought in.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Imported {
@@ -321,6 +330,31 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    /// Photo `id`'s newest `limit` earlier versions, newest first, and whether
+    /// there are older ones beyond them.
+    pub fn recent_history(&self, id: &str, limit: usize) -> Result<(Vec<Earlier>, bool)> {
+        let conn = self.conn();
+        let mut q = conn.prepare(
+            "SELECT seq, replaced_at, json FROM sidecar_history WHERE photo_id = ?1
+             ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let mut rows: Vec<Earlier> = q
+            .query_map(
+                params![id, i64::try_from(limit + 1).unwrap_or(i64::MAX)],
+                |r| {
+                    Ok(Earlier {
+                        seq: r.get(0)?,
+                        replaced_at: r.get(1)?,
+                        json: r.get(2)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        Ok((rows, more))
     }
 
     // ---- Where lines came from ----
@@ -821,6 +855,40 @@ mod tests {
         assert_eq!(s.history("p").unwrap().len(), 1, "no history asked for");
         assert_eq!(s.sidecars().unwrap(), vec![("p".into(), A.into())]);
         assert!(!s.is_empty().unwrap());
+    }
+
+    #[test]
+    fn recent_history_is_newest_first_per_photo_and_says_when_there_is_more() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.recent_history("p", 5).unwrap(), (vec![], false));
+        for n in 1..=4 {
+            s.put_sidecar("p", &format!(r#"{{"a":{n}}}"#), true)
+                .unwrap();
+            s.put_sidecar("q", &format!(r#"{{"q":{n}}}"#), true)
+                .unwrap();
+        }
+        // p kept versions 1, 2, 3 (4 is current).
+        let (all, more) = s.recent_history("p", 5).unwrap();
+        assert!(!more);
+        let texts: Vec<&str> = all.iter().map(|e| e.json.as_str()).collect();
+        assert_eq!(texts, [r#"{"a":3}"#, r#"{"a":2}"#, r#"{"a":1}"#]);
+        assert!(all.windows(2).all(|w| w[0].seq > w[1].seq));
+        assert!(all.iter().all(|e| e.replaced_at.ends_with('Z')));
+        let (two, more) = s.recent_history("p", 2).unwrap();
+        assert!(more);
+        assert_eq!(two, all[..2].to_vec());
+        let (three, more) = s.recent_history("p", 3).unwrap();
+        assert!(!more, "exactly as many as asked for is not more");
+        assert_eq!(three.len(), 3);
+        // Another photo's versions never show.
+        assert!(
+            s.recent_history("q", 9)
+                .unwrap()
+                .0
+                .iter()
+                .all(|e| e.json.contains("\"q\""))
+        );
+        assert_eq!(s.recent_history("r", 9).unwrap(), (vec![], false));
     }
 
     #[test]
