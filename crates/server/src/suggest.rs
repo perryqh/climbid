@@ -885,72 +885,66 @@ fn spread_now(
     };
     for (photo, carried) in plans {
         let mut here: Vec<Origin> = Vec::new();
-        // The sidecar as saved now, not as the index last read it.
-        let Some(current) = desk.sidecar(&photo) else {
-            continue;
-        };
+        let mut mine: Vec<Spread> = Vec::new();
         let drawn = |l: &Line| l.points.len() >= 2;
         let unplaced = |l: &Line| {
             carried
                 .iter()
                 .any(|(c, x)| *c == l.climb_uuid && *x == Carried::Unplaced)
         };
-        // Setting every line aside would take the photo out of matching altogether.
-        let keep_unplaced = current.lines.iter().filter(|l| drawn(l)).all(unplaced);
-        let mut lines = Vec::new();
-        for l in current.lines {
-            match carried.iter().find(|(c, _)| *c == l.climb_uuid) {
-                None => lines.push(l),
-                // From the desk: a line that can't follow stays as it is, unflagged.
-                // Photos of one wall from far apart often don't match each other,
-                // and drawing on one shouldn't strip the others.
-                Some((_, Carried::Unplaced)) if !set_aside => {
-                    here.push(origin(&photo, &l.climb_uuid, "own"));
-                    lines.push(l);
-                }
-                Some((_, Carried::Redrawn(new))) => {
-                    here.push(origin(&photo, &l.climb_uuid, "redrawn"));
-                    out.push(Spread {
-                        photo: photo.clone(),
-                        climb: l.climb_uuid.clone(),
-                        what: "redrawn",
-                    });
-                    lines.push(new.clone());
-                }
-                Some((_, Carried::Unplaced)) if keep_unplaced => {
-                    here.push(origin(&photo, &l.climb_uuid, "kept"));
-                    out.push(Spread {
-                        photo: photo.clone(),
-                        climb: l.climb_uuid.clone(),
-                        what: "kept",
-                    });
-                    lines.push(l);
-                }
-                Some((_, Carried::Unplaced)) => {
-                    here.push(origin(&photo, &l.climb_uuid, "set_aside"));
-                    out.push(Spread {
-                        photo: photo.clone(),
-                        climb: l.climb_uuid.clone(),
-                        what: "set_aside",
-                    });
+        // The sidecar as saved now, not as the index last read it, and no other
+        // save until these lines are in.
+        let saved = desk.update_lines(&photo, |current| {
+            let current = current?;
+            // Setting every line aside would take the photo out of matching altogether.
+            let keep_unplaced = current.lines.iter().filter(|l| drawn(l)).all(unplaced);
+            let mut lines = Vec::new();
+            for l in current.lines.iter().cloned() {
+                let spread = |what| Spread {
+                    photo: photo.clone(),
+                    climb: l.climb_uuid.clone(),
+                    what,
+                };
+                match carried.iter().find(|(c, _)| *c == l.climb_uuid) {
+                    None => lines.push(l),
+                    // From the desk: a line that can't follow stays as it is, unflagged.
+                    // Photos of one wall from far apart often don't match each other,
+                    // and drawing on one shouldn't strip the others.
+                    Some((_, Carried::Unplaced)) if !set_aside => {
+                        here.push(origin(&photo, &l.climb_uuid, "own"));
+                        lines.push(l);
+                    }
+                    Some((_, Carried::Redrawn(new))) => {
+                        here.push(origin(&photo, &l.climb_uuid, "redrawn"));
+                        mine.push(spread("redrawn"));
+                        lines.push(new.clone());
+                    }
+                    Some((_, Carried::Unplaced)) if keep_unplaced => {
+                        here.push(origin(&photo, &l.climb_uuid, "kept"));
+                        mine.push(spread("kept"));
+                        lines.push(l);
+                    }
+                    Some((_, Carried::Unplaced)) => {
+                        here.push(origin(&photo, &l.climb_uuid, "set_aside"));
+                        mine.push(spread("set_aside"));
+                    }
                 }
             }
-        }
-        if out.iter().any(|s| s.photo == photo && s.what != "kept") {
-            match desk.save_lines(&photo, lines) {
-                Ok(Ok(_)) => {}
-                Ok(Err(issues)) => {
-                    eprintln!("canonical lines: {photo} refused: {issues:?}");
-                    out.retain(|s| s.photo != photo);
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("canonical lines: {photo}: {e}");
-                    out.retain(|s| s.photo != photo);
-                    continue;
-                }
+            mine.iter().any(|s| s.what != "kept").then_some(lines)
+        });
+        match saved {
+            Ok(None) if here.is_empty() => continue, // no sidecar any more
+            Ok(None) | Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(issues))) => {
+                eprintln!("canonical lines: {photo} refused: {issues:?}");
+                continue;
+            }
+            Err(e) => {
+                eprintln!("canonical lines: {photo}: {e}");
+                continue;
             }
         }
+        out.append(&mut mine);
         origins.append(&mut here);
         eprintln!("canonical lines from {id}: {photo} updated");
     }
@@ -1273,5 +1267,97 @@ mod tests {
         assert!(!s.keeps_photos());
         assert!(s.add(&suggestion("a"), &capture(), b"x").is_err());
         assert!(s.list(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_database_from_before_edits_were_recorded_opens_and_keeps_its_suggestions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let photos = dir.path().join("p");
+        // The table as the first version made it, with one suggestion waiting
+        // and one decided.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE suggestions (
+                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
+                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
+                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
+                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
+                   decided_unix INTEGER, decided_by TEXT);",
+            )
+            .unwrap();
+            let lines = r#"[{"climb_uuid": "local:old-crack", "climb_name": "Old Crack",
+                             "points": [[0.2, 0.9], [0.3, 0.2]]}]"#;
+            for (id, state, by) in [
+                ("old", "pending", None),
+                ("done", "approved", Some("crag@example.com")),
+            ] {
+                conn.execute(
+                    "INSERT INTO suggestions VALUES (?1, 100, 'friend@example.com', 'r1',
+                     'no_match', NULL, ?2, 64, 48, ?3, ?4, NULL, ?5)",
+                    params![
+                        id,
+                        serde_json::to_string(&capture()).unwrap(),
+                        lines,
+                        state,
+                        by
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("old.jpg"), b"\xFF\xD8\xFFo").unwrap();
+
+        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
+        // Old suggestions read back whole, with no record of edits: every line counts.
+        let all = s.list(true).unwrap();
+        assert_eq!(all.len(), 2);
+        for x in &all {
+            assert_eq!(x.edited, None, "{}", x.id);
+            assert_eq!(x.lines.len(), 1);
+            assert_eq!(x.lines[0].climb_name, "Old Crack");
+        }
+        let old = s.pending("old").unwrap().unwrap();
+        assert_eq!(old.edited, None);
+        assert_eq!(old.lines.len(), 1);
+        assert_eq!(old.suggester, "friend@example.com");
+        assert_eq!(
+            s.photo("old").unwrap().as_deref(),
+            Some(&b"\xFF\xD8\xFFo"[..])
+        );
+        // New ones record their edits, an empty list included.
+        let mut new = suggestion("new");
+        new.edited = Some(vec!["local:old-crack".into()]);
+        assert!(s.add(&new, &capture(), b"\xFF\xD8\xFFn").unwrap());
+        assert!(
+            s.add(&suggestion("none"), &capture(), b"\xFF\xD8\xFFe")
+                .unwrap()
+        );
+        assert_eq!(
+            s.pending("new").unwrap().unwrap().edited,
+            Some(vec!["local:old-crack".to_string()])
+        );
+        assert_eq!(s.pending("none").unwrap().unwrap().edited, Some(vec![]));
+        // Deciding an old one still works.
+        assert!(s.decide("old", "crag@example.com", "approved").unwrap());
+        assert!(!photos.join("old.jpg").exists());
+        drop(s);
+
+        // Opening again doesn't add the column twice or lose anything.
+        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        let mut ids: Vec<String> = s.list(true).unwrap().into_iter().map(|x| x.id).collect();
+        ids.sort();
+        assert_eq!(ids, ["done", "new", "none", "old"]);
+        let columns: i64 = s
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'edited'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 1);
     }
 }
