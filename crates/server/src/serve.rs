@@ -2305,4 +2305,35 @@ pub(crate) mod tests {
         assert!(job.await.unwrap(), "warm-up failed");
         assert_eq!(slots.sem.available_permits(), 1, "the slot is given back");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interleaved_saves_of_several_photos_all_land() {
+        let (dir, _, index, slots, _, save, _) = updater(1);
+        let held = slots.sem.clone().try_acquire_owned().unwrap();
+        let ids = ["wall", "other", "lonely"];
+        for (i, id) in ids.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("{id}.jpg")), jpeg(7 + i as u64)).unwrap();
+        }
+        // Each photo saved twice, interleaved, while the slot is busy.
+        for round in 0..2 {
+            for id in ids {
+                let mut sc = sidecar_named(&format!("{id} {round}"));
+                sc.photo.id = id.into();
+                save(id.into(), dir.path().join(format!("{id}.jpg")), sc);
+            }
+        }
+        drop(held);
+        let want = |ix: &RwLock<Index>| {
+            let mut n = names(ix);
+            n.sort();
+            n == ["lonely 1", "other 1", "wall 1"]
+        };
+        for _ in 0..1200 {
+            if want(&index) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(want(&index), "index has {:?}", names(&index));
+    }
 }
