@@ -84,6 +84,8 @@ pub struct Server {
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
+    /// The hour (UTC) crag admins get their daily digest; None: no digest.
+    pub(crate) digest_hour: Option<u32>,
     /// The free-space floor uploads check before writing. Off unless set.
     pub(crate) storage: crate::storage::Storage,
     /// How long kept identify photos and report photos stay (see [`Server::sweep`]).
@@ -142,6 +144,7 @@ impl Server {
             suggestions: None,
             cache: None,
             mailer: None,
+            digest_hour: None,
             storage: crate::storage::Storage::default(),
             retention: crate::storage::Retention::default(),
         })
@@ -245,6 +248,13 @@ impl Server {
             );
         }
         swept
+    }
+
+    /// Sends crag admins a daily digest at `hour` (UTC), when there is a mailer.
+    pub fn with_digest(mut self, hour: u32) -> Result<Self> {
+        anyhow::ensure!(hour < 24, "--digest-hour must be 0 to 23");
+        self.digest_hour = Some(hour);
+        Ok(self)
     }
 
     /// Waits up to `wait` for an identify slot instead of [`SLOT_WAIT`]. Zero
@@ -425,10 +435,7 @@ pub(crate) fn index_updater(
             tokio::task::spawn_blocking(move || {
                 let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
                 if changes.is_latest(&id, n) && ix.replace(&id, None) {
-                    eprintln!(
-                        "index: removed {id}, deleted ({} references)",
-                        ix.references.len()
-                    );
+                    eprintln!("index: removed {id}, deleted ({})", index_summary(&ix));
                 }
             });
         })
@@ -459,9 +466,9 @@ pub(crate) fn index_updater(
                 }
                 if ix.replace(&id, reference) {
                     eprintln!(
-                        "index: {} {id} ({} references)",
+                        "index: {} {id} ({})",
                         if kept { "updated" } else { "removed" },
-                        ix.references.len()
+                        index_summary(&ix)
                     );
                 }
             })
@@ -516,13 +523,8 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         .await
         .with_context(|| format!("listening on {host}:{port}"))?;
     println!(
-        "climbid-engine serve: {} reference photos, {} API key(s), photos {}",
-        server
-            .index
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .references
-            .len(),
+        "climbid-engine serve: {}, {} API key(s), photos {}",
+        index_summary(&server.index.read().unwrap_or_else(|e| e.into_inner())),
         server.key_hashes.len(),
         match &server.keep_dir {
             Some(d) => format!("kept on opt-in in {}", d.display()),
@@ -531,7 +533,9 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
     );
     println!("listening on http://{host}:{port}/v1/identify");
     let server = Arc::new(server);
+    crate::digest::start(&server);
     tokio::spawn(sweep_forever(Arc::downgrade(&server)));
+    warm_up(server.slots.clone());
     // The peer address keys the sign-in limit (see `limit::client_ip`).
     axum::serve(
         listener,
@@ -539,6 +543,50 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// The index's size for the logs: references, and the memory their features
+/// hold, which is what grows toward the unit's memory cap.
+pub(crate) fn index_summary(ix: &Index) -> String {
+    format!(
+        "{} reference photos ({:.1} MB of features)",
+        ix.references.len(),
+        ix.feature_bytes() as f64 / 1e6
+    )
+}
+
+/// Compiles the feature model for every input size in the background, as
+/// background work (identifications go first), so the first photos after a
+/// deploy don't each pay for a compile. Resolves to whether it worked.
+pub(crate) fn warm_up(slots: Slots) -> tokio::task::JoinHandle<bool> {
+    tokio::spawn(async move {
+        let Some(permit) = slots.background().await else {
+            return false;
+        };
+        let started = Instant::now();
+        let done = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            climbid_engine_matcher::xfeat::warm_up()
+        })
+        .await;
+        match done {
+            Ok(Ok(())) => {
+                eprintln!(
+                    "xfeat: models ready in {} ms",
+                    started.elapsed().as_millis()
+                );
+                true
+            }
+            Ok(Err(e)) => {
+                eprintln!("xfeat: warm-up failed: {e:#}");
+                false
+            }
+            Err(e) => {
+                eprintln!("xfeat: warm-up failed: {e}");
+                false
+            }
+        }
+    })
 }
 
 /// Runs the retention sweep at startup and every [`crate::storage::SWEEP_EVERY`],
@@ -2178,5 +2226,35 @@ pub(crate) mod tests {
         assert_eq!(status, StatusCode::OK, "{v}");
         assert_ne!(v["status"], "match", "matched a deleted photo: {v}");
         assert_eq!(st.index.read().unwrap().references.len(), 1);
+    }
+
+    #[test]
+    fn the_index_summary_names_references_and_feature_memory() {
+        let empty = Index { references: vec![] };
+        assert_eq!(
+            index_summary(&empty),
+            "0 reference photos (0.0 MB of features)"
+        );
+        let ix = Index {
+            references: vec![reference("wall", 7, None), reference("other", 99, None)],
+        };
+        let mb = ix.feature_bytes() as f64 / 1e6;
+        assert!(ix.feature_bytes() > 0);
+        assert_eq!(
+            index_summary(&ix),
+            format!("2 reference photos ({mb:.1} MB of features)")
+        );
+    }
+
+    #[tokio::test]
+    async fn warm_up_runs_as_background_work_and_gives_the_slot_back() {
+        let slots = Slots::new(1);
+        let held = slots.sem.clone().try_acquire_owned().unwrap();
+        let job = warm_up(slots.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!job.is_finished(), "warm-up ran without a slot");
+        drop(held);
+        assert!(job.await.unwrap(), "warm-up failed");
+        assert_eq!(slots.sem.available_permits(), 1, "the slot is given back");
     }
 }

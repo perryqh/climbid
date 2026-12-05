@@ -32,6 +32,8 @@ const FILES = {
   '/web/store.js': ['store.js', 'text/javascript'],
   '/web/reference.js': ['reference.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
+  '/web/share.js': ['share.js', 'text/javascript'],
+  '/web/autoshoot.js': ['autoshoot.js', 'text/javascript'],
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/history.js': ['history.js', 'text/javascript'],
   '/web/index.js': ['index.js', 'text/javascript'],
