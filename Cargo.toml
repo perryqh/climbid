@@ -23,3 +23,13 @@ http-body-util = "0.1.5"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 tempfile = "3.27.0"
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+
+# Tests run the real XFeat model and matcher, which are ~50x slower unoptimized:
+# a single desk-rebuild test took ~95 s in debug and timed out under full-suite
+# load. Optimizing dependencies and the matcher keeps tests fast while the
+# server and web crates stay debuggable.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.climbid-engine-matcher]
+opt-level = 3
