@@ -1,7 +1,7 @@
 #cloud-config
 # First boot of the identify server Droplet (Ubuntu 24.04). deploy.sh does the rest.
 package_update: true
-packages: [caddy, ufw, rsync]
+packages: [caddy, ufw, rsync, age, rclone]
 users:
   - default
   - name: climbid-engine

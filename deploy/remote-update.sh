@@ -4,12 +4,19 @@
 #
 # Reads a tar on stdin holding the new server binary and its config:
 #   climbid-engine  climbid-engine.sha256  climbid-engine.service  Caddyfile  Caddyfile.web
-#   climbid-engine-backup.service  climbid-engine-backup.timer  backup.sh  remote-update.sh
+#   climbid-engine-backup.service  climbid-engine-backup.timer  backup.sh  offsite.sh
+#   climbid-engine-alerts.service  climbid-engine-alerts.timer  alerts.sh  remote-update.sh
 # Installs them, restarts, and checks health. If the server doesn't come up
 # healthy it puts the previous binary and config back and exits non-zero.
 #
-# Never touches /srv/climbid-engine: the Droplet holds the master copy of
-# reference photos and annotations, and a deploy ships code only.
+# A deploy ships code only: the Droplet holds the master copy of reference
+# photos and annotations. The one thing it does with the data is guard the
+# databases: with the server stopped, it snapshots every *.db in $DATA (not
+# pack.db, which the server only reads) before the new version starts, because
+# the new version may migrate them and the old one refuses a schema it doesn't
+# know. On rollback the snapshots go back in place, so the old version starts
+# on the data it understands. Writes made by the failed version are lost; it
+# was up only for the health check.
 set -euo pipefail
 umask 022
 
@@ -18,6 +25,8 @@ BIN=/usr/local/bin/climbid-engine
 UNIT=/etc/systemd/system/climbid-engine.service
 PREV=/var/lib/climbid-engine-deploy/prev
 LOCK=/run/climbid-engine-update.lock
+DATA=/srv/climbid-engine
+SVC_USER=climbid-engine
 
 exec 9>"$LOCK"
 flock -n 9 || { echo "another deploy is running" >&2; exit 1; }
@@ -33,6 +42,34 @@ for f in climbid-engine climbid-engine.sha256 climbid-engine.service Caddyfile; 
   [ -f "$NEW/$f" ] || { echo "bundle is missing $f" >&2; exit 1; }
 done
 (cd "$NEW" && sha256sum -c --quiet climbid-engine.sha256)
+
+# Consistent copies of the databases, taken with the old binary while the
+# server is stopped (nothing writes them). Fails if any one can't be copied.
+snapshot_dbs() {
+  rm -rf "$PREV/databases" && mkdir -p "$PREV/databases"
+  for db in "$DATA"/*.db; do
+    [ -f "$db" ] || continue
+    name=$(basename "$db")
+    [ "$name" = pack.db ] && continue
+    "$PREV/climbid-engine" backup-db "$db" "$PREV/databases/$name" >/dev/null || return 1
+  done
+}
+
+# Puts the snapshots back, with the server stopped. Writing into the existing
+# file keeps its owner and mode; the old WAL belongs to the new contents, so it
+# goes. A database the new version created is left: the old one ignores it.
+restore_dbs() {
+  for snap in "$PREV"/databases/*.db; do
+    [ -f "$snap" ] || continue
+    db="$DATA/$(basename "$snap")"
+    rm -f "$db-wal" "$db-shm"
+    if [ -f "$db" ]; then
+      cat "$snap" > "$db"
+    else
+      install -m 640 "$snap" "$db" && chown "$SVC_USER:" "$db"
+    fi
+  done
+}
 
 healthy() {
   for _ in $(seq 60); do
@@ -62,7 +99,7 @@ if [ -f "$NEW/Caddyfile.web" ] && [ -s "$ETC/web-domains" ]; then
   WEB_DOMAIN=$(sed -n 1p "$ETC/web-domains")
   { echo; sed "s/^WEB_DOMAIN /$WEB_DOMAIN /" "$NEW/Caddyfile.web"; } >> /etc/caddy/Caddyfile.new
   sed -n '2,$p' "$ETC/web-domains" | while read -r r; do
-    [ -n "$r" ] && printf '\n%s {\n\tredir https://%s{uri} permanent\n}\n' "$r" "$WEB_DOMAIN"
+    [ -n "$r" ] && printf '\n%s {\n\theader Strict-Transport-Security "max-age=31536000"\n\tredir https://%s{uri} permanent\n}\n' "$r" "$WEB_DOMAIN"
   done >> /etc/caddy/Caddyfile.new
 fi
 if ! caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile >/dev/null 2>&1; then
@@ -72,18 +109,35 @@ if ! caddy validate --config /etc/caddy/Caddyfile.new --adapter caddyfile >/dev/
   exit 1
 fi
 mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile
-for u in climbid-engine-backup.service climbid-engine-backup.timer; do
+for u in climbid-engine-backup.service climbid-engine-backup.timer climbid-engine-alerts.service climbid-engine-alerts.timer; do
   if [ -f "$NEW/$u" ]; then install -m 644 "$NEW/$u" "/etc/systemd/system/$u"; fi
 done
-if [ -f "$NEW/backup.sh" ]; then install -m 755 "$NEW/backup.sh" /usr/local/sbin/climbid-engine-backup; fi
+for s in backup offsite alerts; do
+  if [ -f "$NEW/$s.sh" ]; then install -m 755 "$NEW/$s.sh" "/usr/local/sbin/climbid-engine-$s"; fi
+done
 
 systemctl daemon-reload
 systemctl enable climbid-engine >/dev/null 2>&1
-systemctl restart climbid-engine
+systemctl stop climbid-engine
+if [ -z "$FIRST" ]; then
+  echo "Snapshotting the databases..."
+  if ! snapshot_dbs; then
+    echo "a database couldn't be copied; putting the previous version back" >&2
+    cp -p "$PREV/climbid-engine" "$BIN"
+    cp -p "$PREV/climbid-engine.service" "$UNIT"
+    cp -p "$PREV/Caddyfile" /etc/caddy/Caddyfile
+    systemctl daemon-reload
+    systemctl start climbid-engine
+    exit 1
+  fi
+fi
+systemctl start climbid-engine
 systemctl reload caddy || systemctl restart caddy
 
 if healthy; then
-  if [ -f "$NEW/climbid-engine-backup.timer" ]; then systemctl enable --now climbid-engine-backup.timer >/dev/null 2>&1; fi
+  for t in climbid-engine-backup.timer climbid-engine-alerts.timer; do
+    if [ -f "$NEW/$t" ]; then systemctl enable --now "$t" >/dev/null 2>&1; fi
+  done
   # Update this script last, so a broken copy can't stop the deploy that ships it.
   if [ -f "$NEW/remote-update.sh" ]; then install -m 755 "$NEW/remote-update.sh" /usr/local/sbin/climbid-engine-update; fi
   echo "Deployed $(sha256sum "$BIN" | cut -c1-12); healthy."
@@ -94,11 +148,14 @@ echo "New version is not healthy." >&2
 journalctl -u climbid-engine --no-pager -n 20 >&2 || true
 [ -z "$FIRST" ] || exit 1
 echo "Rolling back." >&2
+systemctl stop climbid-engine
 cp -p "$PREV/climbid-engine" "$BIN"
 cp -p "$PREV/climbid-engine.service" "$UNIT"
 cp -p "$PREV/Caddyfile" /etc/caddy/Caddyfile
+restore_dbs
+echo "Put back the databases as they were before the deploy." >&2
 systemctl daemon-reload
-systemctl restart climbid-engine
+systemctl start climbid-engine
 systemctl reload caddy || systemctl restart caddy
 if healthy; then echo "Rolled back; the previous version is running." >&2; else echo "Rollback is not healthy either; check the Droplet." >&2; fi
 exit 1

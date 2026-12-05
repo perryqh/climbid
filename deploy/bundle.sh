@@ -9,5 +9,5 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 cp "$BIN" "$STAGE/climbid-engine"
 (cd "$STAGE" && sha256sum climbid-engine > climbid-engine.sha256)
-cp "$HERE"/{climbid-engine.service,Caddyfile,Caddyfile.web,climbid-engine-backup.service,climbid-engine-backup.timer,backup.sh,remote-update.sh} "$STAGE/"
+cp "$HERE"/{climbid-engine.service,Caddyfile,Caddyfile.web,climbid-engine-backup.service,climbid-engine-backup.timer,backup.sh,offsite.sh,climbid-engine-alerts.service,climbid-engine-alerts.timer,alerts.sh,remote-update.sh} "$STAGE/"
 tar -c -C "$STAGE" .
