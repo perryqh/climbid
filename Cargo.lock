@@ -427,6 +427,7 @@ dependencies = [
  "climbid-engine-topo",
  "image",
  "imageproc",
+ "matrixmultiply",
  "nalgebra",
  "serde",
  "serde_json",
