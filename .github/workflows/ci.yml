@@ -10,12 +10,19 @@ on:
 permissions:
   contents: read
 
+# Jobs run on the home runner (label climbid-home; deploy/runner/setup-runner.sh)
+# unless the repo variable CI_RUNNER is `github`, which puts them back on
+# GitHub-hosted Ubuntu. See docs/home-runner.md. The home runner keeps
+# CARGO_TARGET_DIR between jobs, so paths below use ${CARGO_TARGET_DIR:-target}.
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # Never run a fork's pull request on the home runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-24.04' || 'climbid-home' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,11 +30,21 @@ jobs:
       # pinned version with clippy and rustfmt.
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
+      # The home runner keeps its build folder, so it needs no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       # age for the off-site backup tests; Ubuntu's caddy, the Droplet's
       # version, to check the rendered Caddyfile for real.
       - name: Install age and caddy
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update -q && sudo apt-get install -y -q age caddy && sudo systemctl stop caddy || true
+      # The home runner has no sudo; setup-runner.sh installed these.
+      - name: Check age and caddy
+        if: runner.environment == 'self-hosted'
+        run: |
+          for c in age age-keygen caddy; do
+            command -v "$c" >/dev/null || { echo "::error::$c is missing on the home runner; run deploy/runner/setup-runner.sh again"; exit 1; }
+          done
       - name: Deploy script tests
         env:
           CADDY_VALIDATE: "1"
@@ -36,6 +53,7 @@ jobs:
           deploy/test_pull.sh
           deploy/test_offsite.sh
           deploy/test_alerts.sh
+          deploy/runner/test_setup_runner.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -47,20 +65,23 @@ jobs:
       - name: Restore drill
         run: |
           cargo build -p climbid-engine --locked
-          deploy/test_restore.sh target/debug/climbid-engine
+          deploy/test_restore.sh "${CARGO_TARGET_DIR:-target}/debug/climbid-engine"
 
   # Known vulnerabilities (RustSec), licenses, and crate sources (deny.toml).
   dependencies:
-    runs-on: ubuntu-latest
+    # Never run a fork's pull request on the home runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-24.04' || 'climbid-home' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: cargo-deny
       # From crates.io, so no third-party action; rust-cache keeps the binary.
       - name: Install cargo-deny
-        run: command -v cargo-deny || cargo install cargo-deny --locked --version 0.22.3
+        run: cargo deny --version | grep -qF ' 0.22.3' || cargo install cargo-deny --locked --version 0.22.3 --force
       - name: cargo deny
         run: cargo deny --locked check advisories licenses sources bans
 
@@ -68,7 +89,9 @@ jobs:
   # when one drifts from climbid-data's main: run scripts/check_contracts.sh
   # --update in a PR. The other contracts are owned here.
   contracts:
-    runs-on: ubuntu-latest
+    # Never run a fork's pull request on the home runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-24.04' || 'climbid-home' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -79,14 +102,21 @@ jobs:
   # landscape layout, finger and pen drawing, naming, deleting and restoring
   # photos. The server is faked in the tests.
   desk-browser:
-    runs-on: ubuntu-latest
+    # Never run a fork's pull request on the home runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-24.04' || 'climbid-home' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The home runner already has Chromium's system libraries (and no sudo),
+      # and keeps the browser download between runs.
       - name: Install Playwright and Chromium
+        env:
+          WITH_DEPS: ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }}
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0
-          npx playwright install --with-deps chromium
+          # shellcheck disable=SC2086 # empty on the home runner
+          npx playwright install $WITH_DEPS chromium
       - name: Desk touch tests
         run: node crates/server/web/tests/desk_touch.cjs
       - name: Desk photo name, delete and restore tests
