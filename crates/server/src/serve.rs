@@ -630,7 +630,10 @@ pub fn app(server: Arc<Server>) -> Router {
     Router::new()
         .route(
             "/v1/health",
-            get(|| async { Json(serde_json::json!({ "status": "ok" })) }),
+            // The short commit lets a deploy confirm which build is live.
+            get(|| async {
+                Json(serde_json::json!({ "status": "ok", "commit": crate::short_commit() }))
+            }),
         )
         .route("/v1/identify", post(identify_handler))
         .merge(crate::web::routes())
@@ -1419,7 +1422,22 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&bytes[..], br#"{"status":"ok"}"#);
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "status": "ok", "commit": crate::short_commit() })
+        );
+        // Local and test builds aren't stamped.
+        assert_eq!(v["commit"], "dev");
+        let text = include_str!("../../../contracts/identify-v1.yaml");
+        let mut doc: serde_json::Value = serde_norway::from_str(text).unwrap();
+        doc["$ref"] =
+            "#/paths/~1v1~1health/get/responses/200/content/application~1json/schema".into();
+        let check = jsonschema::draft202012::new(&doc).unwrap();
+        assert!(
+            check.is_valid(&v),
+            "/v1/health doesn't fit the contract: {v}"
+        );
     }
 
     #[tokio::test]

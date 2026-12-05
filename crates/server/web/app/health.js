@@ -30,11 +30,16 @@ function ago(s) {
   return `${m} min`;
 }
 
-function live(l) {
+function live(l, now) {
   const parts = [`Up ${ago(l.uptime_s)}`, `${l.references} reference photo${l.references === 1 ? "" : "s"} with lines`];
   if (l.desk_photos != null) parts.push(`${l.desk_photos} on the desk`);
   parts.push(`${l.slots_free} identify slot${l.slots_free === 1 ? "" : "s"} free`);
   if (l.memory_mb != null) parts.push(`${l.memory_mb} MB memory`);
+  // Which build is running: the commit, and how long ago it was built.
+  if (l.commit) {
+    const built = l.built_unix ? `, built ${ago(Math.max(0, now - l.built_unix))} ago` : "";
+    parts.push(`build ${l.commit.slice(0, 12)}${built}`);
+  }
   return parts.join(" · ");
 }
 
@@ -124,7 +129,7 @@ async function main() {
   if (!me) return;
   try {
     const data = await climbid.call("/web/health");
-    document.getElementById("live").textContent = live(data.live);
+    document.getElementById("live").textContent = live(data.live, data.now_unix);
     windows(data);
     times(data);
     days(data);

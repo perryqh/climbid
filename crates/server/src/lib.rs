@@ -33,3 +33,17 @@ pub mod storage;
 pub mod suggest;
 pub mod waitlist;
 pub mod web;
+
+/// The commit this binary was built from (the CI build stamps it; `dev` otherwise).
+pub const BUILD_COMMIT: &str = env!("CLIMBID_COMMIT_STAMP");
+
+/// When this binary was built, in Unix seconds (0 for local builds).
+pub const BUILD_UNIX: i64 = match i64::from_str_radix(env!("CLIMBID_BUILD_UNIX_STAMP"), 10) {
+    Ok(v) => v,
+    Err(_) => 0,
+};
+
+/// The first 12 characters of [`BUILD_COMMIT`], as `/v1/health` shows it.
+pub fn short_commit() -> &'static str {
+    &BUILD_COMMIT[..BUILD_COMMIT.len().min(12)]
+}

@@ -98,7 +98,7 @@ function health() {
         { area_uuid: PEDESTAL, name: null, weeks: [0, 0, 0, 0, 0, 0, 0, 1], total: 1 },
       ],
     },
-    live: { started_unix: NOW - 3 * 3600, uptime_s: 3 * 3600 + 120, references: 142, desk_photos: 230, slots_free: 1, memory_mb: 310 },
+    live: { started_unix: NOW - 3 * 3600, uptime_s: 3 * 3600 + 120, references: 142, desk_photos: 230, slots_free: 1, memory_mb: 310, commit: '0123456789abcdef0123456789abcdef01234567', built_unix: NOW - 26 * 3600 },
   };
 }
 
@@ -282,7 +282,7 @@ const tests = {
   async superAdminSeesTheHealthTables(browser) {
     const page = await open(browser, '/health', { me: SUPER });
     await page.waitForSelector('#windows tbody tr');
-    assert.equal(await page.textContent('#live'), 'Up 3 h 2 min · 142 reference photos with lines · 230 on the desk · 1 identify slot free · 310 MB memory');
+    assert.equal(await page.textContent('#live'), 'Up 3 h 2 min · 142 reference photos with lines · 230 on the desk · 1 identify slot free · 310 MB memory · build 0123456789ab, built 1 d 2 h ago');
     const rows = await page.$$eval('#windows tbody tr', (trs) => trs.map((tr) => [...tr.children].map((c) => c.textContent)));
     assert.equal(rows.length, 10);
     assert.deepEqual(rows[0], ['Asked', '3', '40', '300']);
@@ -324,6 +324,16 @@ const tests = {
     await p2.waitForSelector('#windows tbody tr');
     assert.equal(await p2.locator('#reports-section').isVisible(), false, 'reports off on this server');
     await p2.close();
+  },
+
+  async aLocalBuildSaysDevWithNoBuildTime(browser) {
+    const local = health();
+    local.live.commit = 'dev';
+    local.live.built_unix = 0;
+    const page = await open(browser, '/health', { me: SUPER, hl: local });
+    await page.waitForSelector('#windows tbody tr');
+    assert.ok((await page.textContent('#live')).endsWith('310 MB memory · build dev'));
+    await page.close();
   },
 
   async onlySuperAdminsStayOnHealth(browser) {
