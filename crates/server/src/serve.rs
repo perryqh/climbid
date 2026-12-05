@@ -84,6 +84,8 @@ pub struct Server {
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
+    /// The hour (UTC) crag admins get their daily digest; None: no digest.
+    pub(crate) digest_hour: Option<u32>,
     /// The free-space floor uploads check before writing. Off unless set.
     pub(crate) storage: crate::storage::Storage,
     /// How long kept identify photos and report photos stay (see [`Server::sweep`]).
@@ -142,6 +144,7 @@ impl Server {
             suggestions: None,
             cache: None,
             mailer: None,
+            digest_hour: None,
             storage: crate::storage::Storage::default(),
             retention: crate::storage::Retention::default(),
         })
@@ -245,6 +248,13 @@ impl Server {
             );
         }
         swept
+    }
+
+    /// Sends crag admins a daily digest at `hour` (UTC), when there is a mailer.
+    pub fn with_digest(mut self, hour: u32) -> Result<Self> {
+        anyhow::ensure!(hour < 24, "--digest-hour must be 0 to 23");
+        self.digest_hour = Some(hour);
+        Ok(self)
     }
 
     /// Waits up to `wait` for an identify slot instead of [`SLOT_WAIT`]. Zero
@@ -523,6 +533,7 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
     );
     println!("listening on http://{host}:{port}/v1/identify");
     let server = Arc::new(server);
+    crate::digest::start(&server);
     tokio::spawn(sweep_forever(Arc::downgrade(&server)));
     warm_up(server.slots.clone());
     // The peer address keys the sign-in limit (see `limit::client_ip`).

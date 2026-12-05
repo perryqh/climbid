@@ -93,6 +93,8 @@ jobs:
         run: node crates/server/web/tests/desk_photos.cjs
       - name: Desk line origins and climb finder tests
         run: node crates/server/web/tests/desk_origins.cjs
+      - name: Desk stale saves and earlier versions tests
+        run: node crates/server/web/tests/desk_versions.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests

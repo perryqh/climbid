@@ -11,6 +11,7 @@
 //! - [`suggest`]: lines suggested by everyone, and canonical lines.
 //! - [`reports`]: problem reports from climbers.
 //! - [`waitlist`]: the waiting list and crag admin requests.
+//! - [`digest`]: the daily email to crag admins.
 //! - [`limit`]: rate limits.
 //! - [`storage`]: the free-space floor for uploads, and photo retention.
 
@@ -18,6 +19,7 @@ pub mod admin;
 pub mod auth;
 pub mod capture;
 pub mod desk;
+pub mod digest;
 pub mod email_link;
 pub mod invites;
 pub mod limit;

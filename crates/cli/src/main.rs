@@ -168,6 +168,15 @@ enum Command {
         /// Who sign-in emails come from, on a domain verified at Resend.
         #[arg(long, default_value = "ClimbID <signin@climbid.app>")]
         mail_from: String,
+        /// Hour (UTC, 0 to 23) crag admins get a daily email about new suggested
+        /// lines and reports in their crags; needs --mail-api-key-file. Each can
+        /// turn it off. Pass --no-digest to send none.
+        #[arg(long, default_value_t = climbid_engine_server::digest::DEFAULT_HOUR_UTC,
+              value_parser = clap::value_parser!(u32).range(0..24))]
+        digest_hour: u32,
+        /// Send no daily digest emails.
+        #[arg(long)]
+        no_digest: bool,
         /// SQLite file holding invited people, their roles and sign-in sessions.
         #[arg(long, default_value = "accounts.db")]
         accounts_db: PathBuf,
@@ -387,6 +396,8 @@ fn main() -> anyhow::Result<()> {
             allowed_emails,
             mail_api_key_file,
             mail_from,
+            digest_hour,
+            no_digest,
             editors,
             web_origin,
             pack,
@@ -534,12 +545,17 @@ fn main() -> anyhow::Result<()> {
                     let server = match &mail_api_key_file {
                         Some(f) => {
                             println!("email sign-in links on, from {mail_from}");
-                            server.with_mailer(std::sync::Arc::new(
+                            let server = server.with_mailer(std::sync::Arc::new(
                                 climbid_engine_server::email_link::Resend::from_key_file(
                                     f,
                                     mail_from.clone(),
                                 )?,
-                            ))?
+                            ))?;
+                            if no_digest {
+                                server
+                            } else {
+                                server.with_digest(digest_hour)?
+                            }
                         }
                         None => server,
                     };

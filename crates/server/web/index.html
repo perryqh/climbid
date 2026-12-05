@@ -71,6 +71,13 @@
       <button id="mask-clear">Clear mask</button>
     </div>
 
+    <details class="desk-only" id="history">
+      <summary>Earlier versions</summary>
+      <p class="muted">Each save keeps the version it replaced. Pick one to put its lines back, then Save to restore it, or Undo.</p>
+      <ol id="history-list"></ol>
+      <p id="history-more" class="muted" hidden>Older versions are kept too; only the newest are listed.</p>
+    </details>
+
     <div class="desk-only" id="finder">
       <h2>Find a climb's lines</h2>
       <input id="find-climb" type="search" placeholder="Climb name" autocomplete="off">

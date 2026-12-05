@@ -175,6 +175,12 @@ impl Suggestions {
         if !has_edited {
             conn.execute_batch("ALTER TABLE suggestions ADD COLUMN edited TEXT;")?;
         }
+        // A claim left behind by a restart mid-approval: waiting again. Applying
+        // is safe to repeat (the photo is saved by content, the lines replaced).
+        conn.execute(
+            "UPDATE suggestions SET state = 'pending', decided_by = NULL WHERE state = 'applying'",
+            [],
+        )?;
         Ok(Self {
             db: Mutex::new(conn),
             photos,
@@ -281,13 +287,14 @@ impl Suggestions {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// A pending suggestion's capture details and lines.
+    /// A pending suggestion's capture details and lines (also while it's being
+    /// approved, so a second decision gets a conflict rather than "not found").
     fn pending(&self, id: &str) -> Result<Option<Pending>> {
         let row: Option<(String, String, Option<String>, String)> = self
             .conn()
             .query_row(
                 "SELECT capture, lines, edited, suggester FROM suggestions
-                 WHERE id = ?1 AND state = 'pending'",
+                 WHERE id = ?1 AND state IN ('pending', 'applying')",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
@@ -303,12 +310,12 @@ impl Suggestions {
         }))
     }
 
-    /// The photo of a pending suggestion.
+    /// The photo of a pending suggestion, or of one being approved right now.
     pub fn photo(&self, id: &str) -> Result<Option<Vec<u8>>> {
         let pending: Option<String> = self
             .conn()
             .query_row(
-                "SELECT id FROM suggestions WHERE id = ?1 AND state = 'pending'",
+                "SELECT id FROM suggestions WHERE id = ?1 AND state IN ('pending', 'applying')",
                 [id],
                 |r| r.get(0),
             )
@@ -354,13 +361,47 @@ impl Suggestions {
         Ok(pending.len())
     }
 
-    /// Records the decision and deletes the pending photo: an approved one now
-    /// lives with the reference photos, a rejected one isn't kept at all.
-    fn decide(&self, id: &str, by: &str, state: &str) -> Result<bool> {
+    /// Claims a pending suggestion for approval, so nobody else can approve or
+    /// reject it while its lines are applied. False when it isn't pending (already
+    /// decided, or another admin got there first). Follow with [`Self::approved`]
+    /// or, if applying failed, [`Self::release`].
+    pub(crate) fn claim(&self, id: &str, by: &str) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE suggestions SET state = 'applying', decided_by = ?2
+             WHERE id = ?1 AND state = 'pending'",
+            params![id, by],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Puts a claimed suggestion back to waiting, after applying it failed.
+    pub(crate) fn release(&self, id: &str) -> Result<bool> {
+        let n = self.conn().execute(
+            "UPDATE suggestions SET state = 'pending', decided_by = NULL
+             WHERE id = ?1 AND state = 'applying'",
+            [id],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Records the approval of a claimed suggestion and deletes its pending photo,
+    /// which now lives with the reference photos.
+    fn approved(&self, id: &str, by: &str) -> Result<bool> {
+        self.decide_from(id, by, "approved", "applying")
+    }
+
+    /// Rejects a pending suggestion and deletes its photo. False when it isn't
+    /// pending, including while someone is approving it.
+    fn reject(&self, id: &str, by: &str) -> Result<bool> {
+        self.decide_from(id, by, "rejected", "pending")
+    }
+
+    /// Records the decision and deletes the pending photo.
+    fn decide_from(&self, id: &str, by: &str, state: &str, from: &str) -> Result<bool> {
         let n = self.conn().execute(
             "UPDATE suggestions SET state = ?2, decided_unix = ?3, decided_by = ?4
-             WHERE id = ?1 AND state = 'pending'",
-            params![id, state, now_unix(), by],
+             WHERE id = ?1 AND state = ?5",
+            params![id, state, now_unix(), by, from],
         )?;
         if n == 1
             && let Some(path) = self.photo_path(id)
@@ -1147,11 +1188,22 @@ async fn list(
     };
     let who = editor(&st, &headers, false)?;
     let all = q.is_ok_and(|Query(q)| q.all);
-    let mut out = suggestions.list(all).map_err(ApiError::internal)?;
-    // Only the ones for their crags.
+    let out = for_crags(&st, suggestions, &who, all).map_err(ApiError::internal)?;
+    Ok(no_store(Json(ListOut { suggestions: out }).into_response()))
+}
+
+/// The suggestions for walls in `who`'s crags (decided ones too when `all`),
+/// newest first, with their wall's name. The review list and the daily digest.
+pub(crate) fn for_crags(
+    st: &Server,
+    suggestions: &Suggestions,
+    who: &crate::auth::Who,
+    all: bool,
+) -> Result<Vec<Suggestion>> {
+    let mut out = suggestions.list(all)?;
     out.retain(|s| {
-        let area = area_of(&st, s.area_uuid.as_deref(), &s.lines, s.gps);
-        in_crags(&st, &who, area.as_deref())
+        let area = area_of(st, s.area_uuid.as_deref(), &s.lines, s.gps);
+        in_crags(st, who, area.as_deref())
     });
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         for s in &mut out {
@@ -1162,7 +1214,7 @@ async fn list(
                 .map(|a| a.name.clone());
         }
     }
-    Ok(no_store(Json(ListOut { suggestions: out }).into_response()))
+    Ok(out)
 }
 
 async fn photo(
@@ -1189,6 +1241,31 @@ async fn photo(
     Ok(r)
 }
 
+/// An approval in progress. Dropped without [`Claim::keep`] (an error, or the
+/// request going away mid-apply), it puts the suggestion back to waiting so it
+/// can be approved again.
+struct Claim<'a> {
+    suggestions: &'a Suggestions,
+    id: &'a str,
+    done: bool,
+}
+
+impl Claim<'_> {
+    fn keep(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if !self.done
+            && let Err(e) = self.suggestions.release(self.id)
+        {
+            eprintln!("suggest {}: releasing the claim: {e:#}", self.id);
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Decided {
     id: String,
@@ -1206,6 +1283,18 @@ async fn approve(
     let who = editor(&st, &headers, true)?;
     let pending = pending_for(&st, suggestions, &who, &id)?;
     let by = who.email;
+    // Claim it first: a second approve, or a reject, that arrives while this one
+    // applies is refused rather than racing it.
+    if !suggestions.claim(&id, &by).map_err(ApiError::internal)? {
+        return Err(ApiError::conflict(
+            "someone else is deciding this suggestion; reload the list",
+        ));
+    }
+    let claim = Claim {
+        suggestions,
+        id: &id,
+        done: false,
+    };
     let photo = suggestions
         .photo(&id)
         .map_err(ApiError::internal)?
@@ -1218,11 +1307,15 @@ async fn approve(
         Some(&by),
     );
     apply(&st, pending.capture, photo, pending.lines).await?;
+    if !suggestions.approved(&id, &by).map_err(ApiError::internal)? {
+        // Only a restart can take a claim away, and that ends this request too.
+        return Err(ApiError::internal(anyhow::anyhow!(
+            "suggestion {id} lost its claim while being approved"
+        )));
+    }
+    claim.keep();
     record_origins(&st, &record);
     spread_edited(&st, &id, pending.edited);
-    suggestions
-        .decide(&id, &by, "approved")
-        .map_err(ApiError::internal)?;
     eprintln!("suggest {id}: approved");
     Ok(Json(Decided {
         id,
@@ -1242,10 +1335,12 @@ async fn reject(
     let who = editor(&st, &headers, true)?;
     pending_for(&st, suggestions, &who, &id)?;
     if !suggestions
-        .decide(&id, &who.email, "rejected")
+        .reject(&id, &who.email)
         .map_err(ApiError::internal)?
     {
-        return Err(ApiError::not_found("no pending suggestion"));
+        return Err(ApiError::conflict(
+            "someone else is deciding this suggestion; reload the list",
+        ));
     }
     eprintln!("suggest {id}: rejected, photo deleted");
     Ok(Json(Decided {
@@ -1324,7 +1419,7 @@ mod tests {
             Added::New
         );
         // Once one is decided (either way), there's room again.
-        assert!(s.decide("s0", "crag@example.com", "rejected").unwrap());
+        assert!(s.reject("s0", "crag@example.com").unwrap());
         assert_eq!(
             s.add(&suggestion("one-more"), &capture(), b"\xFF\xD8\xFFa")
                 .unwrap(),
@@ -1359,8 +1454,10 @@ mod tests {
         );
         assert!(s.pending("a").unwrap().is_some());
 
-        assert!(s.decide("a", "crag@example.com", "rejected").unwrap());
-        assert!(!s.decide("a", "crag@example.com", "approved").unwrap());
+        assert!(s.reject("a", "crag@example.com").unwrap());
+        assert!(!s.reject("a", "crag@example.com").unwrap());
+        assert!(!s.claim("a", "crag@example.com").unwrap());
+        assert!(!s.approved("a", "crag@example.com").unwrap());
         assert!(!photos.join("a.jpg").exists());
         assert_eq!(s.photo("a").unwrap(), None);
         assert!(s.pending("a").unwrap().is_none());
@@ -1457,7 +1554,8 @@ mod tests {
         );
         assert_eq!(s.pending("none").unwrap().unwrap().edited, Some(vec![]));
         // Deciding an old one still works.
-        assert!(s.decide("old", "crag@example.com", "approved").unwrap());
+        assert!(s.claim("old", "crag@example.com").unwrap());
+        assert!(s.approved("old", "crag@example.com").unwrap());
         assert!(!photos.join("old.jpg").exists());
         drop(s);
 
@@ -1475,5 +1573,121 @@ mod tests {
             )
             .unwrap();
         assert_eq!(columns, 1);
+    }
+
+    #[test]
+    fn a_claimed_suggestion_cant_be_claimed_or_rejected_until_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("p");
+        let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
+        assert_eq!(
+            s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::New
+        );
+
+        // Approval without a claim records nothing.
+        assert!(!s.approved("a", "one@example.com").unwrap());
+        assert!(s.claim("a", "one@example.com").unwrap());
+        // A second admin can neither claim nor reject it now...
+        assert!(!s.claim("a", "two@example.com").unwrap());
+        assert!(!s.reject("a", "two@example.com").unwrap());
+        // ...but the photo and lines stay readable while it is applied,
+        assert!(s.photo("a").unwrap().is_some());
+        assert!(s.pending("a").unwrap().is_some());
+        // and it drops out of the waiting list.
+        assert!(s.list(false).unwrap().is_empty());
+        assert_eq!(s.list(true).unwrap()[0].state, "applying");
+
+        // Applying failed: back to waiting, photo kept, anyone may decide.
+        assert!(s.release("a").unwrap());
+        assert!(!s.release("a").unwrap());
+        let waiting = s.list(false).unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].decided_by, None);
+        assert!(photos.join("a.jpg").is_file());
+        assert!(!s.approved("a", "one@example.com").unwrap());
+
+        // Claimed again and approved: the photo moves out, nothing more to decide.
+        assert!(s.claim("a", "two@example.com").unwrap());
+        assert!(s.approved("a", "two@example.com").unwrap());
+        assert!(!s.approved("a", "two@example.com").unwrap());
+        assert!(!s.release("a").unwrap());
+        assert!(!s.reject("a", "one@example.com").unwrap());
+        assert!(!photos.join("a.jpg").exists());
+        let a = &s.list(true).unwrap()[0];
+        assert_eq!(a.state, "approved");
+        assert_eq!(a.decided_by.as_deref(), Some("two@example.com"));
+    }
+
+    #[test]
+    fn a_claim_left_by_a_restart_is_waiting_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let photos = dir.path().join("p");
+        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
+        assert_eq!(
+            s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::New
+        );
+        assert_eq!(
+            s.add(&suggestion("b"), &capture(), b"\xFF\xD8\xFFb")
+                .unwrap(),
+            Added::New
+        );
+        assert!(s.claim("a", "one@example.com").unwrap());
+        assert!(s.reject("b", "one@example.com").unwrap());
+        drop(s);
+
+        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        let all = s.list(true).unwrap();
+        let state = |id: &str| all.iter().find(|x| x.id == id).unwrap().state.clone();
+        assert_eq!(state("a"), "pending");
+        assert_eq!(state("b"), "rejected", "decided ones stay decided");
+        assert_eq!(all.iter().find(|x| x.id == "a").unwrap().decided_by, None);
+        assert!(s.claim("a", "two@example.com").unwrap());
+    }
+
+    #[test]
+    fn dropping_a_claim_without_keeping_it_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Suggestions::open(&dir.path().join("s.db"), Some(dir.path().join("p"))).unwrap();
+        assert_eq!(
+            s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::New
+        );
+        assert_eq!(
+            s.add(&suggestion("b"), &capture(), b"\xFF\xD8\xFFb")
+                .unwrap(),
+            Added::New
+        );
+
+        assert!(s.claim("a", "one@example.com").unwrap());
+        drop(Claim {
+            suggestions: &s,
+            id: "a",
+            done: false,
+        });
+        assert!(s.claim("a", "two@example.com").unwrap(), "released on drop");
+
+        assert!(s.claim("b", "one@example.com").unwrap());
+        assert!(s.approved("b", "one@example.com").unwrap());
+        Claim {
+            suggestions: &s,
+            id: "b",
+            done: false,
+        }
+        .keep();
+        assert_eq!(
+            s.list(true)
+                .unwrap()
+                .iter()
+                .find(|x| x.id == "b")
+                .unwrap()
+                .state,
+            "approved"
+        );
     }
 }
