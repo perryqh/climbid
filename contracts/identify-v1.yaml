@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 2.1.0
+  version: 2.2.0
   description: |
     Authentication: a static API key, sent as `Authorization: Bearer <key>`.
     The API serves scripts and the accuracy eval; climbers identify through the
@@ -166,6 +166,10 @@ paths:
                 required: [status]
                 properties:
                   status: { type: string, const: ok }
+                  commit:
+                    type: string
+                    description: First 12 characters of the commit the server was built from, or `dev` for a local build. Added in 2.2.0.
+                    pattern: "^([0-9a-f]{1,12}|dev)$"
 components:
   securitySchemes:
     apiKey:

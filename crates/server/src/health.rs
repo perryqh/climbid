@@ -412,6 +412,10 @@ pub struct Live {
     pub slots_free: usize,
     /// The server process's resident memory, where the system says (Linux).
     pub memory_mb: Option<u64>,
+    /// The commit this binary was built from (`dev` for local builds).
+    pub commit: &'static str,
+    /// When it was built (0 for local builds).
+    pub built_unix: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -579,6 +583,8 @@ pub(crate) fn build(st: &Server, now: i64) -> Result<HealthOut> {
             desk_photos: st.desk.as_ref().map(|d| d.photo_count()),
             slots_free: st.slots.sem.available_permits(),
             memory_mb: memory_mb(),
+            commit: crate::BUILD_COMMIT,
+            built_unix: crate::BUILD_UNIX,
         },
     })
 }

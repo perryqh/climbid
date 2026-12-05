@@ -33,6 +33,7 @@ case "$(basename "$ENGINE")" in docker) USER_ARGS=(--user "$(id -u):$(id -g)" -e
   -v "$CACHE/registry:/usr/local/cargo/registry" \
   -v "$CACHE/git:/usr/local/cargo/git" \
   -e CARGO_TARGET_DIR=/target -e RUSTUP_TOOLCHAIN="$RUST" -e CARGO_TERM_COLOR \
+  -e CLIMBID_COMMIT -e CLIMBID_BUILD_UNIX \
   -w /src "$IMAGE" \
   cargo build --release -p climbid-engine --locked
 cp "$CACHE/target/release/climbid-engine" "$OUT"
