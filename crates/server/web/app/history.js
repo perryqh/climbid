@@ -50,8 +50,11 @@ async function renderDetail(id) {
     new Date(e.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   document.getElementById("shot").src = objectUrl(e.blob);
   drawAnswer(e.resp, document.getElementById("lines"), document.getElementById("climbs"));
+  addSendToggles(e.resp, document.getElementById("climbs"));
   const slot = document.getElementById("report-slot");
-  slot.replaceChildren(linesButton(e));
+  slot.replaceChildren();
+  if (e.resp.climbs.length) slot.append(shareButton(e));
+  slot.append(linesButton(e));
   if (e.resp.status !== "no_coverage") slot.append(reportButton(e, slot));
   else slot.append(coverageLink(e));
   document.getElementById("forget").onclick = async () => {

@@ -7,7 +7,7 @@ use crate::auth::Crags;
 use anyhow::{Context, Result};
 use axum::Extension;
 use axum::extract::{Path as UrlPath, Query, State as AxState};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -484,6 +484,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/climbs"), get(search_climbs))
         .route(&at("/api/climbs/all"), get(all_climbs))
         .route(&at("/api/photos/{id}/origins"), get(photo_origins))
+        .route(&at("/api/photos/{id}/history"), get(photo_history))
         .route(&at("/api/lines"), get(find_lines))
         .route(&at("/api/lines/{climb}"), get(climb_lines))
         .with_state(state)
@@ -631,39 +632,103 @@ struct AnnotationOut {
     /// False when no sidecar exists yet and this is a fresh template.
     saved: bool,
     issues: Vec<Issue>,
+    /// The saved version this is (None: nothing saved yet). The page sends it
+    /// back with its save, so a save over someone else's newer one is refused.
+    version: Option<String>,
+}
+
+/// A saved sidecar's version: a short hash of its stored text. Every save stamps
+/// a new time, so two saves never share one.
+pub fn version_of(json: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(json.as_bytes());
+    hash[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The version a save was made from, from its headers: `If-Match: "<version>"`,
+/// or `If-None-Match: *` for a photo that had no lines saved. No header (an older
+/// page, a script): saved whatever is there, as before.
+#[derive(Debug, PartialEq)]
+enum Base {
+    Any,
+    Nothing,
+    Version(String),
+}
+
+impl Base {
+    fn from_headers(h: &HeaderMap) -> Self {
+        let text = |name| {
+            h.get(name)
+                .and_then(|v: &HeaderValue| v.to_str().ok())
+                .map(str::trim)
+        };
+        if let Some(v) = text(header::IF_MATCH) {
+            let v = v.strip_prefix("W/").unwrap_or(v).trim_matches('"');
+            if v != "*" {
+                return Base::Version(v.to_string());
+            }
+        }
+        if text(header::IF_NONE_MATCH) == Some("*") {
+            return Base::Nothing;
+        }
+        Base::Any
+    }
+
+    fn allows(&self, current: Option<&str>) -> bool {
+        match self {
+            Base::Any => true,
+            Base::Nothing => current.is_none(),
+            Base::Version(v) => current.is_some_and(|c| version_of(c) == *v),
+        }
+    }
+}
+
+fn etag(version: &str) -> HeaderValue {
+    HeaderValue::from_str(&format!("\"{version}\"")).expect("hex is a valid header")
 }
 
 async fn get_annotation(
     AxState(st): Shared,
     scope: Option<Extension<Scope>>,
     UrlPath(id): UrlPath<String>,
-) -> Result<Json<AnnotationOut>, ApiError> {
+) -> Result<Response, ApiError> {
     let entry = &st.entry_in(&id, &crags(scope))?;
     let facts = st.facts(entry)?;
-    match st.read_sidecar(&id) {
-        Ok(Some(sidecar)) => {
-            let ctx = validate::Context {
-                file_stem: Some(&id),
-                photo: Some(&facts),
-                pack: st.pack.as_ref(),
-            };
-            let issues = validate::validate(&sidecar, &ctx);
-            Ok(Json(AnnotationOut {
-                sidecar,
-                saved: true,
-                issues,
-            }))
-        }
-        Ok(None) => Ok(Json(AnnotationOut {
+    let text = st
+        .store
+        .sidecar_json(&id)
+        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    let Some(text) = text else {
+        return Ok(Json(AnnotationOut {
             sidecar: folder::template(entry, &facts),
             saved: false,
             issues: vec![],
-        })),
-        Err(e) => Err(ApiError(
+            version: None,
+        })
+        .into_response());
+    };
+    let sidecar = Sidecar::from_json(&text).map_err(|e| {
+        ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("existing sidecar can't be read: {e}"),
-        )),
-    }
+        )
+    })?;
+    let ctx = validate::Context {
+        file_stem: Some(&id),
+        photo: Some(&facts),
+        pack: st.pack.as_ref(),
+    };
+    let issues = validate::validate(&sidecar, &ctx);
+    let version = version_of(&text);
+    let mut r = Json(AnnotationOut {
+        sidecar,
+        saved: true,
+        issues,
+        version: Some(version.clone()),
+    })
+    .into_response();
+    r.headers_mut().insert(header::ETAG, etag(&version));
+    Ok(r)
 }
 
 #[derive(Serialize)]
@@ -671,6 +736,29 @@ struct SaveOut {
     saved: bool,
     issues: Vec<Issue>,
     sidecar: Option<Sidecar>,
+    /// The new version, when saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// True when refused because someone saved this photo after the page read it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
+}
+
+/// What [`State::save_sidecar`] gives: the saved sidecar and its warnings, or
+/// the issues that refused it.
+type Checked = Result<Result<(Sidecar, Vec<Issue>), Vec<Issue>>, ApiError>;
+
+/// What a desk save found under the edit lock.
+enum Saving {
+    /// Someone else saved since the page read it; nothing written.
+    Stale,
+    Done(Box<Done>),
+}
+
+struct Done {
+    before: Option<Sidecar>,
+    saved: Checked,
+    version: Option<String>,
 }
 
 async fn put_annotation(
@@ -678,9 +766,11 @@ async fn put_annotation(
     scope: Option<Extension<Scope>>,
     actor: Option<Extension<Actor>>,
     UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
     body: String,
 ) -> Result<(StatusCode, Json<SaveOut>), ApiError> {
     st.entry_in(&id, &crags(scope))?;
+    let base = Base::from_headers(&headers);
     let sidecar = match Sidecar::from_json(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -695,6 +785,8 @@ async fn put_annotation(
                     saved: false,
                     issues: vec![issue],
                     sidecar: None,
+                    version: None,
+                    stale: false,
                 }),
             ));
         }
@@ -702,14 +794,60 @@ async fn put_annotation(
     // Off the request thread: the save reads and writes SQLite, may hash the
     // photo, and may wait for another sidecar change to finish.
     let (st2, id2) = (st.clone(), id.clone());
-    let (before, saved) = tokio::task::spawn_blocking(move || {
+    let saving = tokio::task::spawn_blocking(move || {
         // Held from reading `before` until saved, so a redraw can't slip in between.
         let _edit = st2.lock_edits();
-        let before = st2.read_sidecar(&id2).ok().flatten();
-        (before, st2.save_sidecar(&id2, sidecar))
+        let text = st2.store.sidecar_json(&id2).ok().flatten();
+        if !base.allows(text.as_deref()) {
+            return Saving::Stale;
+        }
+        let before = text.and_then(|t| Sidecar::from_json(&t).ok());
+        let saved = st2.save_sidecar(&id2, sidecar);
+        let version = match &saved {
+            Ok(Ok(_)) => st2
+                .store
+                .sidecar_json(&id2)
+                .ok()
+                .flatten()
+                .map(|t| version_of(&t)),
+            _ => None,
+        };
+        Saving::Done(Box::new(Done {
+            before,
+            saved,
+            version,
+        }))
     })
     .await
     .map_err(ApiError::internal)?;
+    let (before, saved, version) = match saving {
+        Saving::Stale => {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(SaveOut {
+                    saved: false,
+                    issues: vec![Issue {
+                        level: Level::Error,
+                        at: "(save)".into(),
+                        message: "Someone else saved this photo after you opened it. \
+                                  Reload it to see their lines; your changes were not saved."
+                            .into(),
+                    }],
+                    sidecar: None,
+                    version: None,
+                    stale: true,
+                }),
+            ));
+        }
+        Saving::Done(done) => {
+            let Done {
+                before,
+                saved,
+                version,
+            } = *done;
+            (before, saved, version)
+        }
+    };
     match saved {
         Ok(Ok((sidecar, issues))) => {
             let changed = changed_climbs(before.as_ref(), &sidecar);
@@ -741,6 +879,8 @@ async fn put_annotation(
                     saved: true,
                     issues,
                     sidecar: Some(sidecar),
+                    version,
+                    stale: false,
                 }),
             ))
         }
@@ -750,6 +890,8 @@ async fn put_annotation(
                 saved: false,
                 issues,
                 sidecar: None,
+                version: None,
+                stale: false,
             }),
         )),
         Err(e) => Err(e),
@@ -1741,6 +1883,71 @@ async fn photo_origins(
         .map_err(ApiError::internal)
 }
 
+/// How many earlier versions the desk's history panel lists.
+pub const HISTORY_SHOWN: usize = 30;
+
+/// One earlier version of a photo's lines, for the history panel.
+#[derive(Serialize, Debug)]
+struct EarlierOut {
+    seq: i64,
+    /// When this version was saved (its own `updated_at`).
+    saved_at: String,
+    /// When a newer save replaced it.
+    replaced_at: String,
+    lines: Vec<climbid_engine_topo::format::Line>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rock_mask: Option<Vec<climbid_engine_topo::format::Pt>>,
+}
+
+#[derive(Serialize, Debug)]
+struct HistoryOut {
+    /// Newest first. The current version isn't here: the desk already shows it.
+    versions: Vec<EarlierOut>,
+    /// Older versions exist beyond these.
+    more: bool,
+}
+
+impl State {
+    /// Photo `id`'s newest earlier versions. One that no longer reads (from a
+    /// format before this one) is left out rather than failing the list.
+    fn history_of(&self, id: &str) -> Result<HistoryOut> {
+        let (rows, more) = self.store.recent_history(id, HISTORY_SHOWN)?;
+        let versions = rows
+            .into_iter()
+            .filter_map(|e| {
+                let s = Sidecar::from_json(&e.json).ok()?;
+                Some(EarlierOut {
+                    seq: e.seq,
+                    saved_at: s.updated_at,
+                    replaced_at: e.replaced_at,
+                    lines: s.lines,
+                    rock_mask: s.rock_mask,
+                })
+            })
+            .collect();
+        Ok(HistoryOut { versions, more })
+    }
+}
+
+/// Earlier versions of a photo's lines. Restoring one is an ordinary save from
+/// the page, so it is checked, kept in history and spread like any other.
+async fn photo_history(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Response, ApiError> {
+    st.entry_in(&id, &crags(scope))?;
+    let st2 = st.clone();
+    let out = tokio::task::spawn_blocking(move || st2.history_of(&id))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    let mut r = Json(out).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(r)
+}
+
 /// A climb with lines on photos in the editor's crags.
 #[derive(Serialize, Debug)]
 struct LinedClimb {
@@ -2322,6 +2529,334 @@ mod tests {
         assert_eq!(list.as_array().unwrap().len(), 1);
     }
 
+    /// A save with these precondition headers; the status, the body and the
+    /// response's ETag.
+    async fn put_with(
+        f: &Fixture,
+        sidecar: &serde_json::Value,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder()
+            .method("PUT")
+            .uri("/api/photos/flat_1/annotation");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Body::from(sidecar.to_string())).unwrap();
+        let res = f.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn with_line(sidecar: &serde_json::Value, name: &str, x: f64) -> serde_json::Value {
+        let mut s = sidecar.clone();
+        s["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": name,
+            "points": [[x, 0.9], [x + 0.05, 0.3]]
+        }]);
+        s
+    }
+
+    async fn get_annotation_with_etag(f: &Fixture) -> (serde_json::Value, Option<String>) {
+        let res = f
+            .app
+            .clone()
+            .oneshot(
+                Request::get("/api/photos/flat_1/annotation")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let etag = res
+            .headers()
+            .get(header::ETAG)
+            .map(|v| v.to_str().unwrap().to_string());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (serde_json::from_slice(&bytes).unwrap(), etag)
+    }
+
+    #[tokio::test]
+    async fn a_save_from_an_old_copy_of_the_lines_is_refused_and_writes_nothing() {
+        let f = fixture_with(State::with_history);
+        // Nothing saved yet: no version, no ETag.
+        let (a, etag) = get_annotation_with_etag(&f).await;
+        assert_eq!(a["version"], serde_json::Value::Null);
+        assert_eq!(etag, None);
+        let template = a["sidecar"].clone();
+
+        // Two people open the unsaved photo. The first save wins...
+        let (s, one) = put_with(
+            &f,
+            &with_line(&template, "Ann's", 0.3),
+            &[("if-none-match", "*")],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{one}");
+        let v1 = one["version"].as_str().unwrap().to_string();
+        assert_eq!(v1.len(), 16);
+        // ...the second, also made from nothing, is refused.
+        let (s, two) = put_with(
+            &f,
+            &with_line(&template, "Bo's", 0.6),
+            &[("if-none-match", "*")],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{two}");
+        assert_eq!(two["saved"], false);
+        assert_eq!(two["stale"], true);
+        assert!(
+            two["issues"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Reload")
+        );
+        assert!(testdb::text(&f.annotations, "flat_1").contains("Ann's"));
+
+        // Reading again gives the version just saved, in the body and as an ETag.
+        let (a, etag) = get_annotation_with_etag(&f).await;
+        assert_eq!(a["version"], v1.as_str());
+        assert_eq!(etag.as_deref(), Some(format!("\"{v1}\"").as_str()));
+
+        // Bo reloads and saves from v1: fine, and the version moves on.
+        let quoted = format!("\"{v1}\"");
+        let (s, three) = put_with(
+            &f,
+            &with_line(&a["sidecar"], "Bo's", 0.6),
+            &[("if-match", &quoted)],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{three}");
+        let v2 = three["version"].as_str().unwrap().to_string();
+        assert_ne!(v2, v1);
+        // Ann, still on v1, is refused now, quoted or bare, weak or strong.
+        for tag in [quoted.clone(), v1.clone(), format!("W/\"{v1}\"")] {
+            let (s, body) = put_with(
+                &f,
+                &with_line(&a["sidecar"], "Ann again", 0.2),
+                &[("if-match", &tag)],
+            )
+            .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{tag}: {body}");
+        }
+        // So is a save claiming there was nothing there.
+        let (s, _) = put_with(
+            &f,
+            &with_line(&a["sidecar"], "Ann again", 0.2),
+            &[("if-none-match", "*")],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        // Nothing refused was written or kept as history.
+        let now = testdb::text(&f.annotations, "flat_1");
+        assert!(now.contains("Bo's") && !now.contains("Ann again"));
+        assert_eq!(history(&f).len(), 1);
+        let (a, _) = get_annotation_with_etag(&f).await;
+        assert_eq!(a["version"], v2.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_save_without_a_version_still_saves_as_before() {
+        let f = fixture();
+        // An older page, a script, or `If-Match: *`: last writer wins, as before.
+        let (s, body) = save_one_line(&f, "Old Page").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let (s, body) = put_with(
+            &f,
+            &with_line(&a["sidecar"], "Star", 0.5),
+            &[("if-match", "*")],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let (s, _) = save_one_line(&f, "Old Page Again").await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(testdb::text(&f.annotations, "flat_1").contains("Old Page Again"));
+    }
+
+    #[tokio::test]
+    async fn a_stale_save_that_is_also_invalid_is_refused_as_stale() {
+        let f = fixture();
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let (s, _) = save_one_line(&f, "First").await;
+        assert_eq!(s, StatusCode::OK);
+        let mut bad = with_line(&a["sidecar"], "Off the photo", 0.3);
+        bad["lines"][0]["points"][0][0] = serde_json::json!(1.7);
+        let (s, body) = put_with(&f, &bad, &[("if-none-match", "*")]).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{body}");
+        // A current but invalid one gets the checks' answer.
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let v = format!("\"{}\"", a["version"].as_str().unwrap());
+        let mut bad = with_line(&a["sidecar"], "Off the photo", 0.3);
+        bad["lines"][0]["points"][0][0] = serde_json::json!(1.7);
+        let (s, body) = put_with(&f, &bad, &[("if-match", &v)]).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body.get("stale"), None);
+    }
+
+    #[tokio::test]
+    async fn a_redraw_between_opening_and_saving_makes_the_desk_save_stale() {
+        let f = fixture_with(State::with_history);
+        let (s, _) = save_one_line(&f, "Drawn").await;
+        assert_eq!(s, StatusCode::OK);
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let v = format!("\"{}\"", a["version"].as_str().unwrap());
+        // Canonical lines redraw it from another photo meanwhile.
+        f.state
+            .update_lines("flat_1", |_| {
+                Some(vec![line(pk::BIG_FLAT_IRON, "Redrawn", 0.7)])
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let (s, _) = put_with(
+            &f,
+            &with_line(&a["sidecar"], "Desk", 0.2),
+            &[("if-match", &v)],
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert!(testdb::text(&f.annotations, "flat_1").contains("Redrawn"));
+    }
+
+    #[test]
+    fn versions_are_short_stable_hashes_of_the_stored_text() {
+        assert_eq!(version_of("abc"), version_of("abc"));
+        assert_ne!(version_of("abc"), version_of("abd"));
+        assert_eq!(version_of("abc").len(), 16);
+        assert!(version_of("x").chars().all(|c| c.is_ascii_hexdigit()));
+        let h = |pairs: &[(&str, &str)]| {
+            let mut m = HeaderMap::new();
+            for (k, v) in pairs {
+                m.insert(
+                    axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                    HeaderValue::from_str(v).unwrap(),
+                );
+            }
+            Base::from_headers(&m)
+        };
+        assert_eq!(h(&[]), Base::Any);
+        assert_eq!(h(&[("if-match", "*")]), Base::Any);
+        assert_eq!(h(&[("if-none-match", "*")]), Base::Nothing);
+        assert_eq!(h(&[("if-none-match", "\"abc\"")]), Base::Any);
+        assert_eq!(h(&[("if-match", "\"ab12\"")]), Base::Version("ab12".into()));
+        assert_eq!(
+            h(&[("if-match", "W/\"ab12\"")]),
+            Base::Version("ab12".into())
+        );
+        assert_eq!(
+            h(&[("if-match", "\"ab12\""), ("if-none-match", "*")]),
+            Base::Version("ab12".into()),
+            "If-Match wins"
+        );
+        assert!(Base::Any.allows(None) && Base::Any.allows(Some("x")));
+        assert!(Base::Nothing.allows(None) && !Base::Nothing.allows(Some("x")));
+        let v = Base::Version(version_of("x"));
+        assert!(v.allows(Some("x")) && !v.allows(Some("y")) && !v.allows(None));
+    }
+
+    #[tokio::test]
+    async fn earlier_versions_list_newest_first_with_their_lines() {
+        let f = fixture_with(State::with_history);
+        let (s, h) = call(&f.app, "GET", "/api/photos/flat_1/history", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(h, serde_json::json!({"versions": [], "more": false}));
+        let (s, _) = call(&f.app, "GET", "/api/photos/nope/history", None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        for name in ["One", "Two", "Three"] {
+            let (s, _) = save_one_line(&f, name).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let (_, h) = call(&f.app, "GET", "/api/photos/flat_1/history", None).await;
+        assert_eq!(h["more"], false);
+        let v = h["versions"].as_array().unwrap();
+        // The current version (Three) isn't listed; the rest are, newest first.
+        let names: Vec<&str> = v
+            .iter()
+            .map(|x| x["lines"][0]["climb_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Two", "One"]);
+        assert!(v[0]["seq"].as_i64() > v[1]["seq"].as_i64());
+        for x in v {
+            assert!(x["saved_at"].as_str().unwrap().ends_with('Z'), "{x}");
+            assert!(x["replaced_at"].as_str().unwrap().ends_with('Z'), "{x}");
+            assert_eq!(x["lines"][0]["points"][0], serde_json::json!([0.4, 0.9]));
+            assert!(x.get("rock_mask").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn history_lists_at_most_a_page_skips_unreadable_versions_and_says_there_is_more() {
+        let f = fixture_with(State::with_history);
+        let (s, _) = save_one_line(&f, "First").await;
+        assert_eq!(s, StatusCode::OK);
+        // A version from an older format that no longer reads.
+        let store = f.state.store().clone();
+        let good = testdb::text(&f.annotations, "flat_1");
+        store
+            .put_sidecar("flat_1", "{\"not\": \"a sidecar\"}", true)
+            .unwrap();
+        store.put_sidecar("flat_1", &good, true).unwrap();
+        for n in 0..HISTORY_SHOWN + 2 {
+            let (s, _) = save_one_line(&f, &format!("Save {n}")).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let (_, h) = call(&f.app, "GET", "/api/photos/flat_1/history", None).await;
+        assert_eq!(h["more"], true);
+        let v = h["versions"].as_array().unwrap();
+        assert_eq!(v.len(), HISTORY_SHOWN);
+        assert_eq!(
+            v[0]["lines"][0]["climb_name"],
+            format!("Save {}", HISTORY_SHOWN)
+        );
+        assert!(v.iter().all(|x| x["lines"][0]["climb_name"] != "First"));
+
+        // Fewer versions: the unreadable one is left out, the rest still list.
+        let f = fixture_with(State::with_history);
+        save_one_line(&f, "First").await;
+        let good = testdb::text(&f.annotations, "flat_1");
+        let store = f.state.store().clone();
+        store
+            .put_sidecar("flat_1", "{\"not\": \"a sidecar\"}", true)
+            .unwrap();
+        store.put_sidecar("flat_1", &good, true).unwrap();
+        let (s, _) = save_one_line(&f, "Last").await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, h) = call(&f.app, "GET", "/api/photos/flat_1/history", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let names: Vec<&str> = h["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["lines"][0]["climb_name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["First", "First"], "the version before and after it");
+    }
+
+    #[tokio::test]
+    async fn restoring_an_earlier_version_is_a_save_that_keeps_the_current_one() {
+        let f = fixture_with(State::with_history);
+        save_one_line(&f, "Good Line").await;
+        save_one_line(&f, "Bad Redraw").await;
+        let (_, h) = call(&f.app, "GET", "/api/photos/flat_1/history", None).await;
+        let good = h["versions"][0].clone();
+        assert_eq!(good["lines"][0]["climb_name"], "Good Line");
+        // The page puts the old lines back and saves from the current version.
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let mut sidecar = a["sidecar"].clone();
+        sidecar["lines"] = good["lines"].clone();
+        let v = format!("\"{}\"", a["version"].as_str().unwrap());
+        let (s, body) = put_with(&f, &sidecar, &[("if-match", &v)]).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(testdb::text(&f.annotations, "flat_1").contains("Good Line"));
+        // The bad one is now history too, so the restore can be undone the same way.
+        let (_, h) = call(&f.app, "GET", "/api/photos/flat_1/history", None).await;
+        assert_eq!(h["versions"][0]["lines"][0]["climb_name"], "Bad Redraw");
+        assert_eq!(h["versions"][1]["lines"][0]["climb_name"], "Good Line");
+    }
+
     #[tokio::test]
     async fn save_hook_runs_after_a_good_save_only() {
         let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
@@ -2738,6 +3273,7 @@ mod tests {
                 ("GET", format!("/api/photos/{id}/annotation"), None),
                 ("GET", format!("/api/photos/{id}/image"), None),
                 ("GET", format!("/api/photos/{id}/climbs"), None),
+                ("GET", format!("/api/photos/{id}/history"), None),
                 (
                     "PUT",
                     format!("/api/photos/{id}/annotation"),

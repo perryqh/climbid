@@ -434,6 +434,7 @@ impl Accounts {
         crate::invites::create_tables(&conn)?;
         crate::email_link::create_tables(&conn)?;
         crate::waitlist::create_tables(&conn)?;
+        crate::digest::create_tables(&conn)?;
         let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
             db: Mutex::new(conn),

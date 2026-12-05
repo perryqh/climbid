@@ -14,7 +14,7 @@ const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!
 
 let photos = [];
 let trash = [];             // deleted photos, newest first
-let cur = null;            // { id, sidecar, saved }
+let cur = null;            // { id, sidecar, saved, version }
 let origins = new Map();   // climb uuid -> where this photo's line came from (server's view, as saved)
 let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
@@ -34,8 +34,8 @@ let penDown = false;       // while a pen touches the screen, the palm resting o
 
 // ---------- server ----------
 
-async function api(method, url, body) {
-  const res = await fetch(url, { method, body, headers: body ? { 'content-type': 'application/json' } : {} });
+async function api(method, url, body, extra = {}) {
+  const res = await fetch(url, { method, body, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...extra } });
   const json = await res.json().catch(() => null);
   return { status: res.status, json };
 }
@@ -68,7 +68,7 @@ async function openPhoto(id) {
   const a = await api('GET', `api/photos/${encodeURIComponent(id)}/annotation`);
   if (a.status !== 200) { showIssues([{ level: 'error', at: '(load)', message: a.json?.error || 'load failed' }]); return; }
   const c = await api('GET', `api/photos/${encodeURIComponent(id)}/climbs`);
-  cur = { id, sidecar: a.json.sidecar, saved: a.json.saved };
+  cur = { id, sidecar: a.json.sidecar, saved: a.json.saved, version: a.json.version || null };
   climbs = c.json || { tagged: [], areas: [] };
   sel = { line: -1, point: -1, mask: -1 };
   undoStack = []; redoStack = []; setDirty(false); maskMode = false; tool = null;
@@ -92,6 +92,8 @@ async function openPhoto(id) {
   showIssues(a.json.issues, a.json.saved);
   renderPhotoList(); renderClimbs(); renderSide();
   loadOrigins();
+  $('history-list').replaceChildren(); $('history-more').hidden = true;
+  loadHistory();
 }
 
 /** Where each saved line on this photo came from. Not in suggest mode: the photo isn't saved yet. */
@@ -174,15 +176,75 @@ async function showClimbLines(c) {
   $('find-detail').hidden = false;
 }
 
+/** Earlier versions of this photo's lines, listed when the panel is open. */
+async function loadHistory() {
+  const box = $('history');
+  if (SUGGEST || !cur || !box.open) return;
+  const id = cur.id;
+  const r = await api('GET', `api/photos/${encodeURIComponent(id)}/history`);
+  if (!cur || cur.id !== id) return;
+  const versions = r.status === 200 && Array.isArray(r.json?.versions) ? r.json.versions : [];
+  $('history-more').hidden = !(r.status === 200 && r.json.more);
+  if (!versions.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = r.status === 200 ? 'No earlier versions yet.' : 'Earlier versions could not be loaded.';
+    $('history-list').replaceChildren(li);
+    return;
+  }
+  $('history-list').replaceChildren(...versions.map(historyItem));
+}
+
+function historyItem(v) {
+  const li = document.createElement('li');
+  const when = document.createElement('span'); when.className = 'when';
+  const d = new Date(v.saved_at);
+  when.textContent = isNaN(d) ? v.saved_at : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const drawn = v.lines.filter((l) => l.points.length >= 2);
+  const what = document.createElement('small');
+  const names = drawn.map((l) => l.climb_name).join(', ');
+  what.textContent = drawn.length
+    ? `${drawn.length} line${drawn.length === 1 ? '' : 's'}: ${names}`
+    : 'No lines';
+  const use = document.createElement('button');
+  use.type = 'button'; use.textContent = 'Use these lines';
+  use.onclick = () => useVersion(v);
+  li.append(when, use, what);
+  return li;
+}
+
+/** Puts an earlier version's lines (and rock mask) on screen as an unsaved edit. */
+function useVersion(v) {
+  if (!cur) return;
+  edit(() => {
+    cur.sidecar.lines = JSON.parse(JSON.stringify(v.lines));
+    if (v.rock_mask) cur.sidecar.rock_mask = JSON.parse(JSON.stringify(v.rock_mask));
+    else delete cur.sidecar.rock_mask;
+    sel = { line: -1, point: -1, mask: -1 };
+  });
+  hint('Earlier lines put back. Save to restore them, or Undo.');
+}
+
 async function save() {
   if (!cur) return;
   if (SUGGEST) { askConsent(); return; }
-  const r = await api('PUT', `api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar));
+  // Say which version these edits started from, so a save over someone else's newer one is refused.
+  const base = cur.version ? { 'if-match': `"${cur.version}"` } : { 'if-none-match': '*' };
+  const r = await api('PUT', `api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar), base);
+  if (r.status === 409 && r.json?.stale) {
+    showIssues(r.json.issues);
+    if (confirm('Someone else saved this photo after you opened it.\n\nReload it to see their lines? Your unsaved changes will be lost.\n\nCancel keeps your changes on screen so you can note them first.')) {
+      setDirty(false);
+      await openPhoto(cur.id);
+    }
+    return;
+  }
   if (r.status === 200 && r.json.saved) {
-    cur.sidecar = r.json.sidecar; cur.saved = true; setDirty(false);
+    cur.sidecar = r.json.sidecar; cur.saved = true; cur.version = r.json.version || null; setDirty(false);
     showIssues(r.json.issues, true);
     await loadPhotos();
     loadOrigins();
+    loadHistory();
     if (findShown) showClimbLines(findShown);
   } else {
     showIssues(r.json?.issues || [{ level: 'error', at: '(save)', message: r.json?.error || `HTTP ${r.status}` }]);
@@ -891,6 +953,7 @@ function wire() {
     pickClimb({ uuid: `local:${slug}`, name });
     $('local-name').value = '';
   };
+  $('history').addEventListener('toggle', loadHistory);
   let findTimer = null;
   $('find-climb').oninput = (e) => {
     clearTimeout(findTimer);

@@ -183,6 +183,7 @@ function show(item, resp, secs, dark) {
   if (shot.src) URL.revokeObjectURL(shot.src);
   shot.src = URL.createObjectURL(item.blob);
   drawAnswer(resp, document.getElementById("lines"), document.getElementById("climbs"));
+  addSendToggles(resp, document.getElementById("climbs"));
   const matched = resp.status === "match";
   result.hidden = resp.climbs.length === 0;
   const when = Date.now() - item.at > 60000 ? ` (photo from ${whenText(item.at)})` : "";
@@ -212,6 +213,8 @@ function show(item, resp, secs, dark) {
   // Anyone can draw or fix the lines on their photo, whatever the answer.
   const slot = document.getElementById("report-slot");
   const entry = { ...item, resp };
+  // The photo with its lines as one image to send, drawn here on the phone.
+  if (resp.climbs.length) slot.append(shareButton(entry));
   slot.append(linesButton(entry));
   // Flag a wrong answer. A no-coverage answer has nothing to be wrong about.
   if (resp.status !== "no_coverage") slot.append(reportButton(entry, slot));
@@ -358,6 +361,19 @@ async function startIdentify({ onWaiting } = {}) {
   const fixLine = document.getElementById("fix");
   sensors.watch((text) => { fixLine.textContent = text; });
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
+  // Auto-shoot: a live view that takes the photo once the phone is steady on rock.
+  const auto = document.getElementById("autoshoot");
+  if (auto && autoshoot.available()) {
+    auto.hidden = false;
+    auto.addEventListener("click", () => {
+      sensors.askCompass();
+      clearAnswer();
+      autoshoot.open({
+        onShot: (file) => identify(file, false),
+        onFail: (text) => { document.getElementById("status").textContent = text; },
+      });
+    });
+  }
   for (const id of ["camera", "library"]) {
     document.getElementById(id).addEventListener("change", (e) => {
       const f = e.target.files[0];

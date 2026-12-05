@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # rustup on the runner reads rust-toolchain.toml and installs the
       # pinned version with clippy and rustfmt.
       - name: Install pinned toolchain
@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cargo-deny
@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Pinned contracts match their sources
         run: bash scripts/check_contracts.sh
 
@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Playwright and Chromium
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0
@@ -93,6 +93,8 @@ jobs:
         run: node crates/server/web/tests/desk_photos.cjs
       - name: Desk line origins and climb finder tests
         run: node crates/server/web/tests/desk_origins.cjs
+      - name: Desk stale saves and earlier versions tests
+        run: node crates/server/web/tests/desk_versions.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests
@@ -105,5 +107,7 @@ jobs:
         run: node crates/server/web/tests/waitlist.cjs
       - name: Identify upload and scan
         run: node crates/server/web/tests/identify_upload.cjs
+      - name: Identify auto-shoot, share image and sends
+        run: node crates/server/web/tests/identify_extras.cjs
       - name: Coverage map and health page
         run: node crates/server/web/tests/coverage_health.cjs

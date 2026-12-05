@@ -85,6 +85,14 @@ nav#photos .trashed { display: grid; grid-template-columns: 1fr auto; gap: 0 8px
 nav#photos .trashed .meta { grid-column: 1; }
 nav#photos .trashed button { grid-column: 2; grid-row: 1 / span 2; }
 #areas summary { cursor: pointer; padding: 3px 0; font-weight: 600; }
+#history summary { cursor: pointer; padding: 3px 0; font-weight: 600; margin-top: 12px; }
+#history p { font-size: 12px; margin: 4px 0; }
+#history-list { list-style: none; padding: 0; margin: 0; }
+#history-list li { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: center;
+  padding: 6px 0; border-bottom: 1px solid var(--line); }
+#history-list .when { font-weight: 600; }
+#history-list small { grid-column: 1; color: var(--quiet); }
+#history-list button { grid-column: 2; grid-row: 1 / span 2; }
 
 /* Touch screens: bigger targets. */
 @media (pointer: coarse) {
@@ -132,3 +140,4 @@ body[data-mode=suggest] header a.back { color: var(--accent); text-decoration: n
 #suggest-done { margin: 8px 0; padding: 8px 10px; border-radius: 6px;
   background: color-mix(in srgb, var(--good) 14%, transparent); }
 #suggest-done[hidden] { display: none; }
+#history .muted { color: var(--quiet); }
