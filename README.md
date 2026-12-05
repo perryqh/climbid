@@ -4,6 +4,8 @@ Private (`perryqh/climbid`; the repo was named climbid-engine until 2026-12-04).
 
 A climber photographs a wall or boulder. The web app (installable on a phone's home screen) uploads the photo with its GPS fix, and climbid-engine sends back the climbs on it: names plus a line for each route. Crag admins add reference photos from the same app at `/capture` and draw lines at `/desk/`.
 
+What ClimbID is and isn't, and how to judge whether a feature belongs: [`docs/GOALS.md`](docs/GOALS.md).
+
 ## What lives here
 
 - **The web app**: landing page, sign-in, identify, capture and the desk, served by the same binary (`crates/server/web`).
