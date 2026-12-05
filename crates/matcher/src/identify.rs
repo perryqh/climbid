@@ -2,7 +2,7 @@
 //! taken nearby, and draw their route lines onto it.
 
 use crate::eval::draw_overlay;
-use crate::matcher::Extracted;
+use crate::matcher::{Extracted, prescreen};
 use crate::transfer::{PairGeometry, Params, Projected, Tier, project_line};
 use anyhow::{Context, Result};
 use climbid_engine_topo::folder::Folder;
@@ -18,6 +18,11 @@ use std::path::Path;
 pub const RADIUS_M: f64 = 150.0;
 /// Lines come from at most this many matching references.
 pub const MAX_SOURCES: usize = 3;
+/// When nothing near the GPS fix verifies, at most this many of the far references
+/// are compared in full: the ones [`prescreen`] finds most alike. Keeps a no-match,
+/// the common answer at a new crag, from costing a full match against every
+/// reference in the set.
+pub const FALLBACK_MAX: usize = 20;
 
 pub struct Reference {
     pub id: String,
@@ -54,6 +59,15 @@ impl Index {
             }
         }
         Ok(Self { references })
+    }
+
+    /// Heap bytes held by the references' features, for logging how close the index is
+    /// to the server's memory cap.
+    pub fn feature_bytes(&self) -> usize {
+        self.references
+            .iter()
+            .map(|r| r.features.feature_bytes())
+            .sum()
     }
 
     /// Puts `reference` in place of the one with its id, or removes that id when
@@ -196,9 +210,10 @@ pub struct Identification {
     pub gps: Option<[f64; 2]>,
     /// References within range, best match first.
     pub candidates: Vec<Candidate>,
-    /// References skipped as too far away.
+    /// References too far away that were not compared.
     pub out_of_range: usize,
-    /// Nothing near the GPS fix matched, so every reference was compared.
+    /// Nothing near the GPS fix matched, so far references were compared too: all of
+    /// them, or the [`FALLBACK_MAX`] that look most alike when there are more.
     pub fell_back: bool,
     pub verdict: Verdict,
     /// One line per climb, from the best-matching references that pass the checks.
@@ -305,7 +320,7 @@ pub fn identify(
     // When nothing nearby matches, try the rest before giving up.
     let fell_back = !scored.iter().any(|s| s.0.verified(p)) && !out_of_range.is_empty();
     if fell_back {
-        for (r, distance_m) in out_of_range.drain(..) {
+        for (r, distance_m) in fallback_shortlist(&mut out_of_range, query) {
             let (c, g) = compare(r, distance_m);
             scored.push((c, r, g));
         }
@@ -364,6 +379,26 @@ pub fn identify(
     }
 }
 
+/// Takes the far references to compare out of `far`: all of them when there are at
+/// most [`FALLBACK_MAX`], else the [`FALLBACK_MAX`] with the most [`prescreen`] hits
+/// (ties by id, so runs repeat). The rest stay in `far`.
+fn fallback_shortlist<'a>(
+    far: &mut Vec<(&'a Reference, Option<f64>)>,
+    query: &Extracted,
+) -> Vec<(&'a Reference, Option<f64>)> {
+    if far.len() <= FALLBACK_MAX {
+        return std::mem::take(far);
+    }
+    let mut ranked: Vec<(usize, (&Reference, Option<f64>))> = far
+        .drain(..)
+        .map(|f| (prescreen(&f.0.features, query), f))
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.0.id.cmp(&b.1.0.id)));
+    let rest = ranked.split_off(FALLBACK_MAX);
+    far.extend(rest.into_iter().map(|r| r.1));
+    ranked.into_iter().map(|r| r.1).collect()
+}
+
 /// Identifies the photo at `path` and writes `identify.json` and `overlay.jpg` to `out`.
 pub fn run(
     index: &Index,
@@ -403,10 +438,10 @@ pub fn summary(id: &Identification) -> String {
         "{} references compared, {} skipped as more than the radius away{}.\n",
         id.candidates.len(),
         id.out_of_range,
-        if id.fell_back {
-            " (nothing nearby matched, so all were tried)"
-        } else {
-            ""
+        match (id.fell_back, id.out_of_range) {
+            (true, 0) => " (nothing nearby matched, so all were tried)",
+            (true, _) => " (nothing nearby matched, so the far ones most alike were tried)",
+            _ => "",
         }
     );
     for l in &id.lines {
@@ -601,5 +636,82 @@ mod tests {
         let id = identify(&index, &query, gps, &["wall", "far"], RADIUS_M, &p);
         assert!(!id.matched());
         assert!(id.lines.is_empty());
+    }
+
+    #[test]
+    fn fallback_compares_only_the_far_references_most_alike() {
+        let p = Params::default();
+        let here = [43.4136, -89.7125];
+        // A nearby reference of other rock, and FALLBACK_MAX + 5 far ones: decoys made
+        // from four unrelated textures, and the query's own rock under an id that sorts
+        // last, so only the prescreen can pick it.
+        let mut references = vec![reference("near", Some([43.4137, -89.7124]), 99)];
+        let decoys: Vec<Reference> = (0..4)
+            .map(|k| reference("decoy", Some([43.43, -89.70]), 200 + k))
+            .collect();
+        for k in 0..FALLBACK_MAX + 4 {
+            let d = &decoys[k % 4];
+            references.push(Reference {
+                id: format!("decoy-{k:02}"),
+                sidecar: d.sidecar.clone(),
+                features: d.features.clone(),
+            });
+        }
+        references.push(reference("zz-wall", Some([43.44, -89.69]), 7));
+        let index = Index { references };
+        let query =
+            Extracted::from_image(crate::features::tests_support::texture(480, 640, 7)).unwrap();
+
+        // About 4096 features at 80 bytes each per reference (a quarter of before).
+        let per_ref = index.feature_bytes() / index.references.len();
+        assert!(
+            per_ref <= index.references[0].features.len() * 80 + 64,
+            "{per_ref}"
+        );
+
+        let id = identify(&index, &query, Some(here), &[], RADIUS_M, &p);
+        assert!(id.fell_back);
+        assert!(id.matched(), "{}", summary(&id));
+        assert_eq!(id.candidates[0].reference, "zz-wall");
+        // The nearby one plus FALLBACK_MAX far ones compared; the other 5 skipped.
+        assert_eq!(id.candidates.len(), 1 + FALLBACK_MAX);
+        assert_eq!(id.out_of_range, 5);
+        assert!(
+            summary(&id).contains("the far ones most alike were tried"),
+            "{}",
+            summary(&id)
+        );
+
+        // The real rock is among the most alike, so it is never the one dropped.
+        let mut far: Vec<(&Reference, Option<f64>)> =
+            index.references[1..].iter().map(|r| (r, None)).collect();
+        let picked = fallback_shortlist(&mut far, &query);
+        assert_eq!(picked.len(), FALLBACK_MAX);
+        assert_eq!(far.len(), 5);
+        assert_eq!(picked[0].0.id, "zz-wall");
+        // Repeatable: the same query picks the same references.
+        let mut again: Vec<(&Reference, Option<f64>)> =
+            index.references[1..].iter().map(|r| (r, None)).collect();
+        let ids =
+            |v: &[(&Reference, Option<f64>)]| v.iter().map(|r| r.0.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&fallback_shortlist(&mut again, &query)), ids(&picked));
+    }
+
+    #[test]
+    fn fallback_takes_every_far_reference_when_there_are_few() {
+        let refs: Vec<Reference> = (0..3)
+            .map(|k| reference(&format!("r{k}"), None, 300 + k))
+            .collect();
+        let query =
+            Extracted::from_image(crate::features::tests_support::texture(480, 640, 1)).unwrap();
+        let mut far: Vec<(&Reference, Option<f64>)> =
+            refs.iter().map(|r| (r, Some(500.0))).collect();
+        let picked = fallback_shortlist(&mut far, &query);
+        assert!(far.is_empty());
+        // Order kept as given.
+        assert_eq!(
+            picked.iter().map(|r| r.0.id.as_str()).collect::<Vec<_>>(),
+            vec!["r0", "r1", "r2"]
+        );
     }
 }

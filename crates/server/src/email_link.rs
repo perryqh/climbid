@@ -49,6 +49,10 @@ pub const WINDOW_S: i64 = 15 * 60;
 /// Links a day to addresses that aren't invited (they lead to the waiting list),
 /// so strangers can't use up the sender's daily allowance.
 pub const STRANGER_LINKS_PER_DAY: i64 = 40;
+/// Of those, links a day asked for from one client network (an IPv4 address or
+/// an IPv6 /64), after a burst of [`STRANGER_LINKS_BURST`].
+pub const STRANGER_LINKS_PER_NETWORK_PER_DAY: u32 = 5;
+pub const STRANGER_LINKS_BURST: u32 = 3;
 const DAY_S: i64 = 24 * 3600;
 
 /// What an emailed link will do, which decides what the email says.
@@ -205,20 +209,34 @@ impl From<rusqlite::Error> for RedeemError {
 impl Accounts {
     /// A new sign-in token for `email` and what it's for, or None when it
     /// mustn't get one: removed, or sent too many lately. An address that isn't
-    /// invited (and has no working invite code) gets one for the waiting list.
+    /// invited (and has no working invite code) gets one for the waiting list,
+    /// when `allow_stranger` says yes too. It is asked only when such a link
+    /// would otherwise go out, so it can spend a per-address allowance.
     pub fn email_link(
         &self,
         email: &str,
         invite: Option<&str>,
+        allow_stranger: impl FnOnce() -> bool,
     ) -> Result<Option<(String, LinkKind)>> {
-        self.email_link_at(email, invite, now_unix())
+        self.email_link_checked(email, invite, now_unix(), allow_stranger)
     }
 
+    #[cfg(test)]
     pub(crate) fn email_link_at(
         &self,
         email: &str,
         invite: Option<&str>,
         now: i64,
+    ) -> Result<Option<(String, LinkKind)>> {
+        self.email_link_checked(email, invite, now, || true)
+    }
+
+    fn email_link_checked(
+        &self,
+        email: &str,
+        invite: Option<&str>,
+        now: i64,
+        allow_stranger: impl FnOnce() -> bool,
     ) -> Result<Option<(String, LinkKind)>> {
         let Some(email) = normalize_email(email) else {
             return Ok(None);
@@ -268,6 +286,12 @@ impl Accounts {
             )?;
             if strangers >= STRANGER_LINKS_PER_DAY {
                 eprintln!("email sign-in: daily limit for addresses not invited reached");
+                return Ok(None);
+            }
+            if !allow_stranger() {
+                eprintln!(
+                    "email sign-in: too many links to addresses not invited from one network"
+                );
                 return Ok(None);
             }
         }
@@ -443,10 +467,9 @@ async fn request_link(
     if !w.origin_ok(&headers) {
         return Err(ApiError::not_allowed());
     }
-    st.take_sign_in(
-        crate::limit::client_ip(&headers, peer.map(|p| p.0.0)),
-        std::time::Instant::now(),
-    )?;
+    let ip = crate::limit::client_ip(&headers, peer.map(|p| p.0.0));
+    let now = std::time::Instant::now();
+    st.take_sign_in(ip, now)?;
     let Json(req) = body.map_err(|_| ApiError::bad_request("send {\"email\": \"...\"}"))?;
     let email = normalize_email(&req.email)
         .ok_or_else(|| ApiError::bad_request("that doesn't look like an email address"))?;
@@ -456,7 +479,9 @@ async fn request_link(
         .ok_or_else(|| ApiError::bad_request("sign-in is not set up on this server"))?
         .1;
     let token = accounts
-        .email_link(&email, req.invite.as_deref())
+        .email_link(&email, req.invite.as_deref(), || {
+            st.take_stranger_link(ip, now)
+        })
         .map_err(ApiError::internal)?;
     if let Some((token, kind)) = token {
         let link = format!("{}/signin#{token}", w.origins[0]);
@@ -899,6 +924,101 @@ mod tests {
         assert_eq!(v["waitlisted"], true);
         assert_eq!(v["email"], NEW);
         assert_eq!(v["waitlist_token"].as_str().unwrap().len(), 64);
+    }
+
+    fn post_from(ip: &str, email: &str) -> Request<Body> {
+        let mut req = post(
+            "/web/email-link",
+            Some(ORIGIN),
+            serde_json::json!({ "email": email }),
+        );
+        req.headers_mut()
+            .insert("x-forwarded-for", ip.parse().unwrap());
+        let proxy: std::net::SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(proxy));
+        req
+    }
+
+    #[tokio::test]
+    async fn one_network_gets_a_few_stranger_links_and_invited_people_still_get_theirs() {
+        let (app, outbox) = app(true);
+        let burst = STRANGER_LINKS_BURST as usize;
+        for i in 0..burst {
+            let (s, _, _) = send(
+                &app,
+                post_from("2001:db8:5:5::1", &format!("s{i}@example.com")),
+            )
+            .await;
+            assert_eq!(s, StatusCode::ACCEPTED);
+        }
+        assert_eq!(sent(&outbox, burst).await.len(), burst);
+        // Another address in the same /64: same answer, but no email.
+        let (s, _, body) = send(&app, post_from("2001:db8:5:5::99", "late@example.com")).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        assert_eq!(
+            json(&body),
+            serde_json::json!({ "sent": true }),
+            "nothing said"
+        );
+        // An invited person on that network still gets a sign-in link.
+        let (s, _, _) = send(&app, post_from("2001:db8:5:5::1", FRIEND)).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        // And a stranger on another network gets theirs.
+        let (s, _, _) = send(&app, post_from("198.51.100.20", "other@example.com")).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        sent(&outbox, burst + 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await; // any stray send lands
+        let to: Vec<String> = sent(&outbox, 0).await.into_iter().map(|m| m.to).collect();
+        assert_eq!(to.len(), burst + 2, "{to:?}");
+        assert!(!to.iter().any(|t| t == "late@example.com"));
+        assert!(to.iter().any(|t| t == FRIEND));
+        assert!(to.iter().any(|t| t == "other@example.com"));
+    }
+
+    #[test]
+    fn forgetting_an_account_voids_its_unused_links_and_ends_its_sessions() {
+        let a = accounts();
+        let (link, _) = a.email_link_at(FRIEND, None, T0).unwrap().unwrap();
+        let (session, _) = a
+            .redeem_email_link_at(
+                &a.email_link_at(FRIEND, None, T0).unwrap().unwrap().0,
+                T0 + 1,
+            )
+            .unwrap();
+        let (perry_link, _) = a.email_link_at(PERRY, None, T0).unwrap().unwrap();
+        assert!(a.who_at_for_tests(&session, T0 + 2));
+        assert_eq!(a.forget(" Friend@Example.com ").unwrap(), 1);
+        assert!(!a.who_at_for_tests(&session, T0 + 3));
+        assert_eq!(
+            a.redeem_email_link_at(&link, T0 + 4),
+            Err(RedeemError::Unknown)
+        );
+        // Someone else's link still works.
+        assert!(a.redeem_email_link_at(&perry_link, T0 + 5).is_ok());
+    }
+
+    #[test]
+    fn the_per_network_check_is_asked_only_for_a_stranger_link_that_would_go_out() {
+        let a = accounts();
+        let asked = std::cell::Cell::new(0);
+        let no = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        // Invited: never asked, always a link.
+        assert!(a.email_link(FRIEND, None, no).unwrap().is_some());
+        assert_eq!(asked.get(), 0);
+        // A stranger: asked, and refused.
+        assert_eq!(a.email_link(NEW, None, no).unwrap(), None);
+        assert_eq!(asked.get(), 1);
+        // Too many to this address already: refused before asking, so no
+        // per-network allowance is spent on it.
+        for _ in 0..LINKS_PER_WINDOW {
+            assert!(a.email_link(NEW, None, || true).unwrap().is_some());
+        }
+        assert_eq!(a.email_link(NEW, None, no).unwrap(), None);
+        assert_eq!(asked.get(), 1);
     }
 
     #[tokio::test]

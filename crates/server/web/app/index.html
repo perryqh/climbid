@@ -22,6 +22,7 @@
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
   <section id="signed-out" class="auth" hidden>
+    <p id="deleted" class="notice" role="status" hidden>Your data is deleted and you're signed out everywhere.</p>
     <!-- Sign-in options stack in .auth-options, one per row at the same width,
          so a second way in slots under Google's button with an "or" between. -->
     <div class="auth-card">
@@ -94,7 +95,9 @@
     <p class="account">
       <button id="sign-out" class="link">Sign out</button>
       <button id="sign-out-everywhere" class="link">Sign out on all devices</button>
+      <button id="delete-data" class="link danger">Delete my data</button>
     </p>
+    <p id="delete-status" class="muted" role="status" hidden></p>
   </section>
 </main>
 </body>

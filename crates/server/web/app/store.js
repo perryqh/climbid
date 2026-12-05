@@ -25,7 +25,11 @@ const store = {
           if (!db.objectStoreNames.contains("history")) db.createObjectStore("history", { keyPath: "id" });
           if (!db.objectStoreNames.contains("sends")) db.createObjectStore("sends", { keyPath: "climb_uuid" });
         };
-        r.onsuccess = () => ok(r.result);
+        r.onsuccess = () => {
+          // Another tab is deleting it (sign-out): let go so that can finish.
+          r.result.onversionchange = () => { r.result.close(); this.db = null; };
+          ok(r.result);
+        };
         r.onerror = () => fail(r.error);
         r.onblocked = () => fail(new Error("blocked"));
       });
@@ -147,6 +151,33 @@ async function addSendToggles(resp, list) {
   });
 }
 
+/** Answers the service worker keeps for offline use that belong to whoever is signed in. */
+const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all"];
+
+/**
+ * Forgets everything this phone keeps for the signed-in climber: the identify
+ * history (photos with their location), photos waiting for signal, the sends
+ * list, and the kept copies of who is signed in. Run on sign-out and after "Delete my data",
+ * so the next person on a shared phone sees none of it and sends none of it.
+ */
+async function clearLocalData() {
+  clearTimeout(waitingQueue.timer);
+  if (store.db) { store.db.close(); store.db = null; }
+  try {
+    await new Promise((ok) => {
+      const r = indexedDB.deleteDatabase("climbid-identify");
+      // Blocked: another tab still has it open; it closes on versionchange.
+      r.onsuccess = r.onerror = r.onblocked = () => ok();
+    });
+  } catch (_) { /* no IndexedDB here: nothing was kept */ }
+  try {
+    for (const name of await caches.keys()) {
+      const c = await caches.open(name);
+      for (const p of PRIVATE_CACHED) await c.delete(p);
+    }
+  } catch (_) { /* no Cache Storage (plain http): nothing was kept */ }
+}
+
 /** The form the identify endpoint takes, from a kept request. */
 function identifyForm(item) {
   const form = new FormData();
@@ -182,6 +213,8 @@ const waitingQueue = {
   onChange: null,
 
   async add(item) {
+    // Tagged with who took it, so it's only ever sent as them.
+    item.account = climbid.who ? climbid.who.email : null;
     await store.put("waiting", item);
     await this.changed();
     this.later();
@@ -202,7 +235,10 @@ const waitingQueue = {
     this.busy = true;
     clearTimeout(this.timer);
     try {
+      const me = climbid.who ? climbid.who.email : null;
       for (const item of await store.all("waiting")) {
+        // Someone else's photo on a shared phone: never sent from this account.
+        if (item.account && item.account !== me) continue;
         const r = await sendIdentify(item);
         if (r.kind === "offline") { this.later(); break; }
         if (r.kind === "refused" && r.error.status === 503) { this.later(); break; } // busy: keep it

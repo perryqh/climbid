@@ -1,6 +1,7 @@
 // Browser test for the app's home page (/app): the Identify card works right
 // there, History says what's kept, and Crag tools show by role with a count of
-// what waits on the Reports tile. The server and Google's sign-in script are
+// what waits on the Reports tile. Signing out (and "Delete my data") clears what
+// the phone keeps. The server and Google's sign-in script are
 // faked with Playwright routes, so this needs only crates/server/web.
 //
 //   node crates/server/web/tests/home_page.cjs
@@ -12,7 +13,8 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const APP = path.join(__dirname, '..', 'app');
-const ORIGIN = 'http://climbid.test';
+// localhost is a secure context, so Cache Storage exists as on the real site.
+const ORIGIN = 'http://localhost:47811';
 
 const FAKE_GSI = `
 window.google = { accounts: { id: {
@@ -53,8 +55,8 @@ const PEOPLE = {
  * `me`: who /web/me says is signed in (null: nobody). `reports`, `suggestions`:
  * how many are open, or null for a server error.
  */
-async function fakeServer(page, { me = null, reports = 0, suggestions = 0 } = {}) {
-  const s = { identifies: 0, asked: [] };
+async function fakeServer(page, { me = null, reports = 0, suggestions = 0, deleteFails = false } = {}) {
+  const s = { identifies: 0, asked: [], deleted: [], me };
   await page.route('https://accounts.google.com/**', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: FAKE_GSI }));
   await page.route(`${ORIGIN}/**`, async (route) => {
@@ -67,7 +69,13 @@ async function fakeServer(page, { me = null, reports = 0, suggestions = 0 } = {}
       return route.fulfill({ contentType: type, body: fs.readFileSync(path.join(APP, file)) });
     }
     if (p === '/sw.js') return route.fulfill({ status: 404, body: '' });
-    if (p === '/web/me') return me ? json(me) : json({ error: { code: 'unauthorized', message: 'no' } }, 401);
+    if (req.method() === 'DELETE' && (p === '/web/session' || p === '/web/me')) {
+      s.deleted.push(req.url().slice(ORIGIN.length));
+      if (p === '/web/me' && deleteFails) return json({ error: { code: 'internal', message: 'internal error' } }, 500);
+      s.me = null;
+      return p === '/web/me' ? json({ suggestions: 1, reports: 0, report_photos: 0, lines: 0, sessions: 2 }) : route.fulfill({ status: 204, body: '' });
+    }
+    if (p === '/web/me') return s.me ? json(s.me) : json({ error: { code: 'unauthorized', message: 'no' } }, 401);
     if (p === '/web/config') return json({ google_client_id: 'test-client' });
     if (p === '/web/reports') {
       return reports == null ? json({ error: { message: 'boom' } }, 500) : json({ reports: Array.from({ length: reports }, (_, i) => ({ id: `r${i}` })) });
@@ -204,6 +212,137 @@ async function identifyPageStillWorks(browser) {
   await context.close();
 }
 
+/**
+ * Puts in IndexedDB a history entry, a waiting photo of this climber's and one
+ * of someone else's, and in Cache Storage a kept /web/me and a kept page.
+ */
+async function seedPhone(page) {
+  await page.evaluate(async () => {
+    const blob = new Blob(['x'], { type: 'image/jpeg' });
+    await store.put('history', { id: 'h1', at: 1, blob, resp: { status: 'no_match', climbs: [] } });
+    await store.put('waiting', { id: 'w-mine', at: 2, blob, account: 'friend@example.com' });
+    await store.put('waiting', { id: 'w-theirs', at: 3, blob, account: 'someone@example.com' });
+    const c = await caches.open('climbid-shell-v2');
+    await c.put('/web/me', new Response('{"email":"friend@example.com"}'));
+    await c.put('/app', new Response('<html>'));
+  });
+}
+
+/** What the phone still keeps: IndexedDB database names and cached paths. */
+async function phoneKeeps(page) {
+  return page.evaluate(async () => {
+    const dbs = (await indexedDB.databases()).map((d) => d.name);
+    const c = await caches.open('climbid-shell-v2');
+    const cached = (await c.keys()).map((r) => new URL(r.url).pathname).sort();
+    return { dbs, cached };
+  });
+}
+
+async function waitingPhotosAreSentOnlyAsWhoTookThem(browser) {
+  const { context, page, errors, s } = await open(browser, { me: PEOPLE.regular });
+  await page.waitForSelector('#signed-in:not([hidden])');
+  await seedPhone(page);
+  await page.reload();
+  await page.waitForSelector('#signed-in:not([hidden])');
+  // This climber's photo is sent once there's signal; someone else's never is.
+  await page.waitForFunction(() => /1 photo waiting/.test(document.getElementById('history-sub').textContent));
+  assert.equal(s.identifies, 1);
+  assert.deepEqual(await page.evaluate(async () => (await store.all('waiting')).map((w) => w.id)), ['w-theirs']);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function signOutClearsThePhoneAfterSayingSo(browser) {
+  const { context, page, errors, s } = await open(browser, { me: PEOPLE.regular });
+  await page.waitForSelector('#signed-in:not([hidden])');
+  await seedPhone(page);
+  // Cancelled: nothing is deleted, here or on the server.
+  page.once('dialog', (d) => d.dismiss());
+  await page.click('#sign-out');
+  await page.waitForTimeout(300);
+  assert.deepEqual(s.deleted, []);
+  assert.ok((await phoneKeeps(page)).dbs.includes('climbid-identify'));
+
+  let said = '';
+  page.once('dialog', (d) => { said = d.message(); d.accept(); });
+  await page.click('#sign-out');
+  await page.waitForSelector('#signed-out:not([hidden])');
+  assert.match(said, /2 photos waiting for signal will be deleted from this phone/);
+  assert.deepEqual(s.deleted, ['/web/session']);
+  const left = await phoneKeeps(page);
+  assert.ok(!left.dbs.includes('climbid-identify'), `IndexedDB left: ${left.dbs}`);
+  assert.deepEqual(left.cached, ['/app'], 'who was signed in is forgotten; the page stays for offline');
+  assert.equal(await visible(page, '#deleted'), false);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function signOutWithNothingWaitingDoesNotAsk(browser) {
+  const { context, page, errors, s } = await open(browser, { me: PEOPLE.regular });
+  await page.waitForSelector('#signed-in:not([hidden])');
+  let asked = false;
+  page.on('dialog', (d) => { asked = true; d.accept(); });
+  await page.click('#sign-out');
+  await page.waitForSelector('#signed-out:not([hidden])');
+  assert.equal(asked, false);
+  assert.deepEqual(s.deleted, ['/web/session']);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function signOutEverywhereClearsThePhoneToo(browser) {
+  const { context, page, errors, s } = await open(browser, { me: PEOPLE.regular });
+  await page.waitForSelector('#signed-in:not([hidden])');
+  await seedPhone(page);
+  page.once('dialog', (d) => d.accept());
+  await page.click('#sign-out-everywhere');
+  await page.waitForSelector('#signed-out:not([hidden])');
+  assert.deepEqual(s.deleted, ['/web/session?everywhere=true']);
+  assert.ok(!(await phoneKeeps(page)).dbs.includes('climbid-identify'));
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function deleteMyDataAsksThenClearsEverything(browser) {
+  const { context, page, errors, s } = await open(browser, { me: PEOPLE.regular });
+  await page.waitForSelector('#signed-in:not([hidden])');
+  assert.equal(await visible(page, '#delete-data'), true);
+  await seedPhone(page);
+  page.once('dialog', (d) => d.dismiss());
+  await page.click('#delete-data');
+  await page.waitForTimeout(300);
+  assert.deepEqual(s.deleted, [], 'cancelled: nothing sent');
+
+  let said = '';
+  page.once('dialog', (d) => { said = d.message(); d.accept(); });
+  await page.click('#delete-data');
+  await page.waitForURL(`${ORIGIN}/app?deleted=1`);
+  await page.waitForSelector('#signed-out:not([hidden])');
+  assert.match(said, /signs you out on every device/);
+  assert.deepEqual(s.deleted, ['/web/me']);
+  assert.equal(await visible(page, '#deleted'), true);
+  assert.match(await page.textContent('#deleted'), /Your data is deleted/);
+  const left = await phoneKeeps(page);
+  assert.ok(!left.dbs.includes('climbid-identify'));
+  assert.deepEqual(left.cached, ['/app']);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function aFailedDeleteKeepsEverythingAndSaysSo(browser) {
+  const { context, page, errors, s } = await open(browser, { me: PEOPLE.regular, deleteFails: true });
+  await page.waitForSelector('#signed-in:not([hidden])');
+  await seedPhone(page);
+  page.once('dialog', (d) => d.accept());
+  await page.click('#delete-data');
+  await page.waitForFunction(() => /Couldn't delete/.test(document.getElementById('delete-status').textContent));
+  assert.deepEqual(s.deleted, ['/web/me']);
+  assert.equal(await visible(page, '#signed-in'), true, 'still signed in');
+  assert.ok((await phoneKeeps(page)).dbs.includes('climbid-identify'), 'the phone keeps its history');
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -215,6 +354,12 @@ async function identifyPageStillWorks(browser) {
       badgeHidesWhenCountFails,
       identifyFromTheHomePage,
       identifyPageStillWorks,
+      waitingPhotosAreSentOnlyAsWhoTookThem,
+      signOutClearsThePhoneAfterSayingSo,
+      signOutWithNothingWaitingDoesNotAsk,
+      signOutEverywhereClearsThePhoneToo,
+      deleteMyDataAsksThenClearsEverything,
+      aFailedDeleteKeepsEverythingAndSaysSo,
     ]) {
       await t(browser);
       console.log(`ok - ${t.name}`);
