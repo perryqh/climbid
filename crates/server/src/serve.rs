@@ -27,9 +27,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::Semaphore;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Largest photo accepted, per the contract.
 pub const MAX_PHOTO_BYTES: usize = 15 * 1024 * 1024;
@@ -37,6 +38,10 @@ pub const MAX_PHOTO_BYTES: usize = 15 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Seconds a busy client is told to wait.
 const RETRY_AFTER_S: u32 = 5;
+/// How long an identify waits for a slot before answering busy. An
+/// identification takes about 5 s on the Droplet, so this rides out one ahead of
+/// it, or a background rebuild giving way.
+pub const SLOT_WAIT: Duration = Duration::from_secs(8);
 
 pub struct Server {
     /// The reference set. The web desk and capture swap references in while serving.
@@ -47,8 +52,13 @@ pub struct Server {
     pub keep_dir: Option<PathBuf>,
     pub radius_m: f64,
     pub params: Params,
-    /// One permit per identification allowed to run at once; none left means 503.
-    pub(crate) slots: Arc<Semaphore>,
+    /// One permit per identification allowed to run at once. Identify waits up
+    /// to `slot_wait` for one, then answers 503.
+    pub(crate) slots: Slots,
+    /// How long an identify waits for a slot before answering busy.
+    slot_wait: Duration,
+    /// Newest index change per photo (see [`Changes`]).
+    pub(crate) changes: Arc<Changes>,
     /// Identify requests per key (a token bucket each); None: no limit.
     key_limit: Option<Limiter<[u8; 32]>>,
     /// Sign-in attempts per client address, app and web together. Each attempt
@@ -113,7 +123,9 @@ impl Server {
             keep_dir,
             radius_m,
             params: Params::default(),
-            slots: Arc::new(Semaphore::new(max_inflight.max(1))),
+            slots: Slots::new(max_inflight),
+            slot_wait: SLOT_WAIT,
+            changes: Arc::default(),
             key_limit: rate_per_hour
                 .filter(|&r| r > 0)
                 .map(|r| Limiter::new(r, BURST)),
@@ -152,7 +164,12 @@ impl Server {
             "the desk needs the web pages (--web-origin)"
         );
         self.cache = Some(cache.clone());
-        let (on_save, on_remove) = index_updater(self.index.clone(), self.slots.clone(), cache);
+        let (on_save, on_remove) = index_updater(
+            self.index.clone(),
+            self.slots.clone(),
+            self.changes.clone(),
+            cache,
+        );
         self.desk = Some(Arc::new(
             desk.with_history()
                 .with_on_save(on_save)
@@ -230,6 +247,13 @@ impl Server {
         swept
     }
 
+    /// Waits up to `wait` for an identify slot instead of [`SLOT_WAIT`]. Zero
+    /// answers busy at once when every slot is taken.
+    pub fn with_slot_wait(mut self, wait: Duration) -> Self {
+        self.slot_wait = wait;
+        self
+    }
+
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
     pub(crate) fn take(&self, key: [u8; 32], now: Instant) -> Result<(), u32> {
         match &self.key_limit {
@@ -276,74 +300,174 @@ impl Server {
     }
 }
 
-/// The desk's hooks into `index`. The save hook rebuilds one reference and swaps
-/// it in. It waits for an identify slot first, so a feature extraction never runs
-/// alongside an identification on the small server. The remove hook drops a
-/// deleted photo at once, and a rebuild still running for it is then thrown away.
+/// The identify slots, shared with background work (index rebuilds, canonical
+/// lines). Background work gives way: it takes a slot only while no identify is
+/// waiting for one, so a climber at the wall is answered first.
+#[derive(Clone)]
+pub(crate) struct Slots {
+    pub(crate) sem: Arc<Semaphore>,
+    /// Identify requests waiting for a slot right now.
+    waiting: Arc<AtomicUsize>,
+}
+
+/// How often background work looks again while an identify is waiting.
+const YIELD_EVERY: Duration = Duration::from_millis(20);
+
+impl Slots {
+    pub(crate) fn new(n: usize) -> Self {
+        Self {
+            sem: Arc::new(Semaphore::new(n.max(1))),
+            waiting: Arc::default(),
+        }
+    }
+
+    /// A slot for background work, once no identify is waiting. None only if
+    /// the semaphore was closed.
+    pub(crate) async fn background(&self) -> Option<OwnedSemaphorePermit> {
+        loop {
+            let permit = self.sem.clone().acquire_owned().await.ok()?;
+            if self.waiting.load(Ordering::SeqCst) == 0 {
+                return Some(permit);
+            }
+            // The semaphore is fair: the waiting identify gets this slot.
+            drop(permit);
+            tokio::time::sleep(YIELD_EVERY).await;
+        }
+    }
+
+    /// A slot for an identification, waiting up to `wait` for one. None: still
+    /// busy after that.
+    pub(crate) async fn identify(&self, wait: Duration) -> Option<OwnedSemaphorePermit> {
+        if let Ok(p) = self.sem.clone().try_acquire_owned() {
+            return Some(p);
+        }
+        if wait.is_zero() {
+            return None;
+        }
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.waiting);
+        tokio::time::timeout(wait, self.sem.clone().acquire_owned())
+            .await
+            .ok()?
+            .ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
+    }
+}
+
+/// Each photo's newest change to the live index, a save or a delete, numbered in
+/// order. A rebuild lands only if its save is still the photo's newest change when
+/// it finishes, so a slow rebuild of older lines never overwrites newer ones, and a
+/// deleted photo never comes back. Deleted photos are also left out of identify
+/// straight away, before the index itself drops them.
+#[derive(Default)]
+pub(crate) struct Changes {
+    next: AtomicU64,
+    /// Photo id -> (number of its newest change, whether that change is a delete).
+    latest: std::sync::Mutex<std::collections::HashMap<String, (u64, bool)>>,
+}
+
+impl Changes {
+    fn record(&self, id: &str, deleted: bool) -> u64 {
+        let n = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        self.lock().insert(id.to_string(), (n, deleted));
+        n
+    }
+
+    fn is_latest(&self, id: &str, n: u64) -> bool {
+        self.lock().get(id).is_some_and(|&(m, _)| m == n)
+    }
+
+    /// Photos deleted since their last save: identify skips them.
+    pub(crate) fn deleted(&self) -> Vec<String> {
+        self.lock()
+            .iter()
+            .filter(|(_, (_, d))| *d)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (u64, bool)>> {
+        self.latest.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The desk's hooks into `index`. The save hook rebuilds one reference in the
+/// background and swaps it in, if no newer save or delete of that photo came
+/// since (see [`Changes`]). It takes an identify slot first, so a feature
+/// extraction never runs alongside an identification on the small server, and
+/// gives way to identifications waiting. The remove hook hides the photo from
+/// identify at once and drops it from the index in the background.
+///
+/// Neither hook waits for the index lock on the caller's thread: an identify can
+/// hold its read lock for seconds, and the caller may be one of the server's few
+/// request threads.
 pub(crate) fn index_updater(
     index: Arc<RwLock<Index>>,
-    slots: Arc<Semaphore>,
+    slots: Slots,
+    changes: Arc<Changes>,
     cache: PathBuf,
 ) -> (crate::desk::SaveHook, crate::desk::RemoveHook) {
-    // Deleted since their last save. Read and changed under the index lock.
-    let removed: Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Arc::default();
     let on_remove: crate::desk::RemoveHook = {
-        let (index, removed) = (index.clone(), removed.clone());
+        let (index, changes) = (index.clone(), changes.clone());
         Arc::new(move |id: String| {
-            let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
-            removed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id.clone());
-            if ix.replace(&id, None) {
-                eprintln!(
-                    "index: removed {id}, deleted ({} references)",
-                    ix.references.len()
-                );
-            }
+            let n = changes.record(&id, true);
+            let (index, changes) = (index.clone(), changes.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+                if changes.is_latest(&id, n) && ix.replace(&id, None) {
+                    eprintln!(
+                        "index: removed {id}, deleted ({} references)",
+                        ix.references.len()
+                    );
+                }
+            });
         })
     };
     let on_save: crate::desk::SaveHook = Arc::new(move |id, photo, sidecar| {
-        {
-            let _ix = index.write().unwrap_or_else(|e| e.into_inner());
-            removed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-        }
-        let (index, slots, cache, removed) =
-            (index.clone(), slots.clone(), cache.clone(), removed.clone());
+        let n = changes.record(&id, false);
+        let (index, slots, cache, changes) =
+            (index.clone(), slots.clone(), cache.clone(), changes.clone());
         tokio::spawn(async move {
-            let Ok(permit) = slots.acquire_owned().await else {
+            let Some(permit) = slots.background().await else {
                 return;
             };
-            let id2 = id.clone();
-            let loaded = tokio::task::spawn_blocking(move || {
+            let done = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                climbid_engine_matcher::identify::Reference::load(&id2, &photo, sidecar, &cache)
+                if !changes.is_latest(&id, n) {
+                    return; // A newer save or a delete came meanwhile.
+                }
+                let reference = match climbid_engine_matcher::identify::Reference::load(
+                    &id, &photo, sidecar, &cache,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => return eprintln!("index: couldn't load {id}: {e:#}"),
+                };
+                let kept = reference.is_some();
+                let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+                if !changes.is_latest(&id, n) {
+                    return; // Changed again while this was loading.
+                }
+                if ix.replace(&id, reference) {
+                    eprintln!(
+                        "index: {} {id} ({} references)",
+                        if kept { "updated" } else { "removed" },
+                        ix.references.len()
+                    );
+                }
             })
             .await;
-            match loaded {
-                Ok(Ok(reference)) => {
-                    let kept = reference.is_some();
-                    let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
-                    if removed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .contains(&id)
-                    {
-                        return; // Deleted while this was loading.
-                    }
-                    if ix.replace(&id, reference) {
-                        eprintln!(
-                            "index: {} {id} ({} references)",
-                            if kept { "updated" } else { "removed" },
-                            ix.references.len()
-                        );
-                    }
-                }
-                Ok(Err(e)) => eprintln!("index: couldn't load {id}: {e:#}"),
-                Err(e) => eprintln!("index: loading {id} failed: {e}"),
+            if let Err(e) = done {
+                eprintln!("index: rebuild failed: {e}");
             }
         });
     });
@@ -368,6 +492,23 @@ pub fn read_keys_file(path: &Path) -> Result<Vec<String>> {
         .map(|l| l.split('#').next().unwrap_or("").trim().to_string())
         .filter(|l| !l.is_empty())
         .collect())
+}
+
+/// Request threads the server runs at least, however few CPUs the machine has.
+/// The Droplet has one: with one thread, any request that waits (a SQLite lock,
+/// a photo being hashed) would hold up every other request behind it.
+pub const MIN_WORKERS: usize = 4;
+
+/// The runtime `serve` runs on: one request thread per CPU, at least
+/// [`MIN_WORKERS`]. Identifications and other heavy work run on the blocking
+/// pool, limited by the identify slots.
+pub fn runtime() -> Result<tokio::runtime::Runtime> {
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(cpus.max(MIN_WORKERS))
+        .enable_all()
+        .build()
+        .context("starting the runtime")
 }
 
 pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
@@ -434,7 +575,20 @@ pub fn app(server: Arc<Server>) -> Router {
         .merge(crate::web::routes())
         .merge(crate::web::desk_routes(&server))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::map_response(security_headers))
         .with_state(server)
+}
+
+/// Headers every response carries, API, pages, photos and errors alike, unless
+/// the handler already set them. Page-specific ones (the content security
+/// policies, framing) stay with the pages.
+pub(crate) async fn security_headers(mut r: Response) -> Response {
+    let h = r.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("same-origin"));
+    r
 }
 
 // ---- Errors ----
@@ -880,9 +1034,9 @@ pub(crate) async fn identify_as(
     let form = read_form(mp).await?;
     let permit = st
         .slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::busy())?;
+        .identify(st.slot_wait)
+        .await
+        .ok_or_else(ApiError::busy)?;
     let started = Instant::now();
     let rid = request_id();
     let st2 = st.clone();
@@ -920,12 +1074,14 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
     let query = Extracted::from_bytes(photo)
         .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
     let features = query.len();
+    let deleted = st.changes.deleted();
+    let skip: Vec<&str> = deleted.iter().map(String::as_str).collect();
     let index = st.index.read().unwrap_or_else(|e| e.into_inner());
     let id = identify(
         &index,
         &query,
         gps.or(facts.gps),
-        &[],
+        &skip,
         st.radius_m,
         &st.params,
     );
@@ -1466,12 +1622,32 @@ pub(crate) mod tests {
         );
     }
 
+    fn server_waiting(wait: Duration) -> Arc<Server> {
+        let index = Index {
+            references: vec![reference(
+                "wall",
+                7,
+                Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10"),
+            )],
+        };
+        Arc::new(
+            Server::new(index, &[KEY.into()], None, 150.0, 1, None, None)
+                .unwrap()
+                .with_slot_wait(wait),
+        )
+    }
+
     #[tokio::test]
-    async fn busy_when_every_slot_is_taken() {
-        let st = server(None);
-        let _held = st.slots.clone().try_acquire_many_owned(2).unwrap();
+    async fn busy_when_every_slot_stays_taken_past_the_wait() {
+        let st = server_waiting(Duration::from_millis(150));
+        let _held = st.slots.sem.clone().try_acquire_owned().unwrap();
         let app = app(st);
+        let started = Instant::now();
         let (status, headers, v) = post(&app, Some(KEY), Some(&jpeg(7)), &[]).await;
+        assert!(
+            started.elapsed() >= Duration::from_millis(150),
+            "answered before the wait"
+        );
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_fits("Error", &v);
         assert_eq!(v["error"]["code"], "busy");
@@ -1699,5 +1875,237 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn with_no_wait_a_taken_slot_is_busy_at_once() {
+        let st = server_waiting(Duration::ZERO);
+        let _held = st.slots.sem.clone().try_acquire_owned().unwrap();
+        let app = app(st);
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &[]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(v["error"]["code"], "busy");
+    }
+
+    #[tokio::test]
+    async fn identify_waits_for_a_slot_freed_within_the_wait() {
+        let st = server_waiting(SLOT_WAIT);
+        let held = st.slots.sem.clone().try_acquire_owned().unwrap();
+        let slots = st.slots.clone();
+        let app = app(st);
+        let req =
+            tokio::spawn(
+                async move { post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await },
+            );
+        // The request reads its photo, then waits for the slot.
+        for _ in 0..200 {
+            if slots.waiting() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(slots.waiting(), 1, "identify isn't waiting for the slot");
+        drop(held);
+        let (status, _, v) = req.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["status"], "match");
+        assert_eq!(slots.waiting(), 0, "the waiting count is given back");
+    }
+
+    #[tokio::test]
+    async fn background_work_gives_way_to_a_waiting_identify() {
+        let slots = Slots::new(1);
+        let held = slots.sem.clone().try_acquire_owned().unwrap();
+        let order: Arc<std::sync::Mutex<Vec<&str>>> = Arc::default();
+        // Background work queues for the slot first...
+        let bg = {
+            let (slots, order) = (slots.clone(), order.clone());
+            tokio::spawn(async move {
+                let _p = slots.background().await.unwrap();
+                order.lock().unwrap().push("background");
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // ...then an identify arrives and waits too.
+        let id = {
+            let (slots, order) = (slots.clone(), order.clone());
+            tokio::spawn(async move {
+                let p = slots.identify(Duration::from_secs(5)).await;
+                assert!(p.is_some(), "identify got no slot");
+                order.lock().unwrap().push("identify");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(held);
+        id.await.unwrap();
+        bg.await.unwrap();
+        assert_eq!(*order.lock().unwrap(), ["identify", "background"]);
+    }
+
+    #[tokio::test]
+    async fn background_work_takes_a_free_slot_straight_away() {
+        let slots = Slots::new(1);
+        let p = tokio::time::timeout(Duration::from_secs(1), slots.background()).await;
+        assert!(matches!(p, Ok(Some(_))));
+    }
+
+    #[test]
+    fn only_a_photos_newest_change_counts() {
+        let c = Changes::default();
+        let first = c.record("wall", false);
+        let second = c.record("wall", false);
+        assert!(!c.is_latest("wall", first), "an older save must not land");
+        assert!(c.is_latest("wall", second));
+        let other = c.record("other", false);
+        assert!(c.is_latest("other", other), "photos are counted apart");
+        assert!(c.deleted().is_empty());
+        let gone = c.record("wall", true);
+        assert!(
+            !c.is_latest("wall", second),
+            "a delete beats the save before it"
+        );
+        assert!(c.is_latest("wall", gone));
+        assert_eq!(c.deleted(), ["wall"]);
+        c.record("wall", false);
+        assert!(
+            c.deleted().is_empty(),
+            "saving it again (a restore) brings it back"
+        );
+    }
+
+    /// The index updater over one photo on disk, with `slots` identify slots.
+    fn updater(
+        slots: usize,
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        Arc<RwLock<Index>>,
+        Slots,
+        Arc<Changes>,
+        crate::desk::SaveHook,
+        crate::desk::RemoveHook,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("wall.jpg");
+        std::fs::write(&photo, jpeg(7)).unwrap();
+        let index = Arc::new(RwLock::new(Index { references: vec![] }));
+        let slots = Slots::new(slots);
+        let changes = Arc::<Changes>::default();
+        let (save, remove) = index_updater(
+            index.clone(),
+            slots.clone(),
+            changes.clone(),
+            dir.path().join("cache"),
+        );
+        (dir, photo, index, slots, changes, save, remove)
+    }
+
+    fn sidecar_named(name: &str) -> Sidecar {
+        let mut s: Sidecar = serde_json::from_value(serde_json::json!({
+            "schema": "climbid-engine/topo@1",
+            "photo": {"id": "wall", "width": 480, "height": 640, "gps": AT},
+            "lines": [{"climb_uuid": "local:left-crack", "climb_name": "x",
+                       "points": [[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]}],
+            "updated_at": "2026-12-03T00:00:00Z"
+        }))
+        .unwrap();
+        s.lines.truncate(1);
+        s.lines[0].climb_name = name.into();
+        s
+    }
+
+    fn names(index: &RwLock<Index>) -> Vec<String> {
+        index
+            .read()
+            .unwrap()
+            .references
+            .iter()
+            .flat_map(|r| r.sidecar.lines.iter().map(|l| l.climb_name.clone()))
+            .collect()
+    }
+
+    /// Waits (feature extraction is slow in a debug build) until the index holds
+    /// `want`, then until every slot is free again, so no rebuild is still running.
+    async fn wait_names(index: &RwLock<Index>, slots: &Slots, n: u32, want: &[&str]) {
+        for _ in 0..1200 {
+            if names(index) == want {
+                let _all = slots.sem.clone().acquire_many_owned(n).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert_eq!(names(index), want, "changed after settling");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("index has {:?}, wanted {want:?}", names(index));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rapid_saves_end_with_the_newest_lines_even_with_two_slots() {
+        let (_dir, photo, index, slots, _, save, _) = updater(2);
+        let held = slots.sem.clone().try_acquire_many_owned(2).unwrap();
+        for i in 0..6 {
+            save(
+                "wall".into(),
+                photo.clone(),
+                sidecar_named(&format!("Save {i}")),
+            );
+        }
+        drop(held);
+        wait_names(&index, &slots, 2, &["Save 5"]).await;
+    }
+
+    #[tokio::test]
+    async fn a_delete_hides_the_photo_from_identify_before_the_index_drops_it() {
+        let (_dir, photo, index, slots, changes, save, remove) = updater(1);
+        save("wall".into(), photo.clone(), sidecar_named("Left Crack"));
+        wait_names(&index, &slots, 1, &["Left Crack"]).await;
+        // Hold the index as a long identify would: the delete must not wait for it.
+        let reading = index.read().unwrap();
+        let started = Instant::now();
+        remove("wall".into());
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "the delete waited for the index"
+        );
+        assert_eq!(changes.deleted(), ["wall"], "identify skips it from now on");
+        drop(reading);
+        for _ in 0..100 {
+            if names(&index).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            names(&index).is_empty(),
+            "the index still has the deleted photo"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_save_does_not_wait_for_a_long_identify() {
+        let (_dir, photo, index, slots, _, save, _) = updater(1);
+        let sidecar = sidecar_named("Left Crack");
+        let reading = index.read().unwrap();
+        let started = Instant::now();
+        save("wall".into(), photo.clone(), sidecar);
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "the save waited for the index: {:?}",
+            started.elapsed()
+        );
+        drop(reading);
+        wait_names(&index, &slots, 1, &["Left Crack"]).await;
+    }
+
+    #[tokio::test]
+    async fn identify_leaves_out_a_photo_deleted_but_not_yet_dropped() {
+        let st = server_waiting(SLOT_WAIT);
+        st.changes.record("wall", true);
+        let app = app(st.clone());
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_ne!(v["status"], "match", "matched a deleted photo: {v}");
+        assert_eq!(st.index.read().unwrap().references.len(), 1);
     }
 }

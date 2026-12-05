@@ -869,7 +869,7 @@ pub async fn spread(
     only: Option<Vec<String>>,
     set_aside: bool,
 ) -> Vec<Spread> {
-    let Ok(permit) = st.slots.clone().acquire_owned().await else {
+    let Some(permit) = st.slots.background().await else {
         return vec![];
     };
     let st2 = st.clone();
@@ -1185,10 +1185,6 @@ async fn photo(
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
     );
     Ok(r)
 }
