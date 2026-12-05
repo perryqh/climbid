@@ -10,7 +10,7 @@ Items marked **(open)** are guesses that Perry hasn't decided yet. Treat them as
 
 Everything else exists to make that answer right:
 
-1. **Identify** (`/identify`): the product climbers use. Works with a poor GPS fix (as under East Bluff), and queues photos to send later when there's no signal.
+1. **Identify** (`/identify`): the product climbers use. Works with a poor GPS fix (as under East Bluff), and queues photos to send later when there's no signal. Auto-shoot takes the photo once the phone is steady on rock; an answer can be shared as one image (drawn on the phone), and its climbs marked as sent in a private list on the phone (`/sends`) that links to Mountain Project.
 2. **Capture** (`/capture`): crag admins photograph walls on site to build the reference set, with GPS, heading, shot type and climb tags.
 3. **The desk** (`/desk/`): crag admins draw each climb's line on reference photos. The newest approved line for a climb spreads to the other photos that show it.
 4. **Suggestions and reports**: any signed-in climber can fix or add lines after an identify, or say "this is wrong". Crag admins approve them for their own crags.
@@ -31,7 +31,7 @@ Everything else exists to make that answer right:
 - **Not a guidebook or atlas.** No map of crags, no approach beta, no browsing or searching areas to plan a day out (cut in the 2026-12-04 pivot). The climb list exists to tag and draw lines, not to browse.
 - **Not a native app.** The Android app is retired and its code isn't developed further. Electron was rejected.
 - **Not offline matching** in v1. Identify needs the server; offline means "queue it and send when there's signal".
-- **Not a community or social site.** No comments, ticks, ratings or user profiles; Mountain Project does those. *(inferred from the "don't compete with Mountain Project" decision)*
+- **Not a community or social site.** No comments, public ticks, ratings or user profiles; Mountain Project does those. *(inferred from the "don't compete with Mountain Project" decision)* The sends list is the one exception Perry approved (2026-12-05): kept on the phone only, never on the server or shown to anyone, and each climb links to Mountain Project to log the tick there.
 - **Not a photo host.** Climbers' photos are the input to one answer, not content to collect.
 - **Not an open platform.** The identify API (`/v1/identify`) is for scripts and evals with API keys, not for third-party apps. *(inferred)*
 

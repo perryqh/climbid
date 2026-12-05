@@ -12,6 +12,8 @@
 <script src="/web/common.js" defer></script>
 <script src="/web/sensors.js" defer></script>
 <script src="/web/store.js" defer></script>
+<script src="/web/share.js" defer></script>
+<script src="/web/autoshoot.js" defer></script>
 <script src="/web/identify.js" defer></script>
 </head>
 <body data-page="identify">
@@ -22,6 +24,8 @@
     <label class="button primary" for="camera">Take a photo</label>
     <label class="button" for="library">Choose a photo</label>
   </div>
+  <!-- Shown when the browser can open a live camera (autoshoot.js). -->
+  <button id="autoshoot" class="button autoshoot" type="button" hidden>Auto-shoot: hold steady on the wall</button>
   <!-- capture opens the camera straight away; without it the phone offers its photo library. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
   <input id="library" type="file" accept="image/jpeg,image/*" hidden>
@@ -35,7 +39,7 @@
     <figcaption><ol id="climbs"></ol></figcaption>
   </figure>
   <div id="report-slot"></div>
-  <p class="muted"><a href="/history">History</a>: walls you identified, kept on this phone.</p>
+  <p class="muted"><a href="/history">History</a>: walls you identified, kept on this phone. <a href="/sends">Sends</a>: climbs you marked as sent.</p>
 </main>
 </body>
 </html>
