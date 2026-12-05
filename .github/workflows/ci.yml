@@ -105,3 +105,5 @@ jobs:
         run: node crates/server/web/tests/waitlist.cjs
       - name: Identify upload and scan
         run: node crates/server/web/tests/identify_upload.cjs
+      - name: Identify auto-shoot, share image and sends
+        run: node crates/server/web/tests/identify_extras.cjs

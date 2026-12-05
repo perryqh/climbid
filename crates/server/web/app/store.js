@@ -1,7 +1,8 @@
 // What the phone keeps for the climber, in IndexedDB: photos waiting for signal,
-// and the history of walls they identified (photo, lines and climbs), so a past
-// answer opens with no signal. Nothing here leaves the phone except a waiting
-// photo, sent for identification once there's signal.
+// the history of walls they identified (photo, lines and climbs), so a past
+// answer opens with no signal, and the climbs they marked as sent. Nothing here
+// leaves the phone except a waiting photo, sent for identification once there's
+// signal.
 "use strict";
 
 /** Most identifies kept in the history; the oldest go first. About 0.5 MB each. */
@@ -16,12 +17,13 @@ const store = {
     if (this.db) return this.db;
     try {
       this.db = await new Promise((ok, fail) => {
-        // Version 1 had only "waiting"; version 2 adds "history".
-        const r = indexedDB.open("climbid-identify", 2);
+        // Version 1 had only "waiting"; version 2 adds "history", version 3 "sends".
+        const r = indexedDB.open("climbid-identify", 3);
         r.onupgradeneeded = () => {
           const db = r.result;
           if (!db.objectStoreNames.contains("waiting")) db.createObjectStore("waiting", { keyPath: "id" });
           if (!db.objectStoreNames.contains("history")) db.createObjectStore("history", { keyPath: "id" });
+          if (!db.objectStoreNames.contains("sends")) db.createObjectStore("sends", { keyPath: "climb_uuid" });
         };
         r.onsuccess = () => {
           // Another tab is deleting it (sign-out): let go so that can finish.
@@ -76,13 +78,86 @@ const store = {
   },
 };
 
+/**
+ * The climbs the climber marked as sent: a plain personal list on this phone,
+ * one entry per climb, linked to Mountain Project (where ticks, ratings and
+ * comments live). Not sent to the server and not shown to anyone else.
+ */
+const sends = {
+  /** Every send, newest first. */
+  async all() {
+    return (await store.all("sends")).reverse();
+  },
+
+  /** The climb_uuids marked as sent, as a Set. */
+  async ids() {
+    return new Set((await store.all("sends")).map((s) => s.climb_uuid));
+  },
+
+  /** Marks climb `c` (from an identify answer `resp`) as sent today. */
+  async mark(c, resp) {
+    await store.put("sends", {
+      climb_uuid: c.climb_uuid,
+      name: c.name,
+      grade: c.grade || null,
+      mountain_project_url: c.mountain_project_url || null,
+      area_name: resp.area_name || null,
+      area_uuid: resp.area_uuid || null,
+      at: Date.now(),
+    });
+  },
+
+  async unmark(climbUuid) {
+    await store.remove("sends", climbUuid);
+  },
+};
+
+/**
+ * A "Sent it" toggle on each climb of an answer already drawn into `list` by
+ * drawAnswer. Does nothing where the browser keeps no data (private mode).
+ */
+async function addSendToggles(resp, list) {
+  if (!(await store.open())) return;
+  const sent = await sends.ids();
+  const items = list.querySelectorAll(":scope > li");
+  resp.climbs.forEach((c, i) => {
+    const li = items[i];
+    if (!li || !c.climb_uuid) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "sent-toggle";
+    const paint = (on) => {
+      b.setAttribute("aria-pressed", String(on));
+      b.textContent = on ? "Sent ✓" : "Mark sent";
+      b.title = on ? "In your sends. Tap to take it off." : "Add to your sends on this phone";
+    };
+    paint(sent.has(c.climb_uuid));
+    b.addEventListener("click", async (e) => {
+      e.stopPropagation(); // don't also select the line
+      const on = b.getAttribute("aria-pressed") !== "true";
+      b.disabled = true;
+      try {
+        if (on) await sends.mark(c, resp);
+        else await sends.unmark(c.climb_uuid);
+        paint(on);
+      } finally {
+        b.disabled = false;
+      }
+    });
+    // Before the Mountain Project link, which takes a row of its own.
+    const mp = li.querySelector("a.mp");
+    if (mp) mp.before(b);
+    else li.append(b);
+  });
+}
+
 /** Answers the service worker keeps for offline use that belong to whoever is signed in. */
 const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all"];
 
 /**
  * Forgets everything this phone keeps for the signed-in climber: the identify
- * history (photos with their location), photos waiting for signal, and the
- * kept copies of who is signed in. Run on sign-out and after "Delete my data",
+ * history (photos with their location), photos waiting for signal, the sends
+ * list, and the kept copies of who is signed in. Run on sign-out and after "Delete my data",
  * so the next person on a shared phone sees none of it and sends none of it.
  */
 async function clearLocalData() {

@@ -48,6 +48,10 @@ const IDENTIFY_JS: &str = include_str!("../web/app/identify.js");
 const HISTORY_HTML: &str = include_str!("../web/app/history.html");
 const HISTORY_JS: &str = include_str!("../web/app/history.js");
 const STORE_JS: &str = include_str!("../web/app/store.js");
+const SENDS_HTML: &str = include_str!("../web/app/sends.html");
+const SENDS_JS: &str = include_str!("../web/app/sends.js");
+const SHARE_JS: &str = include_str!("../web/app/share.js");
+const AUTOSHOOT_JS: &str = include_str!("../web/app/autoshoot.js");
 const CAPTURE_HTML: &str = include_str!("../web/app/capture.html");
 const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
 const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
@@ -121,6 +125,19 @@ pub fn routes() -> Router<Arc<Server>> {
         .route(
             "/web/store.js",
             get(|s| asset(s, "text/javascript", STORE_JS)),
+        )
+        .route("/sends", get(|s| page(s, SENDS_HTML)))
+        .route(
+            "/web/sends.js",
+            get(|s| asset(s, "text/javascript", SENDS_JS)),
+        )
+        .route(
+            "/web/share.js",
+            get(|s| asset(s, "text/javascript", SHARE_JS)),
+        )
+        .route(
+            "/web/autoshoot.js",
+            get(|s| asset(s, "text/javascript", AUTOSHOOT_JS)),
         )
         .route("/web/app.css", get(|s| asset(s, "text/css", APP_CSS)))
         .route(
@@ -940,6 +957,10 @@ pub(crate) mod tests {
             "/history",
             "/web/history.js",
             "/web/store.js",
+            "/sends",
+            "/web/sends.js",
+            "/web/share.js",
+            "/web/autoshoot.js",
             "/reports",
             "/web/reports.js",
             "/web/reports",
@@ -1007,7 +1028,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn pages_carry_security_headers() {
         let app = server();
-        for path in ["/", APP_HOME, "/identify", "/capture"] {
+        for path in ["/", APP_HOME, "/identify", "/history", "/sends", "/capture"] {
             let (s, h, body) = send(&app, get(path, None)).await;
             assert_eq!(s, StatusCode::OK, "{path}");
             assert!(body.contains("ClimbID"), "{path}");
@@ -1032,6 +1053,7 @@ pub(crate) mod tests {
             INDEX_HTML,
             IDENTIFY_HTML,
             HISTORY_HTML,
+            SENDS_HTML,
             include_str!("../web/app/reports.html"),
             CAPTURE_HTML,
         ] {
@@ -1108,11 +1130,17 @@ pub(crate) mod tests {
             "a fixed worker reaches phones"
         );
         let shell = sw_list("SHELL");
-        for page in [APP_HOME, "/identify", "/history", "/capture"] {
+        for page in [APP_HOME, "/identify", "/history", "/sends", "/capture"] {
             assert!(shell.iter().any(|p| p == page), "{page}");
         }
         // Every file the pages load is kept, and every kept path exists.
-        for html in [INDEX_HTML, IDENTIFY_HTML, HISTORY_HTML, CAPTURE_HTML] {
+        for html in [
+            INDEX_HTML,
+            IDENTIFY_HTML,
+            HISTORY_HTML,
+            SENDS_HTML,
+            CAPTURE_HTML,
+        ] {
             for part in html.split("=\"/").skip(1) {
                 let path = format!("/{}", &part[..part.find('"').unwrap()]);
                 if path.starts_with("/web/") || path.ends_with(".webmanifest") {
@@ -1983,7 +2011,7 @@ pub(crate) mod tests {
         // With no signal the photo waits on the phone and goes when signal is back.
         assert!(js.contains("await waitingQueue.add(item)"));
         assert!(js.contains("await waitingQueue.start()"));
-        assert!(STORE_JS.contains(r#"indexedDB.open("climbid-identify", 2)"#));
+        assert!(STORE_JS.contains(r#"indexedDB.open("climbid-identify", 3)"#));
         assert!(STORE_JS.contains(r#"window.addEventListener("online", () => this.flush())"#));
         assert!(html.contains(r#"<p id="waiting" class="muted" hidden></p>"#));
         // Originals stay under the server's photo limit, or get shrunk.
@@ -2000,6 +2028,103 @@ pub(crate) mod tests {
         assert!(js.contains(&edge), "{edge}");
         // A library photo's own location survives the shrinking, sent beside it.
         assert!(js.contains("if (fromLibrary && own)"));
+    }
+
+    /// The strings in `js` that would send something off the phone.
+    fn network_calls(js: &str) -> Vec<&'static str> {
+        [
+            "fetch(",
+            "climbid.call(",
+            "XMLHttpRequest",
+            "sendBeacon",
+            "WebSocket",
+            "EventSource",
+            "sendIdentify(",
+        ]
+        .into_iter()
+        .filter(|n| js.contains(n))
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn auto_shoot_share_and_sends_are_served_and_wired_in() {
+        let app = server();
+        for (path, body) in [
+            ("/web/autoshoot.js", AUTOSHOOT_JS),
+            ("/web/share.js", SHARE_JS),
+            ("/web/sends.js", SENDS_JS),
+        ] {
+            let (s, h, got) = send(&app, get(path, None)).await;
+            assert_eq!(s, StatusCode::OK, "{path}");
+            assert_eq!(h[header::CONTENT_TYPE], "text/javascript", "{path}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path}");
+            assert_eq!(got, body, "{path}");
+        }
+        // Both identify pages load the share and auto-shoot scripts before
+        // identify.js, which uses them, and offer the button only once the
+        // script finds a camera.
+        for html in [INDEX_HTML, IDENTIFY_HTML] {
+            let at = |src: &str| html.find(&format!("<script src=\"{src}\"")).expect(src);
+            assert!(at("/web/store.js") < at("/web/share.js"));
+            assert!(at("/web/share.js") < at("/web/identify.js"));
+            assert!(at("/web/autoshoot.js") < at("/web/identify.js"));
+            let button = html
+                .split("<button id=\"autoshoot\"")
+                .nth(1)
+                .expect("auto-shoot button");
+            assert!(button[..button.find('>').unwrap()].contains(" hidden"));
+            assert!(html.contains("href=\"/sends\""), "a way to the sends");
+        }
+        assert!(IDENTIFY_JS.contains("autoshoot.available()"));
+        assert!(IDENTIFY_JS.contains("onShot: (file) => identify(file, false)"));
+        assert!(IDENTIFY_JS.contains("slot.append(shareButton(entry))"));
+        assert!(IDENTIFY_JS.contains("addSendToggles(resp,"));
+        assert!(HISTORY_HTML.contains("<script src=\"/web/share.js\""));
+        assert!(HISTORY_JS.contains("shareButton(e)") && HISTORY_JS.contains("addSendToggles("));
+        for src in ["/web/common.js", "/web/store.js", "/web/sends.js"] {
+            assert!(
+                SENDS_HTML.contains(&format!("<script src=\"{src}\" defer>")),
+                "{src}"
+            );
+        }
+        // Auto-shoot's darkness limit is the one identify.js warns at.
+        let dark = IDENTIFY_JS
+            .split("const TOO_DARK = ")
+            .nth(1)
+            .and_then(|r| r.split(';').next())
+            .unwrap();
+        assert!(AUTOSHOOT_JS.contains(&format!("DARK: {dark},")), "{dark}");
+        // The camera isn't turned off for the page by a permissions policy.
+        let (_, h, _) = send(&app, get("/identify", None)).await;
+        if let Some(p) = h.get("permissions-policy") {
+            assert!(!p.to_str().unwrap().contains("camera=()"));
+        }
+    }
+
+    #[test]
+    fn auto_shoot_share_and_sends_keep_everything_on_the_phone() {
+        // Frames, the share image and the sends list never reach the server: the
+        // only photo that leaves is the one auto-shoot hands to identify().
+        for (name, js) in [
+            ("autoshoot.js", AUTOSHOOT_JS),
+            ("share.js", SHARE_JS),
+            ("sends.js", SENDS_JS),
+        ] {
+            assert_eq!(network_calls(js), Vec::<&str>::new(), "{name}");
+        }
+        let store_sends = &STORE_JS[STORE_JS.find("const sends = {").unwrap()
+            ..STORE_JS
+                .find("/** The form the identify endpoint takes")
+                .unwrap()];
+        assert_eq!(network_calls(store_sends), Vec::<&str>::new());
+        // A send is kept by climb, once, in its own store of the phone's database.
+        assert!(STORE_JS.contains(r#"createObjectStore("sends", { keyPath: "climb_uuid" })"#));
+        // The camera stops when the viewfinder closes or the page is hidden.
+        assert!(AUTOSHOOT_JS.contains("for (const t of this.stream.getTracks()) t.stop();"));
+        assert!(AUTOSHOOT_JS.contains("if (document.hidden) this.close();"));
+        // The share image is drawn on a canvas, which writes no EXIF (so no location).
+        assert!(SHARE_JS.contains("c.toBlob("));
+        assert!(!SHARE_JS.contains(".lat") && !SHARE_JS.contains(".lng"));
     }
 
     #[tokio::test]
