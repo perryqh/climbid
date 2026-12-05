@@ -5,6 +5,11 @@
 # the Droplet (once deploy/setup-deploy-key.sh has stored the DEPLOY_* secrets).
 # A red CI run on main never ships, however fast the merge. The Droplet rolls
 # back by itself if the new version isn't healthy, and this job then fails.
+#
+# Jobs run on the home runner (label climbid-home) unless the repo variable
+# CI_RUNNER is `github`; see docs/home-runner.md. On the home runner the build
+# job hands the binary to publish through a folder on that box rather than an
+# Actions artifact, since artifact storage on this private repo is billed.
 name: server
 
 on:
@@ -28,7 +33,9 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # Never run a fork's pull request on the home runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-24.04' || 'climbid-home' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,12 +44,19 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
       - run: cargo build --release -p climbid-engine --locked
       - name: Name the binary
         run: |
-          cp target/release/climbid-engine climbid-engine-x86_64-linux
+          cp "${CARGO_TARGET_DIR:-target}/release/climbid-engine" climbid-engine-x86_64-linux
           sha256sum climbid-engine-x86_64-linux > climbid-engine-x86_64-linux.sha256
+      # Same box as publish: keep it in a folder named for this run, and drop
+      # all but the newest five.
+      - name: Keep the binary on the home runner
+        if: runner.environment == 'self-hosted'
+        run: deploy/runner/stash.sh put "$HOME/climbid-builds" "$GITHUB_RUN_ID" climbid-engine-x86_64-linux climbid-engine-x86_64-linux.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.environment == 'github-hosted'
         with:
           name: server
           path: |
@@ -58,7 +72,7 @@ jobs:
   publish:
     needs: [build, ci]
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-24.04' || 'climbid-home' }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -66,7 +80,11 @@ jobs:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Take the binary from the home runner
+        if: runner.environment == 'self-hosted'
+        run: deploy/runner/stash.sh get "$HOME/climbid-builds" "$GITHUB_RUN_ID" .
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.environment == 'github-hosted'
         with:
           name: server
       - name: Check the binary
@@ -85,12 +103,16 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_DOMAIN: ${{ secrets.DEPLOY_DOMAIN }}
+        # The key and host key go in the job's temp folder, not ~/.ssh, so
+        # nothing is left on a runner that outlives the job.
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          K="$RUNNER_TEMP/deploy-ssh"
+          install -m 700 -d "$K"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$K/key" && chmod 600 "$K/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$K/known_hosts"
           deploy/bundle.sh climbid-engine-x86_64-linux \
-            | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "root@$DEPLOY_HOST"
+            | ssh -i "$K/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+                -o UserKnownHostsFile="$K/known_hosts" "root@$DEPLOY_HOST"
           for _ in $(seq 30); do
             curl -sf "https://${DEPLOY_DOMAIN:-api.climbid.app}/v1/health" && echo && exit 0
             sleep 5
@@ -99,4 +121,4 @@ jobs:
           exit 1
       - name: Remove the deploy key
         if: always()
-        run: rm -f ~/.ssh/deploy
+        run: rm -rf "$RUNNER_TEMP/deploy-ssh"
