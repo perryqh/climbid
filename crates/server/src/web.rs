@@ -2440,14 +2440,27 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// How long a test waits for background work (index rebuilds, canonical
+    /// lines). Feature extraction and matching run unoptimized in test builds,
+    /// and CI runs the whole suite at once on two cores: one test there took over
+    /// 60 s just waiting its turn for the identify slot.
+    pub(crate) const BACKGROUND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+
     async fn wait_for_index(server: &Server, want: &[&str]) {
-        for _ in 0..600 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < BACKGROUND_DEADLINE {
             if index_lines(server) == want {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         panic!("index has {:?}, wanted {want:?}", index_lines(server));
+    }
+
+    /// The ids in the live index, for a failure message.
+    fn index_ids(server: &Server) -> Vec<String> {
+        let ix = server.index.read().unwrap();
+        ix.references.iter().map(|r| r.id.clone()).collect()
     }
 
     /// On a one-thread runtime, as the one-CPU Droplet used to run: a desk save
@@ -4759,13 +4772,11 @@ pub(crate) mod tests {
         .await;
         draw(&d, &crag, "other", &[("Left Crack", 0.2), ("Pine", 0.7)]).await;
         draw(&d, &crag, "lonely", &[("Left Crack", 0.4)]).await;
-        for _ in 0..600 {
-            if d.server.index.read().unwrap().references.len() == 3 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        assert_eq!(d.server.index.read().unwrap().references.len(), 3);
+        wait_until("all three photos in the index", || {
+            d.server.index.read().unwrap().references.len() == 3
+        })
+        .await;
+        assert_eq!(index_ids(&d.server).len(), 3, "{:?}", index_ids(&d.server));
 
         // A crag admin fixes Left Crack from Identify, on a photo of the same rock as "wall".
         let fixed = r#"[{"climb_uuid": "local:left-crack", "climb_name": "Left Crack",
@@ -4780,7 +4791,8 @@ pub(crate) mod tests {
 
         // "wall": Left Crack now follows the fix; Right Face is untouched.
         let mut wall = vec![];
-        for _ in 0..1200 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < BACKGROUND_DEADLINE {
             wall = saved_lines(&d, "wall");
             if wall[0].1[0][0] > 0.45 {
                 break;
@@ -5358,7 +5370,8 @@ pub(crate) mod tests {
     }
 
     async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
-        for _ in 0..1200 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < BACKGROUND_DEADLINE {
             if ok() {
                 return;
             }
