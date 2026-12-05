@@ -37,6 +37,8 @@ pub const MAX_PHOTO_BYTES: usize = 15 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Seconds a busy client is told to wait.
 const RETRY_AFTER_S: u32 = 5;
+/// What a client is told when every identify slot is taken.
+const BUSY_MESSAGE: &str = "busy; retry shortly";
 
 pub struct Server {
     /// The reference set. The web desk and capture swap references in while serving.
@@ -71,6 +73,8 @@ pub struct Server {
     pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
+    /// Identify counters for the health page: counts only, never photos.
+    pub(crate) metrics: Arc<crate::health::Metrics>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -119,6 +123,7 @@ impl Server {
             suggestions: None,
             cache: None,
             mailer: None,
+            metrics: Arc::new(crate::health::Metrics::memory()),
         })
     }
 
@@ -170,6 +175,13 @@ impl Server {
         anyhow::ensure!(self.captures.is_some(), "suggestions need captures");
         self.suggestions = Some(Arc::new(s));
         Ok(self)
+    }
+
+    /// Keeps the health page's identify counters in `metrics` (a database file)
+    /// instead of in memory only.
+    pub fn with_metrics(mut self, metrics: crate::health::Metrics) -> Self {
+        self.metrics = Arc::new(metrics);
+        self
     }
 
     /// Turns on sign-in by emailed link (`/web/email-link`, `/signin`).
@@ -324,6 +336,7 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         }
     );
     println!("listening on http://{host}:{port}/v1/identify");
+    tokio::spawn(server.metrics.clone().flush_forever());
     // The peer address keys the sign-in limit (see `limit::client_ip`).
     axum::serve(
         listener,
@@ -430,8 +443,21 @@ impl ApiError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "busy",
-            message: "busy; retry shortly".into(),
+            message: BUSY_MESSAGE.into(),
             retry_after: Some(RETRY_AFTER_S),
+        }
+    }
+    /// How an identify that failed with this error is counted on the health page.
+    pub(crate) fn outcome(&self) -> crate::health::Outcome {
+        use crate::health::Outcome;
+        if self.code == "busy" && self.message == BUSY_MESSAGE {
+            Outcome::Busy
+        } else if self.code == "busy" {
+            Outcome::Limited
+        } else if self.status.is_server_error() {
+            Outcome::Failed
+        } else {
+            Outcome::Refused
         }
     }
     /// Over the key's hourly allowance. The contract has no 429 yet, so this is a 503
@@ -763,12 +789,33 @@ async fn identify_handler(
 }
 
 /// Runs one identification for an already authorised caller (`key` is its
-/// rate-limit bucket). Shared by the API and the web page.
+/// rate-limit bucket). Shared by the API and the web page. Counts the outcome
+/// and, for an answer, the matching time, for the health page.
 pub(crate) async fn identify_as(
     st: Arc<Server>,
     key: [u8; 32],
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
+    let metrics = st.metrics.clone();
+    match identify_timed(st, key, mp).await {
+        Ok((out, took)) => {
+            metrics.record(crate::health::Outcome::of_status(out.status), Some(took));
+            Ok(out)
+        }
+        Err(e) => {
+            metrics.record(e.outcome(), None);
+            Err(e)
+        }
+    }
+}
+
+/// [`identify_as`], with how long the identification took once it had a slot
+/// (the upload isn't counted: a slow phone connection isn't the server).
+async fn identify_timed(
+    st: Arc<Server>,
+    key: [u8; 32],
+    mp: Result<Multipart, MultipartRejection>,
+) -> Result<(Json<IdentifyResponse>, std::time::Duration), ApiError> {
     st.take(key, Instant::now())
         .map_err(ApiError::rate_limited)?;
     let mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
@@ -789,14 +836,15 @@ pub(crate) async fn identify_as(
     })
     .await
     .map_err(ApiError::internal)??;
+    let took = started.elapsed();
     eprintln!(
         "identify {rid}: {} climbs={} kept={} {} ms",
         out.status,
         out.climbs.len(),
         out.photo_kept,
-        started.elapsed().as_millis()
+        took.as_millis()
     );
-    Ok(Json(out))
+    Ok((Json(out), took))
 }
 
 /// Does the work for one request. `form` (and with it the photo) is dropped on return.

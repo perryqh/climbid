@@ -231,6 +231,37 @@ impl Reports {
         Ok((id, kept))
     }
 
+    /// Climbers' reports per wall per week since `since_unix`, for the health
+    /// page: (area uuid, start of the week in unix seconds, count). Weeks are
+    /// 7-day blocks counted from `since_unix`. Reports ClimbID filed itself and
+    /// reports with no wall are left out.
+    pub fn weekly_by_area(&self, since_unix: i64) -> Result<Vec<(String, i64, u32)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT area_uuid, ?1 + ((created_unix - ?1) / 604800) * 604800 AS week, COUNT(*)
+             FROM reports
+             WHERE created_unix >= ?1 AND area_uuid IS NOT NULL AND reporter != ?2
+             GROUP BY area_uuid, week ORDER BY area_uuid, week",
+        )?;
+        let rows = stmt
+            .query_map(params![since_unix, CLIMBID], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Moves a report's time, for tests of time windows.
+    #[cfg(test)]
+    pub(crate) fn set_created(&self, id: &str, unix: i64) {
+        self.conn()
+            .execute(
+                "UPDATE reports SET created_unix = ?2 WHERE id = ?1",
+                params![id, unix],
+            )
+            .unwrap();
+    }
+
     /// Newest first; resolved ones too when `all`.
     pub fn list(&self, all: bool) -> Result<Vec<Report>> {
         self.select("WHERE ?1 OR resolved_unix IS NULL", rusqlite::params![all])
@@ -587,6 +618,42 @@ mod tests {
         assert!(bad(|r| r.area_uuid = Some("<script>".into())));
         assert!(bad(|r| r.climbs = vec!["a b".into()]));
         assert!(bad(|r| r.lng = None));
+    }
+
+    #[test]
+    fn counts_climbers_reports_per_wall_per_week() {
+        let s = Reports::open(std::path::Path::new(":memory:"), None).unwrap();
+        let since = 1_000_000_000;
+        let week = 7 * 86_400;
+        let wall = report().area_uuid.unwrap();
+        let other = "1c8b1f4d-3a2f-4d9b-8e7c-4b2d7f3a5c21";
+        let at = |r: &NewReport, unix: i64| {
+            let (id, _) = s.add(r, None).unwrap();
+            s.set_created(&id, unix);
+        };
+        at(&report(), since + 10); // week 0
+        at(&report(), since + week - 1); // still week 0
+        at(&report(), since + week); // week 1
+        at(&report(), since - 1); // before the window: left out
+        let mut o = report();
+        o.area_uuid = Some(other.into());
+        at(&o, since + 2 * week + 5);
+        let mut none = report();
+        none.area_uuid = None;
+        at(&none, since + 20); // no wall: left out
+        let mut auto = report();
+        auto.reporter = CLIMBID.into();
+        auto.what = LINE_KEPT.into();
+        at(&auto, since + 30); // filed by ClimbID: left out
+        let mut got = s.weekly_by_area(since).unwrap();
+        got.sort();
+        let mut want = vec![
+            (wall.clone(), since, 2),
+            (wall, since + week, 1),
+            (other.to_string(), since + 2 * week, 1),
+        ];
+        want.sort();
+        assert_eq!(got, want);
     }
 
     #[test]

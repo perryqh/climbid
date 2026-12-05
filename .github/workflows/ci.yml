@@ -73,3 +73,5 @@ jobs:
         run: node crates/server/web/tests/waitlist.cjs
       - name: Identify upload and scan
         run: node crates/server/web/tests/identify_upload.cjs
+      - name: Coverage map and health page
+        run: node crates/server/web/tests/coverage_health.cjs
