@@ -503,6 +503,11 @@ fn main() -> anyhow::Result<()> {
                 "uploads refused under {min_free_mb} MB free; kept photos {keep_days} days, \
                  report photos {report_photo_days} days after resolving"
             );
+            // Identify counters for the health page sit beside the accounts.
+            let metrics_db = accounts_db.with_file_name("metrics.db");
+            let server =
+                server.with_metrics(climbid_engine_server::health::Metrics::open(&metrics_db)?);
+            println!("identify counters in {}", metrics_db.display());
             let server = match (web_origin.is_empty(), web_client_id) {
                 (true, _) => server,
                 (false, Some(id)) => {

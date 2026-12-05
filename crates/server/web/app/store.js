@@ -450,6 +450,22 @@ function reportButton(entry, slot) {
   return b;
 }
 
+// ---- Coverage ----
+
+/**
+ * After a "no reference photos here" answer: a link to the coverage page, with
+ * where the photo was taken in the fragment (it never reaches the server) so the
+ * page can say how far the nearest covered wall is.
+ */
+function coverageLink(entry) {
+  const a = document.createElement("a");
+  a.className = "button lines-open coverage-link";
+  a.textContent = "See where Identify works";
+  const near = entry.lat != null && entry.lng != null ? `#near=${entry.lat.toFixed(5)},${entry.lng.toFixed(5)}` : "";
+  a.href = `/coverage${near}`;
+  return a;
+}
+
 // ---- Add or fix lines ----
 
 /**

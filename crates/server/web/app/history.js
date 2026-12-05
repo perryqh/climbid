@@ -57,6 +57,7 @@ async function renderDetail(id) {
   if (e.resp.climbs.length) slot.append(shareButton(e));
   slot.append(linesButton(e));
   if (e.resp.status !== "no_coverage") slot.append(reportButton(e, slot));
+  else slot.append(coverageLink(e));
   document.getElementById("forget").onclick = async () => {
     await store.remove("history", e.id);
     location.hash = "";
