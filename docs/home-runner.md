@@ -15,14 +15,13 @@ deploy/runner/setup-runner.sh --check perry@192.168.30.10   # changes nothing
 deploy/runner/setup-runner.sh perry@192.168.30.10           # installs; asks for your sudo password there
 ```
 
-The check needs: Linux on x86_64, glibc no newer than the Droplet's 2.39
-(Ubuntu 24.04 or Debian 12), apt and systemd, about 8 GB of memory with 4 GB
+The check needs: Linux on x86_64 with glibc, apt and systemd, about 8 GB of memory with 4 GB
 free right now, 40 GB of free disk, and a connection to GitHub.
 
 `deploy/runner/remote-setup.sh` lists exactly what gets installed. In short:
 build tools, age, caddy (its service disabled), Node.js 22, Chromium's system
-libraries, a locked `climbid-ci` user that owns rustup, cargo-deny and the
-runner, and the runner itself as a systemd service. Run the same command again
+libraries, rootless podman, a locked `climbid-ci` user that owns rustup,
+cargo-deny and the runner, and the runner itself as a systemd service. Run the same command again
 after the pinned Rust, cargo-deny or Playwright version changes; it needs no new
 token once registered. `--uninstall` removes the runner and its user.
 
@@ -42,6 +41,14 @@ through an Actions artifact, as before.
 
 ## How jobs differ at home
 
+- Tests run natively, but the shipped binary is built in the official
+  `rust:<pinned>-bookworm` image (Debian 12, glibc 2.36) with rootless podman
+  (`deploy/runner/build-in-container.sh`), because wilson's own glibc (2.43)
+  is newer than the Droplet's 2.39 and a binary built there wouldn't start on
+  the Droplet. Every build, at home or on GitHub, then runs
+  `deploy/runner/check-glibc.sh`, which fails if the binary needs a glibc
+  newer than 2.39.
+
 - One runner, so jobs queue and run one at a time. 8 GB fits one Rust link or
   one browser run, not both.
 - `CARGO_TARGET_DIR` is `~climbid-ci/cargo-target` and stays between jobs, so
@@ -60,7 +67,8 @@ through an Actions artifact, as before.
   anyone could run code on it through a pull request.
 - Jobs skip pull requests from forks. Pull-request jobs get no secrets; only
   the publish job on main gets the deploy key.
-- Jobs run as `climbid-ci`: no password, no sudo, `NoNewPrivileges`, niced so
+- Jobs run as `climbid-ci`: no password, no sudo, not in the docker group
+  (its containers are rootless podman), niced so
   anything else on the box (TeslaMate) stays responsive. It needs only outbound
   HTTPS.
 - The runner keeps state between jobs, so a malicious crate in a Dependabot

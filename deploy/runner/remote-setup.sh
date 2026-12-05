@@ -18,12 +18,15 @@
 #
 # What install does, all idempotent:
 # - apt packages CI needs: compilers, cmake, git, age, caddy (service disabled:
-#   CI only validates Caddyfiles), rsync, python3, jq.
+#   CI only validates Caddyfiles), rsync, python3, jq, gh, podman.
 # - Node.js 22 from nodejs.org (checksum verified) into /opt/node.
 # - A locked user, climbid-ci (no password, no sudo, no SSH login), that owns
 #   rustup, cargo, the runner and its work folder. Jobs run as that user.
 # - Chromium's system libraries for the pinned Playwright, so browser tests don't
 #   need sudo.
+# - Rootless podman for climbid-ci, and the rust:<pinned>-bookworm image: the
+#   shipped server binary is built in Debian 12 (deploy/runner/build-in-container.sh)
+#   so it runs on the Droplet even when this box's glibc is newer.
 # - The GitHub Actions runner (latest release, checksum verified), registered to
 #   the one repo with the label climbid-home and installed as a systemd service.
 #   One runner, so jobs run one at a time: 8 GB is enough for one Rust link or
@@ -37,9 +40,6 @@ RUNNER_USER=${RUNNER_USER:-climbid-ci}
 RUNNER_LABEL=climbid-home
 RUNNER_HOME=${RUNNER_HOME:-/home/$RUNNER_USER}
 RUNNER_DIR=$RUNNER_HOME/actions-runner
-# The Droplet runs Ubuntu 24.04 (glibc 2.39). A binary built against a newer
-# glibc won't start there, so the build box can't be newer.
-MAX_GLIBC=2.39
 MIN_MEM_KB=$((7 * 1024 * 1024)) # an 8 GB box reports about 7.6 GB
 MIN_DISK_GB=40
 NODE_MAJOR=22
@@ -62,11 +62,12 @@ run() {
 # Runs a command as the runner user, from its home (or $CWD): the folder this
 # script runs from belongs to the SSH user and the runner user can't enter it.
 as_runner() {
-  run sudo -u "$RUNNER_USER" -H env -C "${CWD:-$RUNNER_HOME}" "PATH=$RUNNER_HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+  local uid
+  uid=$(id -u "$RUNNER_USER" 2>/dev/null || echo 0)
+  run sudo -u "$RUNNER_USER" -H env -C "${CWD:-$RUNNER_HOME}" "PATH=$RUNNER_HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
+    "XDG_RUNTIME_DIR=/run/user/$uid" "$@"
 }
 
-# version_le A B: true when version A <= version B.
-version_le() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
 
 # Prints one line per check and returns non-zero if any failed.
 preflight() {
@@ -78,13 +79,13 @@ preflight() {
   v=$(uname -m)
   if [ "$v" = x86_64 ]; then ok "x86_64"; else no "CPU is $v; the Droplet needs x86_64 binaries"; fi
 
+  # Any glibc will do for tests: the shipped binary is built in a Debian 12
+  # container, and check-glibc.sh refuses one the Droplet can't start.
   v=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}') || v=""
-  if [ -z "$v" ]; then
-    no "no glibc found (musl?); use Ubuntu 24.04 or Debian 12"
-  elif version_le "$v" "$MAX_GLIBC"; then
-    ok "glibc $v (Droplet has $MAX_GLIBC)"
+  if [ -n "$v" ]; then
+    ok "glibc $v (server binary is built in a Debian 12 container)"
   else
-    no "glibc $v is newer than the Droplet's $MAX_GLIBC; binaries built here won't start there. Use Ubuntu 24.04"
+    no "no glibc found (musl?); use Ubuntu or Debian"
   fi
 
   if command -v apt-get >/dev/null 2>&1; then ok "apt-get"; else no "no apt-get; this script supports Ubuntu and Debian"; fi
@@ -150,7 +151,7 @@ install_packages() {
   run env DEBIAN_FRONTEND=noninteractive apt-get update -q
   run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
     build-essential cmake pkg-config git curl ca-certificates jq xz-utils \
-    age caddy rsync python3 tar openssh-client gh
+    age caddy rsync python3 tar openssh-client gh podman uidmap
   # CI only runs `caddy validate`; nothing should listen on 80/443 here.
   run systemctl disable --now caddy
 }
@@ -184,8 +185,32 @@ make_user() {
   fi
   # No password, so no password login; not in sudo or any admin group.
   run passwd -l "$RUNNER_USER"
-  if id -nG "$RUNNER_USER" 2>/dev/null | tr ' ' '\n' | grep -qxE 'sudo|wheel|admin|adm'; then
-    die "$RUNNER_USER is in an admin group; remove it before continuing"
+  if id -nG "$RUNNER_USER" 2>/dev/null | tr ' ' '\n' | grep -qxE 'sudo|wheel|admin|adm|docker'; then
+    die "$RUNNER_USER is in an admin or docker group; remove it before continuing"
+  fi
+}
+
+# Rootless podman needs subordinate ids (useradd assigns them on Ubuntu and
+# Debian) and a runtime folder that outlives logins (linger).
+setup_podman() {
+  say "rootless podman for $RUNNER_USER"
+  if [ "$DRY_RUN" != 1 ] && ! grep -q "^$RUNNER_USER:" /etc/subuid; then
+    run usermod --add-subuids 1100000-1165535 --add-subgids 1100000-1165535 "$RUNNER_USER"
+  fi
+  run loginctl enable-linger "$RUNNER_USER"
+  run install -d -o "$RUNNER_USER" -g "$RUNNER_USER" "$RUNNER_HOME/.config" "$RUNNER_HOME/.config/containers"
+  if [ "$DRY_RUN" = 1 ]; then printf 'RUN write %s\n' "$RUNNER_HOME/.config/containers/containers.conf"; else
+    # A service user has no systemd login session to manage cgroups or a journal.
+    cat > "$RUNNER_HOME/.config/containers/containers.conf" <<'CONF'
+[engine]
+cgroup_manager = "cgroupfs"
+events_logger = "file"
+CONF
+    chown "$RUNNER_USER:$RUNNER_USER" "$RUNNER_HOME/.config/containers/containers.conf"
+  fi
+  if [ -n "$RUST" ]; then
+    say "rust:$RUST-bookworm image for release builds"
+    as_runner podman pull -q "docker.io/library/rust:$RUST-bookworm"
   fi
 }
 
@@ -303,6 +328,7 @@ write_runner_env() {
 LANG=C.UTF-8
 CARGO_TARGET_DIR=$RUNNER_HOME/cargo-target
 CARGO_INCREMENTAL=0
+XDG_RUNTIME_DIR=/run/user/$(id -u "$RUNNER_USER")
 EOF
   chown "$RUNNER_USER:$RUNNER_USER" "$RUNNER_DIR/.path" "$RUNNER_DIR/.env"
 }
@@ -319,8 +345,8 @@ service_dropin() {
 # Builds yield to anything interactive on the box.
 Nice=10
 IOSchedulingClass=idle
-# Jobs can't gain privileges (no setuid, so no sudo even if it were allowed).
-NoNewPrivileges=yes
+# No NoNewPrivileges: rootless podman needs the setuid newuidmap. The user
+# still has no password and no sudo rights.
 EOF
   fi
   # Weekly: empty the shared cargo target dir once it passes 40 GB.
@@ -358,6 +384,7 @@ cmd_install() {
   install_node
   make_user
   install_rust
+  setup_podman
   install_browser_deps
   install_runner
   say "done. The runner shows as Idle at $REPO_URL/settings/actions/runners"
@@ -374,6 +401,7 @@ cmd_uninstall() {
     [ -n "$TOKEN" ] || die "no removal token"
     CWD=$RUNNER_DIR as_runner ./config.sh remove --token "$TOKEN"
   fi
+  run loginctl disable-linger "$RUNNER_USER" || true
   run systemctl disable --now climbid-ci-prune.timer || true
   run rm -f /etc/systemd/system/climbid-ci-prune.service /etc/systemd/system/climbid-ci-prune.timer
   run userdel -r "$RUNNER_USER" || true

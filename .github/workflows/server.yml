@@ -45,10 +45,21 @@ jobs:
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
-      - run: cargo build --release -p climbid-engine --locked
-      - name: Name the binary
+      # GitHub's ubuntu-24.04 matches the Droplet. The home runner's own glibc
+      # is newer, so there the binary is built in a Debian 12 container.
+      - name: Build the server binary
+        env:
+          WHERE: ${{ runner.environment }}
         run: |
-          cp "${CARGO_TARGET_DIR:-target}/release/climbid-engine" climbid-engine-x86_64-linux
+          if [ "$WHERE" = self-hosted ]; then
+            deploy/runner/build-in-container.sh climbid-engine-x86_64-linux
+          else
+            cargo build --release -p climbid-engine --locked
+            cp "${CARGO_TARGET_DIR:-target}/release/climbid-engine" climbid-engine-x86_64-linux
+          fi
+      - name: Check it starts on the Droplet's glibc, and name it
+        run: |
+          deploy/runner/check-glibc.sh climbid-engine-x86_64-linux
           sha256sum climbid-engine-x86_64-linux > climbid-engine-x86_64-linux.sha256
       # Same box as publish: keep it in a folder named for this run, and drop
       # all but the newest five.

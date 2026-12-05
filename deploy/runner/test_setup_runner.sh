@@ -68,26 +68,20 @@ rs() {
 }
 
 # ---------------------------------------------------------------- checks
-echo "-- version_le"
-rs version_le 2.36 2.39 || fail "2.36 <= 2.39"
-rs version_le 2.39 2.39 || fail "2.39 <= 2.39"
-! rs version_le 2.41 2.39 || fail "2.41 > 2.39"
-! rs version_le 2.100 2.39 || fail "2.100 > 2.39 (not a string compare)"
-
-echo "-- a box like the BOSGAME on Ubuntu 24.04 passes"
+echo "-- a box on Ubuntu 24.04 passes"
 meminfo 8 6 2048
 FAKE_GLIBC=2.39 rs preflight > "$T/out" || { cat "$T/out"; fail "should pass"; }
 hasnt "$T/out" FAIL
 has "$T/out" "glibc 2.39"
 
-echo "-- Debian 12's older glibc passes too"
-FAKE_GLIBC=2.36 rs preflight > "$T/out" || fail "glibc 2.36 should pass"
+echo "-- a newer glibc than the Droplet's passes: release builds use a container"
+FAKE_GLIBC=2.43 rs preflight > "$T/out" || { cat "$T/out"; fail "glibc 2.43 should pass"; }
+has "$T/out" "built in a Debian 12 container"
 
 echo "-- each problem is reported, all at once"
 meminfo 4 1 0
-if FAKE_ARCH=aarch64 FAKE_GLIBC=2.41 FAKE_DISK_GB=10 FAKE_OFFLINE=1 rs preflight > "$T/out"; then fail "should fail"; fi
+if FAKE_ARCH=aarch64 FAKE_GLIBC=2.43 FAKE_DISK_GB=10 FAKE_OFFLINE=1 rs preflight > "$T/out"; then fail "should fail"; fi
 has "$T/out" "CPU is aarch64"
-has "$T/out" "glibc 2.41 is newer"
 has "$T/out" "needs about 8 GB"
 has "$T/out" "memory free now"
 has "$T/out" "10 GB free"
@@ -124,8 +118,14 @@ if rs eval 'TOKEN_FILE=/nope; take_token' 2> "$T/out"; then fail "missing token 
 
 echo "-- packages include everything CI calls, and caddy's service is disabled"
 rs install_packages > "$T/out"
-for p in build-essential cmake git age caddy rsync python3 jq gh openssh-client; do has "$T/out" " $p"; done
+for p in build-essential cmake git age caddy rsync python3 jq gh openssh-client podman uidmap; do has "$T/out" " $p"; done
 has "$T/out" "RUN systemctl disable --now caddy"
+
+echo "-- rootless podman: linger, cgroupfs, the pinned rust bookworm image"
+rs eval 'RUST=1.100.1; setup_podman' > "$T/out"
+has "$T/out" "RUN loginctl enable-linger ci-test"
+has "$T/out" "containers.conf"
+has "$T/out" "podman pull -q docker.io/library/rust:1.100.1-bookworm"
 
 echo "-- the runner user is locked"
 rs make_user > "$T/out"
@@ -149,7 +149,7 @@ has "$T/out" "cargo install cargo-deny --locked --version 0.22.3"
 echo "-- Chromium's libraries are installed as root, the browser as the runner user"
 rs eval 'PLAYWRIGHT=1.63.0; install_browser_deps' > "$T/out"
 has "$T/out" "npx --yes playwright@1.63.0 install-deps chromium"
-has "$T/out" "sudo -u ci-test -H env -C $T/home/ci-test PATH=$T/home/ci-test/.cargo/bin:/usr/local/bin:/usr/bin:/bin npx --yes playwright@1.63.0 install chromium"
+has "$T/out" "sudo -u ci-test -H env -C $T/home/ci-test PATH=$T/home/ci-test/.cargo/bin:/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/0 npx --yes playwright@1.63.0 install chromium"
 
 echo "-- runner release: asset digest preferred, notes checksum as a fallback"
 printf '{"tag_name":"v2.399.0","body":"","assets":[{"name":"actions-runner-linux-x64-2.399.0.tar.gz","browser_download_url":"https://example/r.tgz","digest":"sha256:%s"}]}' "$RUNNER_BYTES_SHA" > "$T/release.json"
@@ -165,7 +165,7 @@ echo "-- registering: label, repo, token, and a systemd service"
 mkdir -p "$T/home/ci-test/actions-runner" # dry run doesn't create it
 printf '{"tag_name":"v2.399.0","body":"","assets":[{"name":"actions-runner-linux-x64-2.399.0.tar.gz","browser_download_url":"https://example/r.tgz","digest":"sha256:%s"}]}' "$RUNNER_BYTES_SHA" > "$T/release.json"
 rs eval 'TOKEN=tok-9; install_runner' > "$T/out"
-has "$T/out" "env -C $T/home/ci-test/actions-runner PATH=$T/home/ci-test/.cargo/bin:/usr/local/bin:/usr/bin:/bin ./config.sh --unattended --replace --url https://github.com/perryqh/climbid --token tok-9"
+has "$T/out" "env -C $T/home/ci-test/actions-runner PATH=$T/home/ci-test/.cargo/bin:/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/0 ./config.sh --unattended --replace --url https://github.com/perryqh/climbid --token tok-9"
 has "$T/out" "--labels climbid-home"
 has "$T/out" "./svc.sh install ci-test"
 has "$T/out" "RUN systemctl enable --now climbid-ci-prune.timer"
@@ -189,8 +189,9 @@ mkdir -p "$T/home/ci-test/actions-runner"
 ( export PATH="$T/bin:$PATH" RUNNER_USER=ci-test RUNNER_HOME="$T/home/ci-test"
   # shellcheck source=deploy/runner/remote-setup.sh
   source "$HERE/remote-setup.sh"
-  run() { :; }; chown() { :; }
+  run() { :; }; chown() { :; }; id() { echo 4242; }
   write_runner_env > /dev/null )
+has "$T/home/ci-test/actions-runner/.env" "XDG_RUNTIME_DIR=/run/user/4242"
 has "$T/home/ci-test/actions-runner/.env" "CARGO_TARGET_DIR=$T/home/ci-test/cargo-target"
 has "$T/home/ci-test/actions-runner/.path" "$T/home/ci-test/.cargo/bin:"
 rm -rf "$T/home/ci-test"
@@ -215,6 +216,48 @@ if "$HERE/stash.sh" get "$S" 999 "$T/got" 2> "$T/out"; then fail "missing key ac
 has "$T/out" "no build stashed as 999"
 if "$HERE/stash.sh" put "$S" ../x "$T/w/climbid-engine-x86_64-linux" 2> /dev/null; then fail "key with a slash accepted"; fi
 if "$HERE/stash.sh" put "$S" .. "$T/w/climbid-engine-x86_64-linux" 2> /dev/null; then fail "dot key accepted"; fi
+
+# ---------------------------------------------------------------- check-glibc.sh, build-in-container.sh
+# objdump answers with the glibc versions in $FAKE_SYMS.
+mkdir -p "$T/gl"
+cat > "$T/gl/objdump" <<'EOF'
+#!/bin/sh
+for v in $FAKE_SYMS; do echo "0000000000000000      DF *UND*  0000000000000000 (GLIBC_$v) sym"; done
+EOF
+chmod +x "$T/gl/objdump"; touch "$T/bin.fake"
+echo "-- check-glibc: newest symbol version against the Droplet's 2.39"
+PATH="$T/gl:$PATH" FAKE_SYMS="2.2.5 2.34 2.35" "$HERE/check-glibc.sh" "$T/bin.fake" > "$T/out" || fail "2.35 should pass"
+has "$T/out" "needs glibc 2.35"
+PATH="$T/gl:$PATH" FAKE_SYMS="2.39" "$HERE/check-glibc.sh" "$T/bin.fake" > /dev/null || fail "2.39 should pass"
+if PATH="$T/gl:$PATH" FAKE_SYMS="2.2.5 2.43 2.39" "$HERE/check-glibc.sh" "$T/bin.fake" 2> "$T/out"; then fail "2.43 should fail"; fi
+has "$T/out" "needs glibc 2.43, newer than the Droplet's 2.39"
+if PATH="$T/gl:$PATH" FAKE_SYMS="2.10" "$HERE/check-glibc.sh" "$T/bin.fake" 2.9 2> /dev/null; then fail "2.10 > 2.9 (not a string compare)"; fi
+PATH="$T/gl:$PATH" FAKE_SYMS="" "$HERE/check-glibc.sh" "$T/bin.fake" > "$T/out" || fail "static binary should pass"
+
+echo "-- build-in-container: pinned bookworm image, read-only source, cached target, glibc checked"
+cat > "$T/gl/podman" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" > "$LOG_ENGINE"
+# Find the host side of the /target mount and "build" there.
+for a; do case "$a" in *:/target) t=${a%:/target} ;; esac; done
+mkdir -p "$t/release"; echo built > "$t/release/climbid-engine"
+EOF
+cp "$T/gl/podman" "$T/gl/docker"; chmod +x "$T/gl/podman" "$T/gl/docker"
+RUST=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml")
+LOG_ENGINE="$T/engine" PATH="$T/gl:$PATH" FAKE_SYMS="2.35" CONTAINER_ENGINE="$T/gl/podman" BUILD_CACHE="$T/bc" \
+  "$HERE/build-in-container.sh" "$T/built" > "$T/out" || { cat "$T/out"; fail "container build"; }
+[ "$(cat "$T/built")" = built ] || fail "binary not copied out"
+has "$T/engine" "docker.io/library/rust:$RUST-bookworm"
+has "$T/engine" "$ROOT:/src:ro"
+has "$T/engine" "$T/bc/target:/target"
+has "$T/engine" "RUSTUP_TOOLCHAIN=$RUST"
+has "$T/engine" "cargo build --release -p climbid-engine --locked"
+hasnt "$T/engine" "--user"
+echo "-- build-in-container: docker runs as the calling user; a too-new binary fails"
+if LOG_ENGINE="$T/engine" PATH="$T/gl:$PATH" FAKE_SYMS="2.43" CONTAINER_ENGINE="$T/gl/docker" BUILD_CACHE="$T/bc" \
+  "$HERE/build-in-container.sh" "$T/built" > "$T/out" 2>&1; then fail "glibc 2.43 build should fail"; fi
+has "$T/engine" "--user $(id -u):$(id -g)"
+has "$T/out" "won't start there"
 
 # ---------------------------------------------------------------- setup-runner.sh
 # ssh runs its last argument here, as a fake box; sudo records what it was
