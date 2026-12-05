@@ -13,6 +13,7 @@
 //! - [`waitlist`]: the waiting list and crag admin requests.
 //! - [`digest`]: the daily email to crag admins.
 //! - [`limit`]: rate limits.
+//! - [`storage`]: the free-space floor for uploads, and photo retention.
 
 pub mod admin;
 pub mod auth;
@@ -24,6 +25,7 @@ pub mod invites;
 pub mod limit;
 pub mod reports;
 pub mod serve;
+pub mod storage;
 pub mod suggest;
 pub mod waitlist;
 pub mod web;

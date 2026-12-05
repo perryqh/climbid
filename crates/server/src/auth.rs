@@ -35,6 +35,9 @@ const JWKS_MAX_AGE: Duration = Duration::from_secs(3600);
 const JWKS_MIN_REFETCH: Duration = Duration::from_secs(60);
 /// A session unused for this long ends; the app then signs in again.
 pub const SESSION_MAX_IDLE: Duration = Duration::from_secs(90 * 24 * 3600);
+/// A session ends this long after sign-in however often it's used, so a stolen
+/// or forgotten one can't live forever. Signing in again takes a tap.
+pub const SESSION_MAX_AGE: Duration = Duration::from_secs(90 * 24 * 3600);
 /// A session's last use is written at most this often, not on every request.
 const TOUCH_EVERY_S: i64 = 3600;
 
@@ -262,6 +265,9 @@ impl Crags {
 /// A removed person keeps a row with this role, so the config files don't add
 /// them back on the next restart. Never a [`Role`].
 pub(crate) const REMOVED: &str = "removed";
+/// Stands in for the address of someone who deleted their data, where a record
+/// stays (an approved suggestion, a report).
+pub const DELETED_ACCOUNT: &str = "(deleted account)";
 
 /// Why a change to the people list was refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -330,6 +336,8 @@ pub struct Accounts {
     db: Mutex<Connection>,
     /// Seconds a session may go unused.
     max_idle_s: i64,
+    /// Seconds a session lasts from sign-in, used or not.
+    max_age_s: i64,
     seeded: Seeded,
 }
 
@@ -431,6 +439,7 @@ impl Accounts {
         Ok(Self {
             db: Mutex::new(conn),
             max_idle_s: SESSION_MAX_IDLE.as_secs() as i64,
+            max_age_s: SESSION_MAX_AGE.as_secs() as i64,
             seeded,
         })
     }
@@ -443,6 +452,12 @@ impl Accounts {
     /// Ends sessions unused for `max_idle` instead of [`SESSION_MAX_IDLE`].
     pub fn with_max_idle(mut self, max_idle: Duration) -> Self {
         self.max_idle_s = max_idle.as_secs().min(i64::MAX as u64) as i64;
+        self
+    }
+
+    /// Ends sessions `max_age` after sign-in instead of [`SESSION_MAX_AGE`].
+    pub fn with_max_age(mut self, max_age: Duration) -> Self {
+        self.max_age_s = max_age.as_secs().min(i64::MAX as u64) as i64;
         self
     }
 
@@ -482,8 +497,11 @@ impl Accounts {
         }
         // Sign-ins are rare, so this is where expired sessions are cleared out.
         conn.execute(
-            "DELETE FROM sessions WHERE last_used_unix < ?1",
-            params![now.saturating_sub(self.max_idle_s)],
+            "DELETE FROM sessions WHERE last_used_unix < ?1 OR created_unix < ?2",
+            params![
+                now.saturating_sub(self.max_idle_s),
+                now.saturating_sub(self.max_age_s)
+            ],
         )
         .map_err(|e| SignInError::Internal(e.to_string()))?;
         conn.execute(
@@ -502,26 +520,33 @@ impl Accounts {
 
     /// The account behind a session token and its role, read fresh on every call
     /// so a role change counts at once, while its email is still invited and the
-    /// session has been used within the idle limit. Using a session keeps it alive.
+    /// session has been used within the idle limit and is younger than the age
+    /// limit. Using a session keeps it alive, up to the age limit.
     pub fn who(&self, token: &str) -> Option<Who> {
         self.who_at(token, now_unix())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn who_at_for_tests(&self, token: &str, now: i64) -> bool {
+        self.who_at(token, now).is_some()
     }
 
     fn who_at(&self, token: &str, now: i64) -> Option<Who> {
         let key = sha_hex(token);
         let conn = self.conn();
-        let (sub, email, last_used, role): (String, String, i64, Option<String>) = conn
-            .query_row(
-                "SELECT s.google_sub, s.email, s.last_used_unix, u.role FROM sessions s \
-                 LEFT JOIN users u ON u.email = s.email WHERE s.token_sha256 = ?1",
+        let (sub, email, created, last_used, role): (String, String, i64, i64, Option<String>) =
+            conn.query_row(
+                "SELECT s.google_sub, s.email, s.created_unix, s.last_used_unix, u.role \
+                 FROM sessions s LEFT JOIN users u ON u.email = s.email \
+                 WHERE s.token_sha256 = ?1",
                 params![key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .ok()
             .flatten()?;
         let idle = now.saturating_sub(last_used);
-        if idle > self.max_idle_s {
+        if idle > self.max_idle_s || now.saturating_sub(created) > self.max_age_s {
             let _ = conn.execute("DELETE FROM sessions WHERE token_sha256 = ?1", params![key]);
             return None;
         }
@@ -685,6 +710,16 @@ impl Accounts {
         )?)
     }
 
+    /// "Delete my data" for `email`: ends all its sessions and drops the emailed
+    /// sign-in links sent to it. Its invite and role stay, so it can sign in
+    /// again. Returns how many sessions ended.
+    pub fn forget(&self, email: &str) -> Result<usize> {
+        let email = email.trim().to_lowercase();
+        let conn = self.conn();
+        conn.execute("DELETE FROM email_links WHERE email = ?1", params![email])?;
+        Ok(conn.execute("DELETE FROM sessions WHERE email = ?1", params![email])?)
+    }
+
     /// Ends every session signed in with `email` (any case). Returns how many ended.
     pub fn revoke_email(&self, email: &str) -> Result<usize> {
         Ok(self.conn().execute(
@@ -702,15 +737,22 @@ impl Accounts {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT email, COUNT(*), MAX(last_used_unix) FROM sessions \
-             WHERE last_used_unix >= ?1 GROUP BY email ORDER BY 3 DESC, 1",
+             WHERE last_used_unix >= ?1 AND created_unix >= ?2 \
+             GROUP BY email ORDER BY 3 DESC, 1",
         )?;
-        let rows = stmt.query_map(params![now.saturating_sub(self.max_idle_s)], |r| {
-            Ok(SessionSummary {
-                email: r.get(0)?,
-                sessions: r.get(1)?,
-                last_used_unix: r.get(2)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![
+                now.saturating_sub(self.max_idle_s),
+                now.saturating_sub(self.max_age_s)
+            ],
+            |r| {
+                Ok(SessionSummary {
+                    email: r.get(0)?,
+                    sessions: r.get(1)?,
+                    last_used_unix: r.get(2)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 }
@@ -1277,9 +1319,10 @@ mod tests {
 
     #[test]
     fn a_session_unused_past_the_idle_limit_ends() {
-        let a = accounts();
+        // Shorter than the default, so three idle periods fit in the age limit.
+        let a = accounts().with_max_idle(Duration::from_secs(20 * DAY as u64));
         let (t, _) = a.sign_in_at(&claims("s", "perry@example.com"), T0).unwrap();
-        let max = SESSION_MAX_IDLE.as_secs() as i64;
+        let max = 20 * DAY;
         assert!(a.who_at(&t, T0 + max).is_some(), "still in at the limit");
         // That use moved the clock on: a full idle period from there is fine too.
         assert!(a.who_at(&t, T0 + 2 * max).is_some());
@@ -1289,6 +1332,54 @@ mod tests {
         );
         // And the row is gone, not just refused.
         assert!(a.who_at(&t, T0 + 2 * max).is_none());
+    }
+
+    #[test]
+    fn a_session_in_daily_use_still_ends_at_the_age_limit() {
+        let a = accounts();
+        let (t, _) = a.sign_in_at(&claims("s", "perry@example.com"), T0).unwrap();
+        let age = SESSION_MAX_AGE.as_secs() as i64;
+        assert_eq!(age, 90 * DAY);
+        // Used every day: never idle, still in on the last day.
+        for d in 1..=90 {
+            assert!(a.who_at(&t, T0 + d * DAY).is_some(), "day {d}");
+        }
+        assert!(a.who_at(&t, T0 + age).is_some(), "in at the limit");
+        assert!(a.who_at(&t, T0 + age + 1).is_none(), "out a second after");
+        // The row is gone, not just refused.
+        let rows: i64 = a
+            .conn()
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        // Signing in again gives a fresh 90 days.
+        let (t2, _) = a
+            .sign_in_at(&claims("s", "perry@example.com"), T0 + age + 2)
+            .unwrap();
+        assert!(a.who_at(&t2, T0 + 2 * age).is_some());
+    }
+
+    #[test]
+    fn old_sessions_are_cleared_at_sign_in_and_left_out_of_summaries() {
+        let a = accounts().with_max_age(Duration::from_secs(10 * DAY as u64));
+        let (old, _) = a
+            .sign_in_at(&claims("old", "friend@example.com"), T0)
+            .unwrap();
+        // Kept in use, so only its age can end it.
+        assert!(a.who_at(&old, T0 + 9 * DAY).is_some());
+        assert_eq!(a.summaries_at(T0 + 9 * DAY).unwrap().len(), 1);
+        assert!(a.summaries_at(T0 + 11 * DAY).unwrap().is_empty());
+        a.sign_in_at(&claims("s", "perry@example.com"), T0 + 11 * DAY)
+            .unwrap();
+        let emails: Vec<String> = a
+            .conn()
+            .prepare("SELECT email FROM sessions")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(emails, vec!["perry@example.com".to_string()]);
     }
 
     #[test]

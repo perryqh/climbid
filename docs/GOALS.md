@@ -2,11 +2,16 @@
 
 What ClimbID is for, and what it deliberately isn't. Check new features against this page: if a feature doesn't serve a goal here, or it lands on the non-goals list, it needs Perry's say-so before anyone builds it. Change this page in the same PR as any decision that changes it.
 
-Items marked **(open)** are guesses that Perry hasn't decided yet. Treat them as undecided, not as rules.
+Items marked *(inferred)* are guesses that Perry hasn't confirmed yet. Treat them as undecided, not as rules.
 
 ## What ClimbID is
 
 **Point your phone at a wall and see its climbs.** A climber photographs a wall or boulder at the crag, the server works out which rock it is, and the app draws each route's line on the climber's own photo, with names, grades and a link to Mountain Project. When it can't be sure, it says so and offers up to three walls instead of guessing.
+
+## Scope
+
+- **Outdoor routes and boulders.** A boulder problem is as much a target as a roped route.
+- **Devil's Lake first, other crags later.** Get Devil's Lake right before spreading out. Other crags come later, run by their own crag admins, so the crag-scoped roles and tools should keep working for crags that aren't ours.
 
 Everything else exists to make that answer right:
 
@@ -20,8 +25,8 @@ Everything else exists to make that answer right:
 
 - **A web app first**, at https://climbid.app, installable on a phone's home screen (PWA) and served by the same Rust binary as the matcher.
 - **Rust wherever possible.** Plain HTML, CSS and JavaScript only where the browser needs it (pages, pointer input, the service worker).
-- **Cheap to run**: one $6 DigitalOcean Droplet, with merge to main deploying it. A feature that needs a bigger server, a GPU or a paid service has to justify it.
-- **Invite-only**, through Google sign-in or an emailed link. No passwords, and nothing that needs a paid Apple developer account.
+- **Cheap to run**: one $6 DigitalOcean Droplet, with merge to main deploying it. That is a hard limit until real usage outgrows it: a feature that needs a bigger server, a GPU or a paid service doesn't get built before then.
+- **Invite-only for now**, through Google sign-in or an emailed link. No passwords, and nothing that needs a paid Apple developer account. The installable web app is good enough for iPhone users for now; no iOS app.
 - **The matcher stays closed source** in this repo. The public climbid-data repo must not name or describe it; it says "a separate, closed-source service".
 - **Climbers' photos are not kept** unless they opt in on that photo (sharing a report, sending a suggestion). Logs carry no GPS and no image data.
 - **Open data in, links out.** Areas and climbs come from OpenBeta through climbid-data's `pack.db`. Mountain Project owns photos, comments and community; ClimbID links to it instead of competing with it.
@@ -29,17 +34,17 @@ Everything else exists to make that answer right:
 ## What ClimbID isn't
 
 - **Not a guidebook or atlas.** No map of crags, no approach beta, no browsing or searching areas to plan a day out (cut in the 2026-12-04 pivot). The climb list exists to tag and draw lines, not to browse.
+- **Not for climbing gyms.** Indoor walls are out, routes and boulders alike.
 - **Not a native app.** The Android app is retired and its code isn't developed further. Electron was rejected.
 - **Not offline matching** in v1. Identify needs the server; offline means "queue it and send when there's signal".
 - **Not a community or social site.** No comments, ticks, ratings or user profiles; Mountain Project does those. *(inferred from the "don't compete with Mountain Project" decision)*
 - **Not a photo host.** Climbers' photos are the input to one answer, not content to collect.
 - **Not an open platform.** The identify API (`/v1/identify`) is for scripts and evals with API keys, not for third-party apps. *(inferred)*
 
-## Open questions for Perry
+## Money
 
-1. **Where beyond Devil's Lake?** The reference set today is East Bluff and nearby walls. Is the aim other crags run by their own crag admins, or Devil's Lake done well first? This decides how much effort goes into tools for other people's crags versus accuracy here.
-2. **Invite-only for good, or a public launch later?** Open sign-up changes rate limits, abuse handling and the cost ceiling.
-3. **Is staying on one $6 Droplet a hard limit**, or a default until there are users?
-4. **Bouldering and gyms?** Is a boulder problem a first-class target alongside routes, and are indoor gyms (walls reset every few weeks) explicitly out?
-5. **Money?** Free hobby project, or should features keep a path to paying for itself open?
-6. **iPhone users**: is the PWA enough for them, given no paid Apple account?
+Ideally ClimbID pays for itself one day. Nothing charges yet, but don't make choices that close that door, such as promising every feature free forever or building on data whose licence forbids commercial use.
+
+## Still open
+
+The two non-goals marked *(inferred)* above (not a community site, not an open platform) are guesses Perry hasn't confirmed.

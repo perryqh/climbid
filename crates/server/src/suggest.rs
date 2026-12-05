@@ -60,6 +60,19 @@ static SUGGEST_HTML: LazyLock<&'static str> = LazyLock::new(|| {
 /// At most this many lines in one suggestion, and points in one line.
 const MAX_LINES: usize = 60;
 const MAX_POINTS: usize = 200;
+/// Suggestions one account may have waiting for review. Each keeps a photo of up
+/// to 15 MB, so this bounds what one account can put on the disk (about 300 MB).
+pub const MAX_PENDING_PER_ACCOUNT: i64 = 20;
+
+/// What storing a pending suggestion did.
+#[derive(Debug, PartialEq, Eq)]
+enum Added {
+    New,
+    /// One with this id is already there (a retry); nothing changed.
+    Again,
+    /// The suggester already has [`MAX_PENDING_PER_ACCOUNT`] waiting.
+    TooMany,
+}
 
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
@@ -186,9 +199,9 @@ impl Suggestions {
         self.photos.as_ref().map(|d| d.join(format!("{id}.jpg")))
     }
 
-    /// Stores a pending suggestion and its photo. False when one with this id is
-    /// already there (a retry), which changes nothing.
-    fn add(&self, s: &Suggestion, capture: &NewCapture, photo: &[u8]) -> Result<bool> {
+    /// Stores a pending suggestion and its photo, unless it's a retry or the
+    /// suggester has too many waiting already.
+    fn add(&self, s: &Suggestion, capture: &NewCapture, photo: &[u8]) -> Result<Added> {
         let path = self
             .photo_path(&s.id)
             .context("no folder for suggestion photos")?;
@@ -199,7 +212,15 @@ impl Suggestions {
             })
             .optional()?;
         if have.is_some() {
-            return Ok(false);
+            return Ok(Added::Again);
+        }
+        let waiting: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM suggestions WHERE suggester = ?1 AND state = 'pending'",
+            [&s.suggester],
+            |r| r.get(0),
+        )?;
+        if waiting >= MAX_PENDING_PER_ACCOUNT {
+            return Ok(Added::TooMany);
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -225,7 +246,7 @@ impl Suggestions {
                 s.edited.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
-        Ok(true)
+        Ok(Added::New)
     }
 
     /// Newest first; decided ones too when `all`.
@@ -307,6 +328,37 @@ impl Suggestions {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// "Delete my data" for `email`: deletes its pending suggestions and their
+    /// photos, and takes its address off decided ones (an approved one's photo
+    /// and lines are a reference photo now). Returns how many pending went.
+    pub fn forget(&self, email: &str) -> Result<usize> {
+        let conn = self.conn();
+        let pending: Vec<String> = conn
+            .prepare("SELECT id FROM suggestions WHERE suggester = ?1 AND state = 'pending'")?
+            .query_map([email], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in &pending {
+            if let Some(path) = self.photo_path(id) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("deleting {}", path.display()));
+                    }
+                }
+            }
+        }
+        conn.execute(
+            "DELETE FROM suggestions WHERE suggester = ?1 AND state = 'pending'",
+            [email],
+        )?;
+        conn.execute(
+            "UPDATE suggestions SET suggester = ?2 WHERE suggester = ?1",
+            params![email, crate::auth::DELETED_ACCOUNT],
+        )?;
+        Ok(pending.len())
     }
 
     /// Claims a pending suggestion for approval, so nobody else can approve or
@@ -483,6 +535,14 @@ async fn create(
             "this server can't keep photos, so it takes lines from crag admins only",
         ));
     }
+    // Before reading the upload: either way the photo goes on this disk.
+    let dirs = [
+        st.captures.as_ref().map(|c| c.dir().to_path_buf()),
+        suggestions.photos.clone(),
+    ];
+    if dirs.iter().flatten().any(|d| !st.storage.room(d)) {
+        return Err(ApiError::storage_full());
+    }
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let mut f = Form::default();
     let mut photo: Option<Vec<u8>> = None;
@@ -658,9 +718,17 @@ async fn create(
         decided_by: None,
         gps: None,
     };
-    let created = suggestions
+    let created = match suggestions
         .add(&s, &f.capture, &photo)
-        .map_err(ApiError::internal)?;
+        .map_err(ApiError::internal)?
+    {
+        Added::New => true,
+        Added::Again => false,
+        Added::TooMany => {
+            eprintln!("suggest {id}: refused, too many waiting from one account");
+            return Err(ApiError::too_many_pending(MAX_PENDING_PER_ACCOUNT));
+        }
+    };
     eprintln!("suggest {id}: pending review (new: {created})");
     Ok((
         if created {
@@ -1315,21 +1383,69 @@ mod tests {
     }
 
     #[test]
+    fn an_account_may_have_twenty_waiting_and_a_decision_frees_a_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("p");
+        let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
+        for i in 0..MAX_PENDING_PER_ACCOUNT {
+            assert_eq!(
+                s.add(&suggestion(&format!("s{i}")), &capture(), b"\xFF\xD8\xFFa")
+                    .unwrap(),
+                Added::New,
+                "{i}"
+            );
+        }
+        assert_eq!(
+            s.add(&suggestion("one-more"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::TooMany
+        );
+        assert!(!photos.join("one-more.jpg").exists(), "nothing written");
+        assert_eq!(
+            s.list(false).unwrap().len(),
+            MAX_PENDING_PER_ACCOUNT as usize
+        );
+        // A retry of one already waiting isn't a new one, so it's still fine.
+        assert_eq!(
+            s.add(&suggestion("s0"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::Again
+        );
+        // Someone else isn't held up.
+        let mut theirs = suggestion("theirs");
+        theirs.suggester = "other@example.com".into();
+        assert_eq!(
+            s.add(&theirs, &capture(), b"\xFF\xD8\xFFa").unwrap(),
+            Added::New
+        );
+        // Once one is decided (either way), there's room again.
+        assert!(s.reject("s0", "crag@example.com").unwrap());
+        assert_eq!(
+            s.add(&suggestion("one-more"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::New
+        );
+    }
+
+    #[test]
     fn stores_lists_and_deletes_the_photo_once_decided() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
         let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
-        assert!(
+        assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
-        assert!(
-            !s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
-                .unwrap()
+        assert_eq!(
+            s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
+                .unwrap(),
+            Added::Again
         );
-        assert!(
+        assert_eq!(
             s.add(&suggestion("b"), &capture(), b"\xFF\xD8\xFFb")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
         assert_eq!(s.list(false).unwrap().len(), 2);
         assert_eq!(
@@ -1423,10 +1539,14 @@ mod tests {
         // New ones record their edits, an empty list included.
         let mut new = suggestion("new");
         new.edited = Some(vec!["local:old-crack".into()]);
-        assert!(s.add(&new, &capture(), b"\xFF\xD8\xFFn").unwrap());
-        assert!(
+        assert_eq!(
+            s.add(&new, &capture(), b"\xFF\xD8\xFFn").unwrap(),
+            Added::New
+        );
+        assert_eq!(
             s.add(&suggestion("none"), &capture(), b"\xFF\xD8\xFFe")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
         assert_eq!(
             s.pending("new").unwrap().unwrap().edited,
@@ -1460,9 +1580,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
         let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
-        assert!(
+        assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
 
         // Approval without a claim records nothing.
@@ -1505,13 +1626,15 @@ mod tests {
         let db = dir.path().join("s.db");
         let photos = dir.path().join("p");
         let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
-        assert!(
+        assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
-        assert!(
+        assert_eq!(
             s.add(&suggestion("b"), &capture(), b"\xFF\xD8\xFFb")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
         assert!(s.claim("a", "one@example.com").unwrap());
         assert!(s.reject("b", "one@example.com").unwrap());
@@ -1530,13 +1653,15 @@ mod tests {
     fn dropping_a_claim_without_keeping_it_releases_it() {
         let dir = tempfile::tempdir().unwrap();
         let s = Suggestions::open(&dir.path().join("s.db"), Some(dir.path().join("p"))).unwrap();
-        assert!(
+        assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
-        assert!(
+        assert_eq!(
             s.add(&suggestion("b"), &capture(), b"\xFF\xD8\xFFb")
-                .unwrap()
+                .unwrap(),
+            Added::New
         );
 
         assert!(s.claim("a", "one@example.com").unwrap());
