@@ -124,6 +124,11 @@ pub struct Suggestion {
     /// own guesses, kept on the photo but never spread as canonical. None: a
     /// suggestion from before this was recorded, where every line counts.
     pub edited: Option<Vec<String>>,
+    /// Why it was sent, when the page says: `new_view` is a photo Identify matched
+    /// only just (a new angle or new light), offered as a reference photo with
+    /// Identify's own lines on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// pending, approved or rejected.
     pub state: String,
     pub decided_unix: Option<i64>,
@@ -175,6 +180,13 @@ impl Suggestions {
         if !has_edited {
             conn.execute_batch("ALTER TABLE suggestions ADD COLUMN edited TEXT;")?;
         }
+        // Added later: why it was sent (`new_view`), when the page said.
+        let has_reason = conn
+            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'reason'")?
+            .exists([])?;
+        if !has_reason {
+            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN reason TEXT;")?;
+        }
         Ok(Self {
             db: Mutex::new(conn),
             photos,
@@ -224,8 +236,8 @@ impl Suggestions {
         std::fs::rename(&tmp, &path)?;
         conn.execute(
             "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
-                                      capture, width, height, lines, state, edited)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11)",
+                                      capture, width, height, lines, state, edited, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)",
             params![
                 s.id,
                 s.created_unix,
@@ -238,6 +250,7 @@ impl Suggestions {
                 s.height,
                 serde_json::to_string(&s.lines)?,
                 s.edited.as_ref().map(serde_json::to_string).transpose()?,
+                s.reason,
             ],
         )?;
         Ok(Added::New)
@@ -248,7 +261,7 @@ impl Suggestions {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
-                    lines, state, decided_unix, decided_by, capture, edited
+                    lines, state, decided_unix, decided_by, capture, edited, reason
              FROM suggestions WHERE ?1 OR state = 'pending'
              ORDER BY created_unix DESC, rowid DESC LIMIT 200",
         )?;
@@ -273,6 +286,7 @@ impl Suggestions {
                 height: r.get(7)?,
                 lines: serde_json::from_str(&lines).unwrap_or_default(),
                 edited: edited.and_then(|e| serde_json::from_str(&e).ok()),
+                reason: r.get(14)?,
                 state: r.get(9)?,
                 decided_unix: r.get(10)?,
                 decided_by: r.get(11)?,
@@ -473,6 +487,9 @@ struct Form {
     lines: Option<Vec<Line>>,
     /// Climbs the climber drew or changed, comma separated. Absent: all of them.
     edited: Option<Vec<String>>,
+    /// `new_view`: Identify matched the photo only just, and the page offered it
+    /// as a reference photo with Identify's lines.
+    reason: Option<String>,
     consent: bool,
 }
 
@@ -529,6 +546,7 @@ async fn create(
             "request_id" => f.request_id = t.to_string(),
             "answer" => f.answer = t.to_string(),
             "area_uuid" if !t.is_empty() => f.area_uuid = Some(t.to_string()),
+            "reason" if !t.is_empty() => f.reason = Some(t.to_string()),
             "lat" => f.capture.lat = Some(number("lat", t, -90.0, 90.0)?),
             "lng" => f.capture.lng = Some(number("lng", t, -180.0, 180.0)?),
             "accuracy_m" => f.capture.accuracy_m = Some(number("accuracy_m", t, 0.0, 1e7)?),
@@ -577,6 +595,15 @@ async fn create(
         return Err(ApiError::bad_request(
             "answer must be match, no_match or no_coverage",
         ));
+    }
+    match f.reason.as_deref() {
+        None => {}
+        // Only a match can be a new view of a wall Identify knows.
+        Some("new_view") if f.answer == "match" => {}
+        Some("new_view") => {
+            return Err(ApiError::bad_request("reason new_view needs answer match"));
+        }
+        Some(_) => return Err(ApiError::bad_request("reason must be new_view")),
     }
     if f.area_uuid
         .as_deref()
@@ -649,7 +676,14 @@ async fn create(
         let issues = apply(&st, f.capture, photo, lines).await?;
         record_origins(&st, &record);
         spread_edited(&st, &id, edited);
-        eprintln!("suggest {id}: applied by an editor");
+        eprintln!(
+            "suggest {id}: applied by an editor{}",
+            if f.reason.is_some() {
+                " (new view)"
+            } else {
+                ""
+            }
+        );
         return Ok((
             StatusCode::CREATED,
             Json(Created {
@@ -672,6 +706,7 @@ async fn create(
         height: facts.height,
         lines,
         edited,
+        reason: f.reason,
         state: "pending".into(),
         decided_unix: None,
         decided_by: None,
@@ -688,7 +723,14 @@ async fn create(
             return Err(ApiError::too_many_pending(MAX_PENDING_PER_ACCOUNT));
         }
     };
-    eprintln!("suggest {id}: pending review (new: {created})");
+    eprintln!(
+        "suggest {id}: pending review (new: {created}){}",
+        if s.reason.is_some() {
+            " (new view)"
+        } else {
+            ""
+        }
+    );
     Ok((
         if created {
             StatusCode::CREATED
@@ -1272,6 +1314,7 @@ mod tests {
             height: 48,
             lines: vec![],
             edited: Some(vec![]),
+            reason: None,
             state: "pending".into(),
             decided_unix: None,
             decided_by: None,
@@ -1379,6 +1422,76 @@ mod tests {
         assert!(!s.keeps_photos());
         assert!(s.add(&suggestion("a"), &capture(), b"x").is_err());
         assert!(s.list(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_view_keeps_its_reason_and_a_database_from_before_reasons_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let photos = dir.path().join("p");
+        // The table as it was once edits were recorded, before reasons.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE suggestions (
+                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
+                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
+                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
+                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
+                   decided_unix INTEGER, decided_by TEXT, edited TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO suggestions VALUES ('old', 100, 'friend@example.com', 'r1',
+                 'match', NULL, ?1, 64, 48, '[]', 'pending', NULL, NULL, '[]')",
+                [serde_json::to_string(&capture()).unwrap()],
+            )
+            .unwrap();
+        }
+        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
+        let mut offered = suggestion("offered");
+        offered.answer = "match".into();
+        offered.reason = Some("new_view".into());
+        assert_eq!(
+            s.add(&offered, &capture(), b"\xFF\xD8\xFFv").unwrap(),
+            Added::New
+        );
+        let reason = |s: &Suggestions, id: &str| {
+            s.list(true)
+                .unwrap()
+                .into_iter()
+                .find(|x| x.id == id)
+                .unwrap()
+                .reason
+        };
+        assert_eq!(reason(&s, "old"), None);
+        assert_eq!(reason(&s, "offered").as_deref(), Some("new_view"));
+        // The list says why only when there is a reason.
+        let listed = serde_json::to_value(s.list(true).unwrap()).unwrap();
+        let by_id = |id: &str| {
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_id("offered")["reason"], "new_view");
+        assert!(by_id("old").get("reason").is_none());
+        drop(s);
+        // Opening again doesn't add the column twice or lose the reason.
+        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        assert_eq!(reason(&s, "offered").as_deref(), Some("new_view"));
+        let columns: i64 = s
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'reason'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 1);
     }
 
     #[test]

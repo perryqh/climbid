@@ -212,6 +212,10 @@ function show(item, resp, secs, dark) {
   // Anyone can draw or fix the lines on their photo, whatever the answer.
   const slot = document.getElementById("report-slot");
   const entry = { ...item, resp };
+  // A photo matched only just (a new angle or new light): offer it as a reference photo.
+  // (reference.js; a page kept offline from before it existed has none.)
+  const offer = typeof referenceOffer === "function" ? referenceOffer(entry) : null;
+  if (offer) slot.append(offer);
   slot.append(linesButton(entry));
   // Flag a wrong answer. A no-coverage answer has nothing to be wrong about.
   if (resp.status !== "no_coverage") slot.append(reportButton(entry, slot));

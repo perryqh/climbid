@@ -111,6 +111,10 @@ function suggestionRow(s) {
   li.append(el("strong", { textContent: `${n} line${n === 1 ? "" : "s"}${s.area_name ? ` near ${s.area_name}` : ""}` }));
   li.append(el("span", { className: "muted", textContent: ` · ${when} · ${s.suggester}` }));
   li.append(el("p", { className: "muted", textContent: `Drawn ${ANSWER[s.answer] || s.answer} · request ${s.request_id}` }));
+  // Identify matched this photo only just, and the climber offered it as a reference photo.
+  if (s.reason === "new_view") {
+    li.append(el("p", { className: "new-view-note", textContent: "A new angle: Identify only just recognised this photo, so it would help as a reference photo. Its lines are Identify's own." }));
+  }
   if (s.state === "pending") {
     const img = el("img", { alt: "The climber's photo", loading: "lazy", src: `/web/suggestions/${encodeURIComponent(s.id)}/photo` });
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

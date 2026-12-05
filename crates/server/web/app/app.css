@@ -81,6 +81,11 @@ a.mp { font-size: 13px; color: var(--accent); white-space: nowrap; flex-basis: 1
 .report .choice, label.choice { display: flex; gap: 8px; align-items: baseline; }
 textarea { width: 100%; font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
 .report-open { margin: 8px 0; }
+.offer { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 8px; }
+.offer p { margin: 0; }
+.offer-actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.offer-consent { display: grid; gap: 8px; }
+.offer-consent .button.primary:disabled { opacity: .6; cursor: not-allowed; }
 .history { list-style: none; padding: 0; margin: 8px 0; }
 .history li { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .history img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; flex: none; }

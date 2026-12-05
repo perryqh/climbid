@@ -193,6 +193,11 @@ pub enum Verdict {
     NoMatch,
 }
 
+/// A match whose best spread is under this many times `Params::min_spread` is a
+/// new view of the wall (see [`Identification::new_view`]). A guess, not yet
+/// calibrated on field photos: at the default 0.15, under 0.30 of the grid.
+pub const NEW_VIEW_SPREAD: f64 = 2.0;
+
 /// At most this many walls in a "not sure" answer.
 pub const UNSURE_TOP: usize = 3;
 
@@ -224,6 +229,17 @@ pub struct Identification {
 impl Identification {
     pub fn matched(&self) -> bool {
         matches!(self.verdict, Verdict::Match { .. })
+    }
+
+    /// A match that only just verified: every reference that verified has its
+    /// inliers on less than [`NEW_VIEW_SPREAD`] times the spread a match needs.
+    /// The photo shows the wall from an angle, or in a light, that the reference
+    /// photos barely cover, so it would make a useful reference photo itself.
+    pub fn new_view(&self, p: &Params) -> bool {
+        let mut verified = self.candidates.iter().filter(|c| c.verified(p)).peekable();
+        self.matched()
+            && verified.peek().is_some()
+            && verified.all(|c| c.spread < NEW_VIEW_SPREAD * p.min_spread)
     }
 
     /// The reference matched, when the verdict is a match.
@@ -524,6 +540,51 @@ mod tests {
         scale_range: f64::INFINITY,
         anisotropy: f64::INFINITY,
     };
+
+    fn identification(candidates: Vec<Candidate>) -> Identification {
+        let verdict = decide(&candidates, &Params::default());
+        Identification {
+            gps: None,
+            candidates,
+            out_of_range: 0,
+            fell_back: false,
+            verdict,
+            lines: vec![],
+        }
+    }
+
+    #[test]
+    fn a_match_that_only_just_verifies_is_a_new_view() {
+        let p = Params::default();
+        // Inliers over most of the wall: a view the references already cover.
+        assert!(!identification(vec![cand("a", Some("A"), 300, 0.4, FLAT)]).new_view(&p));
+        // Verified, but on under twice the spread a match needs: a new angle.
+        let id = identification(vec![cand("a", Some("A"), 300, 0.2, FLAT)]);
+        assert!(id.matched());
+        assert!(id.new_view(&p));
+        // Right at the line is not new; just under it is.
+        let at = NEW_VIEW_SPREAD * p.min_spread;
+        assert!(!identification(vec![cand("a", Some("A"), 300, at, FLAT)]).new_view(&p));
+        assert!(identification(vec![cand("a", Some("A"), 300, at - 0.01, FLAT)]).new_view(&p));
+        // Another reference covers this view well: not new, whichever one is best.
+        let both = identification(vec![
+            cand("a", Some("A"), 400, 0.2, FLAT),
+            cand("b", Some("A"), 100, 0.5, FLAT),
+        ]);
+        assert!(both.matched());
+        assert!(!both.new_view(&p));
+        // A reference with a wide spread that doesn't verify (folds) doesn't count.
+        let folded = identification(vec![
+            cand("a", Some("A"), 300, 0.2, FLAT),
+            cand("b", Some("A"), 300, 0.6, FOLDED),
+        ]);
+        assert!(folded.new_view(&p));
+        // Not a match at all, however narrow: nothing to offer.
+        let unsure = identification(vec![cand("a", Some("A"), 300, 0.05, FLAT)]);
+        assert!(!unsure.matched());
+        assert!(!unsure.new_view(&p));
+        assert!(!identification(vec![]).new_view(&p));
+    }
 
     #[test]
     fn decides_match_unsure_or_no_match() {

@@ -832,6 +832,12 @@ pub struct IdentifyResponse {
     /// When nothing matched, what to change in the next photo (contract 1.2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retake: Option<&'static str>,
+    /// A match that only just verified: the photo shows the wall from an angle or
+    /// in a light the reference photos barely cover, so the page may offer to send
+    /// it as a reference photo, if the climber agrees (contract 2.1). Left out
+    /// when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new_view: bool,
     pub photo_kept: bool,
 }
 
@@ -873,6 +879,8 @@ pub struct LineOut {
 /// The parts of a response that come from the identification.
 pub struct Shaped {
     pub status: &'static str,
+    /// See [`IdentifyResponse::new_view`].
+    pub new_view: bool,
     pub area_uuid: Option<String>,
     pub climbs: Vec<ClimbOut>,
     pub suggestions: Vec<SuggestionOut>,
@@ -884,7 +892,7 @@ pub struct Shaped {
 /// `no_coverage` means no reference photo lies within `radius_m` of the fix. The
 /// matcher still tries far references when nothing near matches (phone fixes under a
 /// cliff can be kilometres off), so a bad fix can still come back as `match`.
-pub fn shape(id: &Identification, radius_m: f64) -> Shaped {
+pub fn shape(id: &Identification, radius_m: f64, p: &Params) -> Shaped {
     let near = |c: &&Candidate| c.distance_m.is_none_or(|d| d <= radius_m);
     let status = if id.matched() {
         "match"
@@ -938,6 +946,7 @@ pub fn shape(id: &Identification, radius_m: f64) -> Shaped {
     }
     Shaped {
         status,
+        new_view: id.new_view(p),
         area_uuid: area,
         climbs,
         suggestions,
@@ -1087,10 +1096,11 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
     );
     let Shaped {
         status,
+        new_view,
         area_uuid,
         climbs,
         suggestions,
-    } = shape(&id, st.radius_m);
+    } = shape(&id, st.radius_m, &st.params);
     let retake = retake_hint(
         status,
         !suggestions.is_empty(),
@@ -1110,6 +1120,7 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         climbs,
         suggestions,
         retake,
+        new_view,
         photo_kept: false,
     };
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
@@ -1393,7 +1404,7 @@ pub(crate) mod tests {
             },
             lines: vec![],
         };
-        let s = shape(&id, 150.0);
+        let s = shape(&id, 150.0, &Params::default());
         let v = serde_json::to_value(IdentifyResponse {
             request_id: "r".into(),
             status: s.status,
@@ -1406,6 +1417,7 @@ pub(crate) mod tests {
             climbs: s.climbs,
             suggestions: s.suggestions,
             retake: None,
+            new_view: false,
             photo_kept: false,
         })
         .unwrap();
@@ -1421,6 +1433,64 @@ pub(crate) mod tests {
                 {"area_uuid": "7e6d5c4b-3a2f-5e1d-8c9b-0a1f2e3d4c5b"}
             ])
         );
+    }
+
+    #[test]
+    fn a_match_on_a_narrow_spread_says_new_view_and_a_wide_one_says_nothing() {
+        use climbid_engine_matcher::homography::Warp;
+        use climbid_engine_matcher::identify::{Candidate, Identification, Verdict};
+        let matched = |spread: f64| {
+            let id = Identification {
+                gps: Some(AT),
+                candidates: vec![Candidate {
+                    reference: "a".into(),
+                    distance_m: Some(20.0),
+                    matches: 600,
+                    inliers: 200,
+                    inlier_ratio: 0.33,
+                    spread,
+                    warp: Some(Warp {
+                        folds: false,
+                        scale: 1.0,
+                        scale_range: 1.5,
+                        anisotropy: 1.2,
+                    }),
+                    same_rock: true,
+                    area_uuid: Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10".into()),
+                }],
+                out_of_range: 0,
+                fell_back: false,
+                verdict: Verdict::Match {
+                    reference: "a".into(),
+                },
+                lines: vec![],
+            };
+            let s = shape(&id, 150.0, &Params::default());
+            serde_json::to_value(IdentifyResponse {
+                request_id: "r".into(),
+                status: s.status,
+                image: ImageSize {
+                    width: 3,
+                    height: 4,
+                },
+                area_uuid: s.area_uuid,
+                area_name: None,
+                climbs: s.climbs,
+                suggestions: s.suggestions,
+                retake: None,
+                new_view: s.new_view,
+                photo_kept: false,
+            })
+            .unwrap()
+        };
+        let narrow = matched(0.2);
+        assert_fits("IdentifyResponse", &narrow);
+        assert_eq!(narrow["status"], "match");
+        assert_eq!(narrow["new_view"], true);
+        let wide = matched(0.5);
+        assert_fits("IdentifyResponse", &wide);
+        assert_eq!(wide["status"], "match");
+        assert!(wide.get("new_view").is_none(), "{wide}");
     }
 
     #[test]
@@ -1453,6 +1523,7 @@ pub(crate) mod tests {
             ],
             suggestions: vec![],
             retake: None,
+            new_view: false,
             photo_kept: false,
         };
         enrich(&mut resp, &pack);
