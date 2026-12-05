@@ -2,6 +2,7 @@
 
 async function showHome() {
   const me = await climbid.me();
+  document.getElementById("deleted").hidden = !(new URLSearchParams(location.search).has("deleted") && !me);
   document.getElementById("signed-in").hidden = !me;
   document.getElementById("signed-out").hidden = !!me;
   document.getElementById("who").textContent = me ? me.email : "";
@@ -68,17 +69,52 @@ async function onCredential(resp) {
   }
 }
 
-async function signOut(path) {
-  await climbid.call(path, { method: "DELETE" });
-  if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
-  await showHome();
+/** What signing out on this phone will delete, to say before it goes. */
+async function waitingWarning() {
+  let n = 0;
+  try { n = await store.count("waiting"); } catch (_) { /* nothing kept */ }
+  return n ? `\n\n${n} photo${n === 1 ? "" : "s"} waiting for signal will be deleted from this phone.` : "";
 }
 
-document.getElementById("sign-out").addEventListener("click", () => signOut("/web/session"));
-document.getElementById("sign-out-everywhere").addEventListener("click", () => {
-  if (confirm("Sign out of ClimbID on every device?")) {
+async function signOut(path) {
+  await climbid.call(path, { method: "DELETE" });
+  // The next person on this phone sees none of this, and sends none of it.
+  await clearLocalData();
+  if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
+  location.reload(); // start clean: no answer or waiting photos left on screen
+}
+
+document.getElementById("sign-out").addEventListener("click", async () => {
+  const warn = await waitingWarning();
+  if (!warn || confirm(`Sign out?${warn}`)) signOut("/web/session");
+});
+document.getElementById("sign-out-everywhere").addEventListener("click", async () => {
+  if (confirm(`Sign out of ClimbID on every device?${await waitingWarning()}`)) {
     signOut("/web/session?everywhere=true");
   }
+});
+
+/** "Delete my data": everything the server keeps for this account, then this phone's copy. */
+document.getElementById("delete-data").addEventListener("click", async () => {
+  const sure = confirm(
+    "Delete your data from ClimbID?\n\n"
+    + "This deletes suggestions waiting for review and their photos, the photos you shared with reports, "
+    + "and your name and notes on reports. It signs you out on every device and clears this phone's history. "
+    + "Lines a crag admin already approved stay, without your name. You can still sign in again later.",
+  );
+  if (!sure) return;
+  const status = document.getElementById("delete-status");
+  status.hidden = false;
+  status.textContent = "Deleting…";
+  try {
+    await climbid.call("/web/me", { method: "DELETE" });
+  } catch (e) {
+    status.textContent = e.status ? `Couldn't delete: ${e.message}` : "No signal. Nothing was deleted; try again with a bar.";
+    return;
+  }
+  await clearLocalData();
+  if (window.google && google.accounts) google.accounts.id.disableAutoSelect();
+  location.replace("/app?deleted=1");
 });
 
 showHome();

@@ -448,6 +448,7 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "serde_norway",

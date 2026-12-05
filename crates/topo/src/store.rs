@@ -358,6 +358,16 @@ impl Store {
         Ok(())
     }
 
+    /// Takes `email` off every line it drew or suggested, for "Delete my data".
+    /// The lines and the rest of their record stay. Returns how many changed.
+    pub fn forget_author(&self, email: &str) -> Result<usize> {
+        let conn = self.writable()?;
+        Ok(conn.execute(
+            "UPDATE line_origins SET by_email = NULL WHERE by_email = ?1",
+            params![email],
+        )?)
+    }
+
     /// What's recorded for photo `id`'s lines.
     pub fn origins_of_photo(&self, id: &str) -> Result<Vec<Origin>> {
         self.origins("WHERE photo_id = ?1", id)
@@ -1075,6 +1085,33 @@ mod tests {
         assert_eq!(stamp_rfc3339("20261204T183000Z"), "2026-12-04T18:30:00Z");
         assert_eq!(stamp_rfc3339("20261204T183000Z-3"), "2026-12-04T18:30:00Z");
         assert_eq!(stamp_rfc3339("whenever"), "whenever");
+    }
+
+    #[test]
+    fn forgetting_an_author_keeps_the_lines_and_their_approver() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let o = |climb: &str, by: &str| Origin {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            kind: "suggested".into(),
+            from_photo: None,
+            by: Some(by.into()),
+            approved_by: Some("crag@x".into()),
+            at: "2026-12-04T20:00:00Z".into(),
+            seq: 0,
+        };
+        s.set_origins(&[o("c1", "gone@x"), o("c2", "gone@x"), o("c3", "stays@x")])
+            .unwrap();
+        assert_eq!(s.forget_author("gone@x").unwrap(), 2);
+        let rows = s.origins_of_photo("p").unwrap();
+        assert_eq!(rows.len(), 3, "every line's record stays");
+        for r in &rows {
+            assert_eq!(r.approved_by.as_deref(), Some("crag@x"));
+            let want = (r.climb_uuid == "c3").then_some("stays@x");
+            assert_eq!(r.by.as_deref(), want, "{}", r.climb_uuid);
+        }
+        assert_eq!(s.forget_author("gone@x").unwrap(), 0);
     }
 
     #[test]
