@@ -210,7 +210,8 @@ async function prepare(file) {
 
 /** The record the queue keeps and the form the server reads (see capture.rs). */
 function record(blob, now) {
-  const { fix, heading } = sensors;
+  const { fix } = sensors;
+  const { heading, pitch, roll } = sensors.atShot(now);
   const shot = document.querySelector("input[name=shot]:checked");
   const client_id = clientId();
   return {
@@ -223,6 +224,8 @@ function record(blob, now) {
     accuracy_m: fix ? fix.accuracy_m : null,
     fix_age_ms: fix ? Math.max(0, now - fix.at) : null,
     heading_deg: heading,
+    pitch_deg: pitch,
+    roll_deg: roll,
     shot_type: shot ? shot.value : null,
     targets: [...chosen].map(([uuid, name]) => ({ uuid, type: "climb", name })),
     error: null,
@@ -231,7 +234,7 @@ function record(blob, now) {
 
 function form(item) {
   const f = new FormData();
-  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "shot_type"]) {
+  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "pitch_deg", "roll_deg", "shot_type"]) {
     if (item[k] != null) f.append(k, String(item[k]));
   }
   f.append("targets", JSON.stringify(item.targets));

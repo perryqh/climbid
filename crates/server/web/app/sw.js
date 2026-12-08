@@ -128,7 +128,7 @@ function queueTx(db, mode, fn) {
 /** The same form the capture page sends (capture.js form()). */
 function captureForm(item) {
   const f = new FormData();
-  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "shot_type"]) {
+  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "pitch_deg", "roll_deg", "shot_type"]) {
     if (item[k] != null) f.append(k, String(item[k]));
   }
   f.append("targets", JSON.stringify(item.targets));

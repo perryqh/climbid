@@ -719,6 +719,8 @@ async fn save_capture(
             "accuracy_m" => c.accuracy_m = Some(num("accuracy_m")?),
             "fix_age_ms" => c.fix_age_ms = Some(int("fix_age_ms")?),
             "heading_deg" => c.heading_deg = Some(num("heading_deg")?),
+            "pitch_deg" => c.pitch_deg = Some(num("pitch_deg")?),
+            "roll_deg" => c.roll_deg = Some(num("roll_deg")?),
             "shot_type" if !text.is_empty() => c.shot_type = Some(text.to_string()),
             "targets" if !text.is_empty() => {
                 c.targets = serde_json::from_str(text)
@@ -3107,6 +3109,8 @@ pub(crate) mod tests {
             ("accuracy_m", "9".to_string()),
             ("fix_age_ms", "1200".to_string()),
             ("heading_deg", "250".to_string()),
+            ("pitch_deg", "118.5".to_string()),
+            ("roll_deg", "-4".to_string()),
             ("shot_type", "base".to_string()),
             (
                 "targets",
@@ -3193,6 +3197,15 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(img.len(), String::from_utf8_lossy(&photo).len());
         assert_eq!(captured(&d), std::slice::from_ref(&id));
+        // The phone's tilt is kept beside its heading, as it can't be added later.
+        let cap = climbid_engine_topo::folder::Folder::open(&d.captures)
+            .unwrap()
+            .photos[&id]
+            .capture
+            .clone()
+            .unwrap();
+        assert_eq!(cap.heading_deg, Some(250.0));
+        assert_eq!((cap.pitch_deg, cap.roll_deg), (Some(118.5), Some(-4.0)));
 
         // The page retries after a dropped connection: same answer, nothing new.
         let (s, _, body) = send(
@@ -3369,6 +3382,11 @@ pub(crate) mod tests {
                 good.clone(),
                 with("heading_deg", "400"),
             ),
+            ("pitch out of range", good.clone(), with("pitch_deg", "181")),
+            ("pitch not a number", good.clone(), with("pitch_deg", "up")),
+            ("pitch nan", good.clone(), with("pitch_deg", "NaN")),
+            ("roll out of range", good.clone(), with("roll_deg", "-95")),
+            ("roll not a number", good.clone(), with("roll_deg", "")),
             ("shot type", good.clone(), with("shot_type", "selfie")),
             ("targets not json", good.clone(), with("targets", "[{")),
             (
@@ -3401,6 +3419,25 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
+
+        // So is no tilt: a phone with no orientation sensor, or a page cached
+        // from before tilt was sent.
+        let mut fs = capture_fields(now - 1_000);
+        fs.retain(|(n, _)| *n != "pitch_deg" && *n != "roll_deg");
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), good.as_deref(), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let cap = climbid_engine_topo::folder::Folder::open(&d.captures)
+            .unwrap()
+            .photos[&id]
+            .capture
+            .clone()
+            .unwrap();
+        assert_eq!((cap.pitch_deg, cap.roll_deg), (None, None));
     }
 
     #[tokio::test]
@@ -3489,6 +3526,8 @@ pub(crate) mod tests {
             "accuracy_m",
             "fix_age_ms",
             "heading_deg",
+            "pitch_deg",
+            "roll_deg",
             "shot_type",
             "targets",
         ] {

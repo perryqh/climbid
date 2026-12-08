@@ -49,6 +49,11 @@ pub struct Capture {
     pub heading_deg: Option<f64>,
     /// `magnetic` or `true`: what 0 degrees means for `heading_deg`.
     pub heading_reference: String,
+    /// Front-to-back tilt (DeviceOrientation `beta`): 90 is upright, facing the
+    /// horizon in portrait. None before 2026-12-08 or with no reading.
+    pub pitch_deg: Option<f64>,
+    /// Side-to-side tilt (DeviceOrientation `gamma`), -90 to 90.
+    pub roll_deg: Option<f64>,
     /// `wide`, `base`, `up` or `test`.
     pub shot_type: Option<String>,
 }
@@ -97,6 +102,10 @@ struct InvPhoto {
     fix_age_millis: Option<i64>,
     #[serde(default)]
     heading_degrees: Option<f64>,
+    #[serde(default)]
+    pitch_degrees: Option<f64>,
+    #[serde(default)]
+    roll_degrees: Option<f64>,
     #[serde(default)]
     shot_type: Option<String>,
 }
@@ -178,6 +187,8 @@ fn from_inventory(root: &Path, inv: &Path) -> Result<BTreeMap<String, PhotoEntry
             fix_age_ms: p.fix_age_millis,
             heading_deg: p.heading_degrees,
             heading_reference: heading_reference.clone(),
+            pitch_deg: p.pitch_degrees,
+            roll_deg: p.roll_degrees,
             shot_type: p.shot_type,
         });
         out.insert(
@@ -483,7 +494,7 @@ mod tests {
         let text = include_str!("../../../contracts/examples/field-export-inventory.json");
         let dir = export_dir(text);
         let f = Folder::open(dir.path()).unwrap();
-        assert_eq!(f.photos.len(), 2);
+        assert_eq!(f.photos.len(), 3);
         let p = &f.photos["2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228341498"];
         assert_eq!(
             p.area.as_ref().unwrap().uuid,
@@ -495,7 +506,13 @@ mod tests {
         assert_eq!((c.lat, c.lng), (Some(43.41363), Some(-89.71238)));
         assert_eq!(c.heading_deg, Some(97.5));
         assert_eq!(c.heading_reference, "magnetic");
+        assert_eq!((c.pitch_deg, c.roll_deg), (Some(104.0), Some(-2.5)));
         assert_eq!(c.shot_type.as_deref(), Some("wide"));
+        // A photo from before tilt was recorded has none, and still reads.
+        let older = &f.photos["2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228400000"];
+        let o = older.capture.as_ref().unwrap();
+        assert_eq!((o.pitch_deg, o.roll_deg), (None, None));
+        assert!(o.heading_deg.is_some());
         let legacy = &f.photos["legacy_1796228000000"];
         assert!(legacy.area.is_none());
         assert_eq!(legacy.capture.as_ref().unwrap().lat, None);
@@ -581,6 +598,8 @@ mod tests {
             fix_age_ms: Some(0),
             heading_deg: None,
             heading_reference: "magnetic".into(),
+            pitch_deg: None,
+            roll_deg: None,
             shot_type: None,
         };
         entry.capture = Some(capture(Some(43.4), Some(-89.7)));
