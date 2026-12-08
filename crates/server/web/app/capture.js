@@ -891,6 +891,10 @@ let lastPhotoId = null; // the newest photo taken this visit: its note buttons s
 async function render(opening = false) {
   // Redrawing would close the keyboard under a note being typed.
   if (editingNote && !opening) return;
+  // Read the queue before touching the page, so the list is redrawn in one go:
+  // never seen empty half way, and two redraws at once can't both add rows.
+  const items = await queue.all();
+  if (editingNote && !opening) return;
   const last = document.getElementById("last-note");
   last.replaceChildren();
   last.hidden = !lastPhotoId;
@@ -901,7 +905,6 @@ async function render(opening = false) {
   }
   const list = document.getElementById("queue");
   list.replaceChildren();
-  const items = await queue.all();
   for (const item of items) {
     const li = document.createElement("li");
     const w = waiting.get(item.id);
