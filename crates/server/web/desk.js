@@ -32,6 +32,8 @@ let drag = null;           // { kind: 'point'|'mask'|'pan'|'pinch', ... }
 const pointers = new Map();
 // /suggest/: one photo, the climber's own, from the phone's identify history.
 const SUGGEST = document.body.dataset.mode === 'suggest';
+// The licence text in index.html, by version (suggest.rs LICENCE_VERSION).
+const LICENCE_VERSION = 'lines-v1';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
@@ -1735,6 +1737,7 @@ function askConsent() {
   $('consent-review').hidden = !!suggestMe?.editor;
   $('consent-send').textContent = suggestMe?.editor ? 'Save' : 'Send for review';
   $('consent-tick').checked = false;
+  $('licence-tick').checked = false;
   $('consent-send').disabled = true;
   $('consent').hidden = false;
 }
@@ -1752,6 +1755,8 @@ async function sendSuggestion() {
   if (!e.suggestId) { e.suggestId = randomId(); saveHistoryEntry(e); }
   const form = new FormData();
   form.append('consent', 'true');
+  // The licence the climber ticked for the lines they drew (the server's LICENCE_VERSION).
+  form.append('licence', LICENCE_VERSION);
   form.append('client_id', e.suggestId);
   form.append('captured_at_millis', String(e.at));
   form.append('request_id', resp.request_id);
@@ -1797,9 +1802,12 @@ async function sendSuggestion() {
 
 wire();
 if (SUGGEST) {
-  $('consent-tick').onchange = (e) => { $('consent-send').disabled = !e.target.checked; };
+  // Both boxes: keeping the photo, and the licence for the lines.
+  const ticked = () => $('consent-tick').checked && $('licence-tick').checked;
+  $('consent-tick').onchange = () => { $('consent-send').disabled = !ticked(); };
+  $('licence-tick').onchange = () => { $('consent-send').disabled = !ticked(); };
   $('consent-cancel').onclick = () => { $('consent').hidden = true; };
-  $('consent-send').onclick = () => { if ($('consent-tick').checked) sendSuggestion(); };
+  $('consent-send').onclick = () => { if (ticked()) sendSuggestion(); };
   startSuggest();
 } else {
   // ?photo=<id> opens that photo (the Reports page links here).

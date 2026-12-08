@@ -14,6 +14,12 @@
 //! folder (`<keep-dir>/suggestions/`); a server without one takes suggestions
 //! from editors only. A rejected suggestion's photo is deleted.
 //!
+//! Licence: lines a climber drew or changed come with a grant to ClimbID
+//! ([`LICENCE_TEXT`]), ticked on the page and sent as `licence=<LICENCE_VERSION>`.
+//! The server refuses drawn lines without it and records each grant (photo,
+//! person, version, time) in `licence_grants`. A new view with only
+//! Identify's own lines (`edited` empty) has no lines of the climber's, so no grant.
+//!
 //! Routes:
 //! - `GET /suggest/` (anyone signed in): the page. It reads the photo and the answer
 //!   from the phone's identify history, so nothing is uploaded until Send.
@@ -152,6 +158,15 @@ struct Pending {
     suggester: String,
 }
 
+/// The licence a climber grants for lines they draw, as the page shows it.
+/// The pages carry this exact text (tests check), so change both together and
+/// bump [`LICENCE_VERSION`]: a grant is to the text of its version.
+pub const LICENCE_TEXT: &str = "ClimbID may use, change and share the lines I draw, free and forever, \
+     including in paid features and in open data such as OpenBeta. My photo stays inside ClimbID. \
+     I keep my own rights to my lines too.";
+/// Names [`LICENCE_TEXT`] in each grant. Earlier versions' texts stay in git.
+pub const LICENCE_VERSION: &str = "lines-v1";
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -200,6 +215,17 @@ impl Suggestions {
         if !has_methods {
             conn.execute_batch("ALTER TABLE suggestions ADD COLUMN methods TEXT;")?;
         }
+        // Added later: each climber's licence for the lines they sent with a
+        // photo, kept after the suggestion is decided.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS licence_grants (
+               photo_id   TEXT NOT NULL,
+               email      TEXT NOT NULL,
+               licence    TEXT NOT NULL,
+               at_unix    INTEGER NOT NULL,
+               PRIMARY KEY (photo_id, email)
+             );",
+        )?;
         // A claim left behind by a restart mid-approval: waiting again. Applying
         // is safe to repeat (the photo is saved by content, the lines replaced).
         conn.execute(
@@ -398,7 +424,42 @@ impl Suggestions {
             "UPDATE suggestions SET suggester = ?2 WHERE suggester = ?1",
             params![email, crate::auth::DELETED_ACCOUNT],
         )?;
+        // A grant for lines still in use stays (it was given for good); it
+        // just no longer names them. One for a deleted pending photo goes.
+        for id in &pending {
+            conn.execute(
+                "DELETE FROM licence_grants WHERE photo_id = ?1 AND email = ?2",
+                params![id, email],
+            )?;
+        }
+        conn.execute(
+            "UPDATE OR REPLACE licence_grants SET email = ?2 WHERE email = ?1",
+            params![email, crate::auth::DELETED_ACCOUNT],
+        )?;
         Ok(pending.len())
+    }
+
+    /// Records `email`'s grant of `licence` for the lines sent with photo `id`.
+    /// A retry of the same photo keeps the first grant's time.
+    pub fn grant(&self, id: &str, email: &str, licence: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO licence_grants (photo_id, email, licence, at_unix)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, email, licence, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    /// The grants for photo `id`'s lines: (email, licence).
+    pub fn grants(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(
+            "SELECT email, licence FROM licence_grants WHERE photo_id = ?1 ORDER BY email",
+        )?;
+        let rows = q
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// Claims a pending suggestion for approval, so nobody else can approve or
@@ -433,7 +494,13 @@ impl Suggestions {
     /// Rejects a pending suggestion and deletes its photo. False when it isn't
     /// pending, including while someone is approving it.
     fn reject(&self, id: &str, by: &str) -> Result<bool> {
-        self.decide_from(id, by, "rejected", "pending")
+        let done = self.decide_from(id, by, "rejected", "pending")?;
+        if done {
+            // Its lines are never used, so the grant for them goes with the photo.
+            self.conn()
+                .execute("DELETE FROM licence_grants WHERE photo_id = ?1", [id])?;
+        }
+        Ok(done)
     }
 
     /// Records the decision and deletes the pending photo.
@@ -556,6 +623,8 @@ struct Form {
     edited: Option<Vec<String>>,
     /// How the climber made each line: `{"<climb uuid>": "snapped"}`.
     methods: BTreeMap<String, String>,
+    /// The licence version the climber ticked for their lines.
+    licence: Option<String>,
     /// `new_view`: Identify matched the photo only just, and the page offered it
     /// as a reference photo with Identify's lines.
     reason: Option<String>,
@@ -629,6 +698,7 @@ async fn create(
                         .collect(),
                 );
             }
+            "licence" if !t.is_empty() => f.licence = Some(t.to_string()),
             "methods" => {
                 f.methods = crate::desk::line_methods(t)
                     .map_err(|e| ApiError::bad_request(format!("methods: {e}")))?;
@@ -661,6 +731,16 @@ async fn create(
             .filter(|c| lines.iter().any(|l| &l.climb_uuid == c))
             .collect()
     });
+    // Lines the climber drew come with their licence. With no `edited` list
+    // (older pages) every line counts as theirs; a new view with only
+    // Identify's lines has none.
+    let theirs_drawn =
+        edited.as_ref().is_none_or(|e| !e.is_empty()) && lines.iter().any(|l| l.points.len() >= 2);
+    if theirs_drawn && f.licence.as_deref() != Some(LICENCE_VERSION) {
+        return Err(ApiError::bad_request(format!(
+            "lines you drew need the licence grant: tick it and send licence={LICENCE_VERSION}"
+        )));
+    }
     if lines.len() > MAX_LINES || lines.iter().any(|l| l.points.len() > MAX_POINTS) {
         return Err(ApiError::bad_request(format!(
             "at most {MAX_LINES} lines of {MAX_POINTS} points"
@@ -749,9 +829,19 @@ async fn create(
             "this server can't keep photos, so it takes lines from this crag's admins only",
         ));
     }
+    // Recorded once the photo and its lines are kept, not before.
+    let grant = |suggestions: &Suggestions| -> Result<(), ApiError> {
+        if theirs_drawn {
+            suggestions
+                .grant(&id, &who.email, LICENCE_VERSION)
+                .map_err(ApiError::internal)?;
+        }
+        Ok(())
+    };
     if theirs {
         let record = origins(&id, &lines, edited.as_deref(), &methods, &who.email, None);
         let issues = apply(&st, f.capture, photo, lines).await?;
+        grant(suggestions)?;
         record_origins(&st, &record);
         spread_edited(&st, &id, edited);
         eprintln!(
@@ -802,6 +892,7 @@ async fn create(
             return Err(ApiError::too_many_pending(MAX_PENDING_PER_ACCOUNT));
         }
     };
+    grant(suggestions)?;
     eprintln!(
         "suggest {id}: pending review (new: {created}){}",
         if s.reason.is_some() {
@@ -1847,6 +1938,35 @@ mod tests {
                 .unwrap()
                 .state,
             "approved"
+        );
+    }
+
+    #[test]
+    fn deleting_my_data_drops_grants_for_waiting_photos_and_unnames_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Suggestions::open(&dir.path().join("s.db"), Some(dir.path().join("p"))).unwrap();
+        for id in ["a", "b"] {
+            assert_eq!(
+                s.add(&suggestion(id), &capture(), b"\xFF\xD8\xFFa")
+                    .unwrap(),
+                Added::New
+            );
+            s.grant(id, "friend@example.com", LICENCE_VERSION).unwrap();
+        }
+        // A second grant for the same photo by the same person is the same grant.
+        s.grant("a", "friend@example.com", LICENCE_VERSION).unwrap();
+        // Someone else's grant on the same photo is theirs to keep.
+        s.grant("a", "other@example.com", LICENCE_VERSION).unwrap();
+        assert!(s.claim("b", "crag@example.com").unwrap());
+        assert!(s.approved("b", "crag@example.com").unwrap());
+
+        assert_eq!(s.forget("friend@example.com").unwrap(), 1);
+        let pair = |e: &str| (e.to_string(), LICENCE_VERSION.to_string());
+        assert_eq!(s.grants("a").unwrap(), vec![pair("other@example.com")]);
+        // The approved photo's lines are in use, so the grant stays, unnamed.
+        assert_eq!(
+            s.grants("b").unwrap(),
+            vec![pair(crate::auth::DELETED_ACCOUNT)]
         );
     }
 

@@ -131,12 +131,22 @@ async function run(browser, editor) {
   if (editor) await page.evaluate(() => { cur.sidecar.lines[0].points[0] = [0.31, 0.88]; markMethod(cur.id, 'c-left', 'snapped'); });
   await page.click('#save');
   await page.check('#consent-tick');
+  // Keeping the photo is not enough: the licence for the lines is its own tick.
+  assert.equal(await page.locator('#consent-send').isDisabled(), true);
+  assert.match(await page.locator('#consent').textContent(),
+    /ClimbID may use, change and share the lines I draw, free and forever, including in paid features and in open data such as OpenBeta\. My photo stays inside ClimbID\. I keep my own rights to my lines too\./);
+  await page.check('#licence-tick');
+  assert.equal(await page.locator('#consent-send').isDisabled(), false);
+  await page.uncheck('#consent-tick');
+  assert.equal(await page.locator('#consent-send').isDisabled(), true);
+  await page.check('#consent-tick');
   await page.click('#consent-send');
   await page.waitForFunction(() => !document.getElementById('suggest-done').hidden);
   assert.equal(s.posts.length, 1);
   const body = s.posts[0];
   const field = (name) => (body.match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r]*)`)) || [])[1];
   assert.equal(field('consent'), 'true');
+  assert.equal(field('licence'), 'lines-v1');
   assert.equal(field('request_id'), RESP.request_id);
   assert.equal(field('answer'), 'match');
   // Only lines the climber changed count; an untouched guess is not among them.
