@@ -51,7 +51,7 @@ pub struct Actor(pub String);
 #[derive(Clone, Debug)]
 pub struct Scope(pub Crags);
 
-fn crags(scope: Option<Extension<Scope>>) -> Crags {
+pub(crate) fn crags(scope: Option<Extension<Scope>>) -> Crags {
     scope.map_or(Crags::All, |Extension(Scope(c))| c)
 }
 
@@ -262,7 +262,7 @@ impl State {
 
     /// The photo, if `crags` covers it. A photo outside them is refused, not
     /// hidden: the desk only lists the ones inside.
-    fn entry_in(&self, id: &str, crags: &Crags) -> Result<PhotoEntry, ApiError> {
+    pub(crate) fn entry_in(&self, id: &str, crags: &Crags) -> Result<PhotoEntry, ApiError> {
         let entry = self.entry(id)?;
         self.check_area(&entry, crags)?;
         Ok(entry)
@@ -496,6 +496,10 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/photos"), get(list_photos))
         .route(&at("/api/photos/{id}/image"), get(photo_image))
         .route(
+            &at("/api/photos/{id}/trace"),
+            post(crate::trace::trace_segment),
+        )
+        .route(
             &at("/api/photos/{id}/annotation"),
             get(get_annotation).put(put_annotation),
         )
@@ -529,10 +533,10 @@ impl ApiError {
     fn forbidden(m: String) -> Self {
         Self(StatusCode::FORBIDDEN, m)
     }
-    fn unprocessable(m: impl Into<String>) -> Self {
+    pub(crate) fn unprocessable(m: impl Into<String>) -> Self {
         Self(StatusCode::UNPROCESSABLE_ENTITY, m.into())
     }
-    fn internal(e: impl std::fmt::Display) -> Self {
+    pub(crate) fn internal(e: impl std::fmt::Display) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
     }
 }

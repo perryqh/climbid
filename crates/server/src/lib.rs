@@ -16,6 +16,7 @@
 //! - [`health`]: identify counters and the health page for super admins.
 //! - [`coverage`]: which walls have reference photos and lines.
 //! - [`storage`]: the free-space floor for uploads, and photo retention.
+//! - [`trace`]: desk lines that follow cracks and edges between two taps.
 
 pub mod admin;
 pub mod auth;
@@ -31,6 +32,7 @@ pub mod reports;
 pub mod serve;
 pub mod storage;
 pub mod suggest;
+pub mod trace;
 pub mod waitlist;
 pub mod web;
 
