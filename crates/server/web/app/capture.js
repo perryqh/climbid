@@ -241,55 +241,140 @@ function form(item) {
 
 // ---- Uploading ----
 
+// An upload with no answer for this long is given up and tried again: on 2 bars a
+// connection can stall without ever failing, and one stalled photo used to hold
+// up the whole queue until the page was reloaded. Generous for a slow link: a
+// base, plus the photo's size at 25 KB/s.
+const UPLOAD_BASE_MS = 30000;
+const UPLOAD_BYTES_PER_MS = 25;
+
+function uploadDeadline(item) {
+  return UPLOAD_BASE_MS + Math.ceil((item.blob ? item.blob.size : 0) / UPLOAD_BYTES_PER_MS);
+}
+
+/** Sends one photo; rejects with `timedOut` set when it takes too long. */
+async function upload(item) {
+  const ctl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, uploadDeadline(item));
+  try {
+    return await climbid.call("/web/captures", { method: "POST", body: form(item), signal: ctl.signal });
+  } catch (e) {
+    if (timedOut) { const t = new Error("timed out"); t.timedOut = true; throw t; }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Why a photo that could not go yet is waiting, in words for the list. */
+function waitReason(e) {
+  if (e.timedOut) return "the upload stalled on a weak signal";
+  if (!e.status) return navigator.onLine === false ? "no signal" : "couldn't reach the server";
+  return `the server said: ${e.message}${/^HTTP \d+$/.test(e.message) ? "" : ` (HTTP ${e.status})`}`;
+}
+
+function agoText(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return "just now";
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
+}
+
 const saved = []; // ids saved this visit, for the list
+const waiting = new Map(); // id -> {reason, at}: the last failed try, this visit
+let uploadingId = null;
+let signedOut = false;
 let flushing = false;
 let retryTimer = null;
+let retryAt = 0;
 
 async function flush() {
   if (flushing) return;
   flushing = true;
   clearTimeout(retryTimer);
-  const status = document.getElementById("status");
+  retryAt = 0;
+  signedOut = false;
   try {
-    for (const item of await queue.all()) {
-      if (item.error) continue; // refused: retrying won't help
-      status.textContent = "Uploading…";
+    // Look again after each photo, so one taken mid-upload goes in this round.
+    for (;;) {
+      const item = (await queue.all()).find((i) => !i.error); // refused ones: retrying won't help
+      if (!item) break;
+      uploadingId = item.id;
+      await render();
       try {
-        const r = await climbid.call("/web/captures", { method: "POST", body: form(item) });
+        const r = await upload(item);
         await queue.remove(item.id);
+        waiting.delete(item.id);
         saved.push(r.id);
       } catch (e) {
-        if (e.status === 401) { status.textContent = "Signed out. Sign in again; your photos are kept here."; return; }
-        if (e.status && e.status >= 400 && e.status < 500) {
+        if (e.status === 401) { signedOut = true; return; }
+        // Refused for good (bad photo, not your crag...). 408 and 429 are "later".
+        if (e.status && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
           item.error = e.message;
           await queue.put(item);
+          waiting.delete(item.id);
           continue;
         }
-        // No signal, or the server is busy: try again later.
-        status.textContent = "Waiting for signal…";
-        retryTimer = setTimeout(flush, e.retryAfter ? e.retryAfter * 1000 : RETRY_MS);
+        // No signal, a stalled upload, or the server busy or out of room: later.
+        waiting.set(item.id, { reason: waitReason(e), at: Date.now() });
+        const wait = e.retryAfter ? e.retryAfter * 1000 : RETRY_MS;
+        retryAt = Date.now() + wait;
+        retryTimer = setTimeout(flush, wait);
         return;
       }
     }
-    status.textContent = "";
   } finally {
+    uploadingId = null;
     flushing = false;
     await render();
   }
 }
 
+function renderStatus(pending) {
+  const status = document.getElementById("status");
+  status.replaceChildren();
+  status.className = "";
+  if (signedOut) {
+    status.className = "error";
+    const a = document.createElement("a");
+    a.href = "/app";
+    a.textContent = "Sign in again";
+    status.append("You're signed out, so photos can't upload. ", a, ", then come back here. Your photos are kept on this phone.");
+    return;
+  }
+  if (!pending) return;
+  // The browser pauses this page when it's hidden, so uploads only happen while it's on screen.
+  const keepOpen = "Keep this page open on screen until it's done.";
+  if (uploadingId) { status.textContent = `Uploading ${pending === 1 ? "1 photo" : `${pending} photos`}… ${keepOpen}`; return; }
+  const parts = [`${pending === 1 ? "1 photo" : `${pending} photos`} waiting.`, keepOpen];
+  if (retryAt) parts.push(`Trying again in ${Math.max(1, Math.round((retryAt - Date.now()) / 1000))} s.`);
+  status.append(parts.join(" "), " ");
+  const now = document.createElement("button");
+  now.type = "button";
+  now.className = "link";
+  now.textContent = "Try now";
+  now.addEventListener("click", flush);
+  status.append(now);
+}
+
 async function render() {
   const list = document.getElementById("queue");
   list.replaceChildren();
-  for (const item of await queue.all()) {
+  const items = await queue.all();
+  for (const item of items) {
     const li = document.createElement("li");
-    li.textContent = item.error ? `Not saved: ${item.error}` : "Waiting to upload";
+    const w = waiting.get(item.id);
+    if (item.error) li.textContent = `Not saved: ${item.error}`;
+    else if (item.id === uploadingId) li.textContent = "Uploading…";
+    else if (w) li.textContent = `Waiting to upload: ${w.reason} (tried ${agoText(Date.now() - w.at)})`;
+    else li.textContent = "Waiting to upload";
     if (item.error) li.className = "error";
     const drop = document.createElement("button"); // a test shot or a mistake: drop it before it uploads
     drop.type = "button";
     drop.className = "link";
     drop.textContent = "Remove";
-    drop.addEventListener("click", async () => { await queue.remove(item.id); await render(); });
+    drop.addEventListener("click", async () => { await queue.remove(item.id); waiting.delete(item.id); await render(); });
     li.append(" ", drop);
     list.append(li);
   }
@@ -298,6 +383,7 @@ async function render() {
     li.textContent = `Saved ${id}`;
     list.append(li);
   }
+  renderStatus(items.filter((i) => !i.error).length);
 }
 
 (async () => {
@@ -327,7 +413,13 @@ async function render() {
     await render();
     flush();
   });
+  // Try again as soon as there's a reason to: signal back, or the page shown
+  // again (Android freezes a hidden tab's timers, so the 30 s retry can stall).
   window.addEventListener("online", flush);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flush(); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) flush(); });
+  // Keep the countdown and "tried ... ago" current while photos wait.
+  setInterval(() => { if (!flushing && waiting.size && document.visibilityState === "visible") render(); }, 5000);
   await render();
   flush();
 })();
