@@ -44,6 +44,11 @@
       <button data-tool="piton" title="Then tap where the piton is (P)">Piton</button>
       <button data-tool="crux" title="Then tap where the crux is (C)">Crux</button>
     </div>
+    <div id="next-bar" hidden role="status">
+      <span>Next: <strong id="next-name"></strong> <small id="next-grade"></small></span>
+      <button id="next-skip" title="Offer the climb after this one (N)">Skip</button>
+      <button id="next-stop" title="Stop walking the climbs (Esc)">Stop</button>
+    </div>
     <div id="hint"></div>
   </section>
   <aside>
@@ -102,6 +107,7 @@
     <h2>Climbs <small id="area-name"></small></h2>
     <input id="search" type="search" placeholder="Search all climbs">
     <ul id="search-results" class="climbs"></ul>
+    <button id="walk" title="Offer each climb with no line, left to right (N)">Draw the next climb with no line</button>
     <h3>Tagged on this photo</h3>
     <ul id="tagged" class="climbs"></ul>
     <h3>By formation</h3>
@@ -125,7 +131,8 @@
     <tr><td>Shift-click a segment</td><td>mark it hidden (dashed) or visible</td></tr>
     <tr><td>Drag a point</td><td>move it (snaps to other lines' points)</td></tr>
     <tr><td>Delete / Backspace</td><td>remove the selected point</td></tr>
-    <tr><td>Enter / Esc</td><td>finish the line</td></tr>
+    <tr><td>Enter / Esc</td><td>finish the line; after a drawn line, the next climb with no line is offered (Esc again stops)</td></tr>
+    <tr><td>N</td><td>skip the offered climb, or start offering climbs with no line, left to right</td></tr>
     <tr><td>B A L P C</td><td>bolt, anchor, belay, piton, crux marker at the cursor</td></tr>
     <tr><td>M</td><td>rock mask mode on or off</td></tr>
     <tr><td>Wheel, pinch</td><td>zoom</td></tr>

@@ -31,6 +31,10 @@ const SUGGEST = document.body.dataset.mode === 'suggest';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
+// The walk through a photo's climbs: after Done, the next climb with no line is
+// offered, left to right; the next tap on the photo starts its line.
+let next = null;           // { climb } waiting for its first tap, or null
+let walkSkipped = new Set(); // climbs skipped on this photo, so the walk doesn't offer them again
 
 // ---------- server ----------
 
@@ -127,6 +131,7 @@ async function openPhoto(id) {
   sel = { line: -1, point: -1, mask: -1 };
   lastErrors = new Map();
   undoStack = []; redoStack = []; maskMode = false; tool = null;
+  next = null; walkSkipped = new Set();
   setDirty(changed());
   saveStatus('');
   document.body.classList.remove('photos-open');
@@ -640,6 +645,7 @@ function pickClimb(c) {
   if (!cur) return;
   const i = lines().findIndex((l) => l.climb_uuid === c.uuid);
   maskMode = false;
+  next = null;
   if (i >= 0) { sel = { line: i, point: -1, mask: -1 }; render(); renderSide(); return; }
   edit(() => {
     lines().push({ climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' });
@@ -794,7 +800,7 @@ function onDown(e) {
   if (maskMode) {
     const k = hitMask(px);
     if (k >= 0) { sel.mask = k; startDrag('mask', { k }, false, e); render(); return; }
-  } else if (!tool) {
+  } else if (!tool && !next) {
     const hp = hitPoint(px);
     if (hp) {
       sel = { line: hp.line, point: hp.point, mask: -1 };
@@ -828,7 +834,11 @@ function act(px, shift, e) {
     }
     return;
   }
-  if (sel.line < 0) { hint('Pick a climb in the list first.'); return; }
+  if (sel.line < 0) {
+    if (next) { startNext(px); return; }
+    hint('Pick a climb in the list first.');
+    return;
+  }
   const l = lines()[sel.line], pt = toNorm(snap(px, sel.line)), last = l.points[l.points.length - 1];
   // A double tap snaps to the same spot; the server refuses a line that repeats a point.
   if (last && last[0] === pt[0] && last[1] === pt[1]) return;
@@ -860,8 +870,106 @@ function useTool(px) {
 }
 
 function finishLine() {
+  const done = sel.line >= 0 && !maskMode ? lines()[sel.line] : null;
   sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
-  render(); renderSide(); hint('');
+  // Done on a drawn line walks on to the next climb with no line. Done (or Esc)
+  // with nothing being drawn ends the walk.
+  if (done && done.points.length >= 2) offerNext(done.climb_uuid);
+  else { next = null; hint(''); }
+  render(); renderSide();
+}
+
+// ---------- walking the climbs ----------
+
+/** Where a climb sits left to right: OpenBeta's left_right_index, unknown last. */
+function lrKey(c) {
+  const i = c.left_right_index;
+  // OpenBeta writes 999999 when it doesn't know the order.
+  return Number.isInteger(i) && i >= 0 && i < 999999 ? i : Infinity;
+}
+
+function byLeftToRight(list) {
+  return list.map((c, k) => [c, k])
+    .sort(([a, i], [b, j]) => (lrKey(a) - lrKey(b)) || (i - j))
+    .map(([c]) => c);
+}
+
+/**
+ * The photo's climbs in the order the walk visits them: the climbs tagged on
+ * it, then the rest of its own formations (the photo's area and any formation
+ * already in use), each left to right. Nearby formations aren't walked.
+ */
+function walkOrder() {
+  const out = [], seen = new Set();
+  const add = (c) => { if (!seen.has(c.uuid)) { seen.add(c.uuid); out.push(c); } };
+  byLeftToRight(climbs.tagged || []).forEach(add);
+  for (const g of climbs.areas || []) if (g.reason !== 'nearby') byLeftToRight(g.climbs).forEach(add);
+  return out;
+}
+
+/** The next climb after `after` (a climb uuid) with no drawn line and not skipped, wrapping round. */
+function nextClimb(after) {
+  const order = walkOrder();
+  const drawn = new Set(lines().filter((l) => l.points.length >= 2).map((l) => l.climb_uuid));
+  const from = order.findIndex((c) => c.uuid === after) + 1;
+  for (let k = 0; k < order.length; k++) {
+    const c = order[(from + k) % order.length];
+    if (!drawn.has(c.uuid) && !walkSkipped.has(c.uuid)) return c;
+  }
+  return null;
+}
+
+/** Offers the next undrawn climb after `after`, or says the walk is over. */
+function offerNext(after) {
+  const c = nextClimb(after);
+  next = c ? { climb: c } : null;
+  if (c) hint(`Next: ${c.name}. Tap its start, or Skip (N).`);
+  else if (walkOrder().length) {
+    const n = walkSkipped.size;
+    hint(n ? `No more climbs without a line here (${n} skipped).` : 'Every climb on this photo has a line.');
+  } else hint('');
+  render();
+}
+
+/** Skips the offered climb for the one after it; with none offered, starts the walk. */
+function skipNext() {
+  if (!cur) return;
+  if (next) { walkSkipped.add(next.climb.uuid); offerNext(next.climb.uuid); return; }
+  sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
+  walkSkipped = new Set();
+  offerNext(null);
+  renderSide();
+}
+
+function stopWalk() {
+  next = null; hint(''); render();
+}
+
+/** The first tap with a climb offered starts its line there. */
+function startNext(px) {
+  const c = next.climb;
+  next = null;
+  edit(() => {
+    let i = lines().findIndex((l) => l.climb_uuid === c.uuid);
+    if (i < 0) {
+      lines().push({ climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' });
+      i = lines().length - 1;
+    }
+    const l = lines()[i];
+    l.points.push(toNorm(snap(px, i)));
+    sel = { line: i, point: l.points.length - 1, mask: -1 };
+  });
+  hint(`Tap up ${c.name}, then Done (Enter).`);
+}
+
+/** The bar over the photo naming the climb the walk offers. */
+function renderNext() {
+  const bar = $('next-bar');
+  bar.hidden = !next || maskMode || sel.line >= 0;
+  if (bar.hidden) return;
+  const c = next.climb;
+  $('next-name').textContent = c.name;
+  $('next-grade').textContent = c.grade || '';
 }
 
 function deleteSelected() {
@@ -935,6 +1043,7 @@ function onKey(e) {
   if (k === 'enter' || k === 'escape') { finishLine(); return; }
   if (k === 'f') { fit(); return; }
   if (k === 'm') { toggleMask(); return; }
+  if (k === 'n') { skipNext(); return; }
   if (k === 'delete' || k === 'backspace') {
     e.preventDefault();
     deleteSelected();
@@ -950,7 +1059,7 @@ function onKey(e) {
 
 function toggleMask() {
   maskMode = !maskMode; tool = null;
-  if (maskMode) sel = { line: -1, point: -1, mask: -1 };
+  if (maskMode) { sel = { line: -1, point: -1, mask: -1 }; next = null; }
   hint(maskMode ? 'Tap or click around the rock. Drag to adjust, Delete removes, M when done.' : '');
   render(); renderSide();
 }
@@ -1016,6 +1125,7 @@ function render() {
   $('mode').textContent = maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
   $('mask-mode').classList.toggle('on', maskMode);
   renderTools();
+  renderNext();
 }
 
 /** The buttons over the photo do what keys do, for a tablet with no keyboard. */
@@ -1161,6 +1271,8 @@ async function restorePhoto(id) {
 /** No photo open: an empty stage and side panel. */
 function closePhoto() {
   cur = null; sel = { line: -1, point: -1, mask: -1 }; undoStack = []; redoStack = [];
+  next = null; walkSkipped = new Set();
+  $('next-bar').hidden = true;
   $('img').removeAttribute('src');
   $('overlay').replaceChildren();
   $('lines').replaceChildren();
@@ -1387,6 +1499,9 @@ function wire() {
   $('photos-toggle').onclick = () => document.body.classList.toggle('photos-open');
   $('tool-done').onclick = finishLine;
   $('tool-delete').onclick = deleteSelected;
+  $('next-skip').onclick = skipNext;
+  $('next-stop').onclick = stopWalk;
+  $('walk').onclick = skipNext;
   for (const b of $('tools').querySelectorAll('[data-tool]')) {
     b.onclick = () => setTool(tool === b.dataset.tool ? null : b.dataset.tool);
   }
