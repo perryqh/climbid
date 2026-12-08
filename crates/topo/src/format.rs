@@ -68,7 +68,8 @@ pub struct Line {
     pub climb_uuid: String,
     /// Name when drawn. For people reading the file; never used for joins.
     pub climb_name: String,
-    /// Clicked control points, start first.
+    /// Clicked control points, start first. One point alone is a start only
+    /// (see [`Line::is_start_only`]).
     pub points: Vec<Pt>,
     /// Point-index ranges `[a, b]` whose segments are out of view (behind an arete, over a roof).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -119,6 +120,33 @@ pub enum MarkerKind {
     Belay,
     Piton,
     Crux,
+}
+
+impl Line {
+    /// A start only: one point where the climb starts, tapped at the crag. It
+    /// tells the desk where to draw from; nothing draws or matches it yet.
+    pub fn start_only(climb_uuid: &str, climb_name: &str, at: Pt) -> Self {
+        Self {
+            climb_uuid: climb_uuid.to_string(),
+            climb_name: climb_name.to_string(),
+            points: vec![at],
+            hidden: vec![],
+            start: StartKind::Ground,
+            end: EndKind::Top,
+            markers: vec![],
+            note: String::new(),
+        }
+    }
+
+    /// Just a start point, not drawn yet.
+    pub fn is_start_only(&self) -> bool {
+        self.points.len() == 1
+    }
+
+    /// Drawn: two points or more, so it can be shown, matched and spread.
+    pub fn is_drawn(&self) -> bool {
+        self.points.len() >= 2
+    }
 }
 
 impl Sidecar {
@@ -208,6 +236,28 @@ mod tests {
             "{pretty}"
         );
         assert_eq!(Sidecar::from_json(&pretty).unwrap(), s);
+    }
+
+    #[test]
+    fn a_start_only_line_round_trips_with_one_point() {
+        let mut s = Sidecar::from_json(
+            r#"{"schema": "climbid-engine/topo@1", "photo": {"id": "p", "width": 1, "height": 1},
+                "updated_at": "x"}"#,
+        )
+        .unwrap();
+        let l = Line::start_only(
+            "8d002171-91e2-571a-b168-d055a6ebeebc",
+            "Big Flat Iron",
+            [0.4, 0.9],
+        );
+        assert!(l.is_start_only() && !l.is_drawn());
+        s.lines.push(l);
+        let back = Sidecar::from_json(&s.to_json_pretty()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.lines[0].points, vec![[0.4, 0.9]]);
+        let mut drawn = back.lines[0].clone();
+        drawn.points.push([0.42, 0.5]);
+        assert!(drawn.is_drawn() && !drawn.is_start_only());
     }
 
     #[test]

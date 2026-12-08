@@ -509,6 +509,248 @@ function noteControls(id, big) {
   return box;
 }
 
+// ---- Starts: where each tagged climb starts, tapped right after the photo ----
+//
+// The photo just taken is shown with "Tap where <climb> starts", one tagged
+// climb at a time, left to right where OpenBeta knows the order, while the
+// route sign or chalk is in view. Each tap becomes a start-only line on the
+// desk (one point; docs/annotation-format.md), which the desk draws up from.
+// Kept in their own IndexedDB database, like notes, and sent once their photo
+// is on the server. Optional and quick: Skip, Done, or just take the next photo.
+
+const STARTS_DEADLINE_MS = 30000;
+
+const startsDb = {
+  db: null,
+  mem: new Map(),
+  async open() {
+    try {
+      this.db = await new Promise((ok, fail) => {
+        const r = indexedDB.open("climbid-capture-starts", 1);
+        r.onupgradeneeded = () => r.result.createObjectStore("starts", { keyPath: "photo_id" });
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => fail(r.error);
+      });
+    } catch (_) {
+      this.db = null;
+    }
+  },
+  tx(mode, fn) {
+    return new Promise((ok, fail) => {
+      const t = this.db.transaction("starts", mode);
+      const r = fn(t.objectStore("starts"));
+      t.oncomplete = () => ok(r && r.result);
+      t.onerror = () => fail(t.error);
+    });
+  },
+  async get(id) { return this.db ? this.tx("readonly", (s) => s.get(id)) : this.mem.get(id); },
+  async put(n) { if (this.db) await this.tx("readwrite", (s) => s.put(n)); else this.mem.set(n.photo_id, n); },
+  async remove(id) { if (this.db) await this.tx("readwrite", (s) => s.delete(id)); else this.mem.delete(id); },
+  async all() { return this.db ? this.tx("readonly", (s) => s.getAll()) : [...this.mem.values()]; },
+};
+
+// Each photo's starts this visit, by photo id: {starts: [{climb_uuid, climb_name, at}], waiting, error}.
+const starts = new Map();
+// The last few photos taken this visit (id -> {url, climbs}), so their starts
+// can be tapped again. Only a few: each holds a full-size photo in memory.
+const shots = new Map();
+const SHOTS_KEPT = 3;
+
+function keepShot(id, blob, climbs) {
+  shots.set(id, { url: URL.createObjectURL(blob), climbs });
+  for (const old of [...shots.keys()].slice(0, Math.max(0, shots.size - SHOTS_KEPT))) {
+    if (tapping && tapping.id === old) continue;
+    URL.revokeObjectURL(shots.get(old).url);
+    shots.delete(old);
+  }
+}
+// The photo being tapped: {id, climbs: [{uuid, name}], at: Map(uuid -> [x, y]), order: [uuid], i}.
+let tapping = null;
+
+async function loadStarts() {
+  for (const n of await startsDb.all()) {
+    starts.set(n.photo_id, { starts: n.starts || [], waiting: true, error: n.error || null });
+  }
+}
+
+/** A photo's tagged climbs, left to right where OpenBeta knows the order, else as tagged. */
+function startOrder(targets) {
+  const known = new Map(allClimbs.map((c) => [c.uuid, c]));
+  const climbs = targets.filter((t) => t.type === "climb").map((t, k) => ({ uuid: t.uuid, name: t.name, k }));
+  const lr = (c) => (known.get(c.uuid) || {}).left_right_index ?? 1e9;
+  return climbs.sort((a, b) => lr(a) - lr(b) || a.k - b.k).map(({ uuid, name }) => ({ uuid, name }));
+}
+
+/** Shows photo `id` for tapping its climbs' starts, beginning with the first not tapped yet. */
+function openStarts(id) {
+  const shot = shots.get(id);
+  if (!shot || !shot.climbs.length) return;
+  if (tapping) finishStarts();
+  const had = starts.get(id);
+  const at = new Map((had ? had.starts : []).map((s) => [s.climb_uuid, s.at]));
+  tapping = { id, climbs: shot.climbs, at, order: [...at.keys()], i: 0 };
+  tapping.i = nextUntapped(0);
+  if (tapping.i < 0) tapping.i = 0; // all tapped already: tapping again moves the first
+  const img = document.getElementById("starts-img");
+  // Brought into view once it has its size, so the whole photo can be tapped.
+  img.onload = () => document.getElementById("starts").scrollIntoView({ block: "nearest" });
+  img.src = shot.url;
+  document.getElementById("starts").hidden = false;
+  renderStarts();
+}
+
+/** The first climb from `from` on with no start yet; -1 when there's none. */
+function nextUntapped(from) {
+  for (let k = from; k < tapping.climbs.length; k++) if (!tapping.at.has(tapping.climbs[k].uuid)) return k;
+  return -1;
+}
+
+function renderStarts() {
+  if (!tapping) return;
+  const { climbs, at, i } = tapping;
+  const ask = document.getElementById("starts-ask");
+  ask.textContent = i >= 0 && i < climbs.length
+    ? `Tap where ${climbs[i].name} starts (${i + 1} of ${climbs.length})`
+    : "All starts tapped. Tap Done.";
+  const dots = document.getElementById("starts-dots");
+  dots.replaceChildren();
+  climbs.forEach((c, k) => {
+    const p = at.get(c.uuid);
+    if (!p) return;
+    const d = document.createElement("span");
+    d.className = "start-dot";
+    d.style.left = `${p[0] * 100}%`;
+    d.style.top = `${p[1] * 100}%`;
+    d.textContent = String(k + 1);
+    d.title = c.name;
+    dots.append(d);
+  });
+  document.getElementById("starts-undo").disabled = !tapping.order.length;
+  document.getElementById("starts-skip").disabled = !(i >= 0 && i < climbs.length);
+}
+
+/** A tap on the photo: the asked climb starts there. */
+function tapStart(e) {
+  if (!tapping || tapping.i < 0 || tapping.i >= tapping.climbs.length) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  // Fractions of the photo as shown upright, like every point on the desk.
+  const f = (v) => Math.min(1, Math.max(0, Math.round(v * 1e5) / 1e5));
+  const pt = [f((e.clientX - r.left) / r.width), f((e.clientY - r.top) / r.height)];
+  const c = tapping.climbs[tapping.i];
+  tapping.at.set(c.uuid, pt);
+  tapping.order = tapping.order.filter((u) => u !== c.uuid).concat(c.uuid);
+  const next = nextUntapped(tapping.i + 1);
+  tapping.i = next >= 0 ? next : nextUntapped(0);
+  if (tapping.i < 0) { finishStarts(); return; } // every climb has its start
+  renderStarts();
+}
+
+function skipStart() {
+  if (!tapping) return;
+  // On to the next climb, round to any skipped earlier, then done.
+  let k = tapping.i + 1;
+  while (k < tapping.climbs.length && tapping.at.has(tapping.climbs[k].uuid)) k++;
+  if (k >= tapping.climbs.length) { finishStarts(); return; }
+  tapping.i = k;
+  renderStarts();
+}
+
+function undoStart() {
+  if (!tapping || !tapping.order.length) return;
+  const u = tapping.order.pop();
+  tapping.at.delete(u);
+  tapping.i = tapping.climbs.findIndex((c) => c.uuid === u);
+  renderStarts();
+}
+
+/** Closes the tapping panel and queues what was tapped. */
+async function finishStarts() {
+  if (!tapping) return;
+  const t = tapping;
+  tapping = null;
+  document.getElementById("starts").hidden = true;
+  document.getElementById("starts-img").removeAttribute("src");
+  const list = t.climbs.filter((c) => t.at.has(c.uuid)).map((c) => ({ climb_uuid: c.uuid, climb_name: c.name, at: t.at.get(c.uuid) }));
+  const before = starts.get(t.id);
+  const same = before && JSON.stringify(before.starts) === JSON.stringify(list);
+  if (!same && (list.length || before)) {
+    await startsDb.put({ photo_id: t.id, starts: list, updated_at: Date.now(), error: null });
+    starts.set(t.id, { starts: list, waiting: true, error: null });
+  }
+  await render();
+  flushStarts();
+}
+
+let flushingStarts = false;
+let startsTimer = null;
+
+/** Sends the starts of every photo that has reached the server. */
+async function flushStarts() {
+  if (flushingStarts) return;
+  flushingStarts = true;
+  clearTimeout(startsTimer);
+  try {
+    const queued = new Set((await queue.all()).map((i) => i.id));
+    for (const n of await startsDb.all()) {
+      if (n.error || queued.has(n.photo_id)) continue; // its photo hasn't gone yet
+      try {
+        await noteCall("PUT", `/desk/api/photos/${encodeURIComponent(n.photo_id)}/starts`, JSON.stringify({ starts: n.starts }), "application/json", STARTS_DEADLINE_MS);
+        const now = await startsDb.get(n.photo_id);
+        if (now && now.updated_at === n.updated_at) await startsDb.remove(n.photo_id);
+        const shown = starts.get(n.photo_id);
+        if (shown && (!now || now.updated_at === n.updated_at)) shown.waiting = false;
+      } catch (e) {
+        if (e.status === 401) { signedOut = true; break; }
+        if (e.status && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
+          n.error = e.message; // refused (photo removed, not your crag...): retrying won't help
+          await startsDb.put(n);
+          const shown = starts.get(n.photo_id);
+          if (shown) shown.error = e.message;
+          continue;
+        }
+        startsTimer = setTimeout(flushStarts, RETRY_MS);
+        break;
+      }
+    }
+  } finally {
+    flushingStarts = false;
+    await render();
+  }
+}
+
+/** The starts line for a photo: how many were tapped, where they've got to, and a button to tap them. */
+function startControls(id) {
+  const shot = shots.get(id);
+  const n = starts.get(id);
+  if (!n && !(shot && shot.climbs.length)) return null;
+  const box = document.createElement("div");
+  box.className = "start-line";
+  const count = n ? n.starts.length : 0;
+  if (shot && shot.climbs.length) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tap-starts";
+    b.textContent = count ? `📍 ${count} of ${shot.climbs.length} starts · Redo` : "📍 Tap starts";
+    b.addEventListener("click", () => openStarts(id));
+    box.append(b);
+  } else {
+    box.append(`📍 ${count} start${count === 1 ? "" : "s"}`);
+  }
+  if (n && n.error) {
+    const e = document.createElement("small");
+    e.className = "error";
+    e.textContent = ` Starts not saved: ${n.error}`;
+    box.append(e);
+  } else if (n && (count || n.waiting)) {
+    const s = document.createElement("small");
+    s.className = "muted";
+    s.textContent = n.waiting ? " Starts waiting to upload" : " ✓ Starts saved";
+    box.append(s);
+  }
+  return box;
+}
+
 // ---- Uploading ----
 
 // An upload with no answer for this long is given up and tried again: on 2 bars a
@@ -614,7 +856,7 @@ async function flush() {
     uploadingId = null;
     flushing = false;
     await render();
-    if (!signedOut) flushNotes();
+    if (!signedOut) { flushNotes(); flushStarts(); }
   }
 }
 
@@ -652,16 +894,20 @@ let lastPhotoId = null; // the newest photo taken this visit: its note buttons s
 async function render(opening = false) {
   // Redrawing would close the keyboard under a note being typed.
   if (editingNote && !opening) return;
+  // Read the queue before touching the page, so the list is redrawn in one go:
+  // never seen empty half way, and two redraws at once can't both add rows.
+  const items = await queue.all();
+  if (editingNote && !opening) return;
   const last = document.getElementById("last-note");
   last.replaceChildren();
   last.hidden = !lastPhotoId;
-  if (lastPhotoId) last.append("Last photo: ", noteControls(lastPhotoId, true));
+  if (lastPhotoId) {
+    last.append("Last photo: ", noteControls(lastPhotoId, true));
+    const sc = startControls(lastPhotoId);
+    if (sc) last.append(sc);
+  }
   const list = document.getElementById("queue");
-  // Built off-screen and swapped in at once: clearing the list before the await
-  // left it empty while a render was in flight, and two renders at once could
-  // both append their items.
-  const rows = [];
-  const items = await queue.all();
+  list.replaceChildren();
   for (const item of items) {
     const li = document.createElement("li");
     const w = waiting.get(item.id);
@@ -678,21 +924,33 @@ async function render(opening = false) {
       await queue.remove(item.id);
       await notesDb.remove(item.id);
       notes.delete(item.id);
+      await startsDb.remove(item.id);
+      starts.delete(item.id);
+      if (tapping && tapping.id === item.id) { tapping = null; document.getElementById("starts").hidden = true; }
+      const shot = shots.get(item.id);
+      if (shot) { URL.revokeObjectURL(shot.url); shots.delete(item.id); }
       waiting.delete(item.id);
       if (lastPhotoId === item.id) lastPhotoId = null;
       await render();
     });
     li.append(" ", drop);
-    if (!item.error && item.id !== lastPhotoId) li.append(noteControls(item.id));
-    rows.push(li);
+    if (!item.error && item.id !== lastPhotoId) {
+      li.append(noteControls(item.id));
+      const sc = startControls(item.id);
+      if (sc) li.append(sc);
+    }
+    list.append(li);
   }
   for (const id of saved) {
     const li = document.createElement("li");
     li.textContent = `Saved ${id}`;
-    if (id !== lastPhotoId) li.append(noteControls(id));
-    rows.push(li);
+    if (id !== lastPhotoId) {
+      li.append(noteControls(id));
+      const sc = startControls(id);
+      if (sc) li.append(sc);
+    }
+    list.append(li);
   }
-  list.replaceChildren(...rows);
   renderStatus(items.filter((i) => !i.error).length);
 }
 
@@ -710,6 +968,12 @@ async function render(opening = false) {
   await queue.open();
   await notesDb.open();
   await loadNotes();
+  await startsDb.open();
+  await loadStarts();
+  document.getElementById("starts-img").addEventListener("click", tapStart);
+  document.getElementById("starts-skip").addEventListener("click", skipStart);
+  document.getElementById("starts-undo").addEventListener("click", undoStart);
+  document.getElementById("starts-done").addEventListener("click", finishStarts);
   loadClimbs();
   const fixLine = document.getElementById("fix");
   sensors.watch((text) => { fixLine.textContent = text; renderNear(); });
@@ -720,12 +984,16 @@ async function render(opening = false) {
     e.target.value = "";
     if (!f) return;
     const now = Date.now();
+    if (tapping) await finishStarts(); // the next photo: the last one's taps are kept
     document.getElementById("status").textContent = "Saving on this phone…";
     const item = record(await prepare(f), now);
     await queue.put(item);
     lastPhotoId = item.id;
+    const climbs = startOrder(item.targets);
+    if (climbs.length) keepShot(item.id, item.blob, climbs);
     await render();
     flush();
+    openStarts(item.id);
   });
   // Try again as soon as there's a reason to: signal back, or the page shown
   // again (Android freezes a hidden tab's timers, so the 30 s retry can stall).
@@ -738,7 +1006,7 @@ async function render(opening = false) {
       waiting.delete(m.id);
       if (m.capture === "saved" && m.saved && !saved.includes(m.saved)) saved.push(m.saved);
       if (!flushing) render();
-      if (m.capture === "saved") flushNotes(); // its note can go now
+      if (m.capture === "saved") { flushNotes(); flushStarts(); } // its note and starts can go now
 
     });
   }

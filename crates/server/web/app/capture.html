@@ -17,7 +17,7 @@
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
   <h1>Add reference photos</h1>
-  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back. Add a note or a voice clip to any photo, to tell which rock it is at the desk.</p>
+  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back. Add a note or a voice clip to any photo, to tell which rock it is at the desk. After a photo, tap where each climb starts while you can see it; the desk draws up from there.</p>
   <p id="my-crags" class="muted" hidden></p>
 
   <fieldset class="field">
@@ -46,6 +46,15 @@
   <label class="button primary" for="camera">Take a photo</label>
   <!-- Camera only: a library photo was taken somewhere else, so this phone's fix would be wrong for it. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <section id="starts" class="starts" hidden aria-labelledby="starts-ask">
+    <p id="starts-ask" class="starts-ask" role="status"></p>
+    <div class="starts-photo"><img id="starts-img" alt="The photo just taken: tap where the climb starts"><div id="starts-dots"></div></div>
+    <div class="starts-buttons">
+      <button type="button" id="starts-skip">Skip this climb</button>
+      <button type="button" id="starts-undo">Undo</button>
+      <button type="button" id="starts-done" class="primary">Done</button>
+    </div>
+  </section>
   <div id="last-note" class="last-note" hidden></div>
   <p id="fix" class="muted">Location: asking…</p>
   <p id="status" role="status"></p>

@@ -9,6 +9,7 @@
 //! - [`desk`]: drawing route lines on reference photos (`web/desk.*`).
 //! - [`capture`]: reference photos uploaded from the web capture page.
 //! - [`suggest`]: lines suggested by everyone, and canonical lines.
+//! - [`prefill`]: guessed lines on new reference photos, from matching ones.
 //! - [`reports`]: problem reports from climbers.
 //! - [`waitlist`]: the waiting list and crag admin requests.
 //! - [`digest`]: the daily email to crag admins.
@@ -27,6 +28,7 @@ pub mod email_link;
 pub mod health;
 pub mod invites;
 pub mod limit;
+pub mod prefill;
 pub mod reports;
 pub mod serve;
 pub mod storage;

@@ -250,6 +250,22 @@ const tests = {
     await ctx.close();
   },
 
+  async 'a one-point unnamed start is held back too, though named starts now save'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    await page.click('#unnamed-new');
+    await tapPhoto(page, [[0.3, 0.9]]);
+    await page.keyboard.press('Enter');
+    await page.click('#tagged li:has-text("Middle Way")');
+    await tapPhoto(page, [[0.6, 0.9]]);
+    await page.keyboard.press('Enter');
+    await page.click('#save');
+    await page.waitForFunction(() => /Saved at/.test(document.getElementById('save-status').textContent));
+    assert.deepEqual(server.puts[0].lines.map((l) => [l.climb_uuid, l.points.length]), [['c-mid', 1]]);
+    assert.match(await status(page), /Not saved yet: 1 unnamed line/);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
   async 'unnamed lines are kept on the device across a reload, and Save all leaves them out'(browser) {
     const { ctx, page, server, errors } = await open(browser);
     await draw(page, 'Left Crack', [[0.1, 0.9], [0.12, 0.3]]);

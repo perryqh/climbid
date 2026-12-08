@@ -64,6 +64,23 @@ pub struct Reference {
     pub climbs: Vec<String>,
 }
 
+impl Reference {
+    /// Photo `id` with its sidecar. Only drawn lines count: a start only (one
+    /// point, tapped at the crag) isn't a line identify can show yet.
+    pub fn of(id: &str, sidecar: &climbid_engine_topo::format::Sidecar) -> Self {
+        Self {
+            id: id.to_string(),
+            area: sidecar.photo.area_uuid.clone(),
+            climbs: sidecar
+                .lines
+                .iter()
+                .filter(|l| l.is_drawn())
+                .map(|l| l.climb_uuid.clone())
+                .collect(),
+        }
+    }
+}
+
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct MissingClimb {
     pub uuid: String,
@@ -324,16 +341,7 @@ async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
             let ix = st2.index.read().unwrap_or_else(|e| e.into_inner());
             ix.references
                 .iter()
-                .map(|r| Reference {
-                    id: r.id.clone(),
-                    area: r.sidecar.photo.area_uuid.clone(),
-                    climbs: r
-                        .sidecar
-                        .lines
-                        .iter()
-                        .map(|l| l.climb_uuid.clone())
-                        .collect(),
-                })
+                .map(|r| Reference::of(&r.id, &r.sidecar))
                 .collect()
         };
         compute(pack, &photos, &references, &viewer)
@@ -392,6 +400,47 @@ mod tests {
             area: area.map(str::to_string),
             climbs: climbs.iter().map(|c| c.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_start_only_line_is_not_coverage() {
+        use climbid_engine_topo::format::{Line, Photo, Role, Sidecar};
+        let mut sc = Sidecar::new(
+            Photo {
+                id: "flat_1".into(),
+                sha256: None,
+                width: 30,
+                height: 40,
+                captured_at: None,
+                gps: None,
+                area_uuid: Some(FLATIRON.into()),
+                role: Role::Reference,
+            },
+            "2026-12-08T00:00:00Z".into(),
+        );
+        let mut drawn = Line::start_only(BIG_FLAT_IRON, "Big Flat Iron", [0.4, 0.9]);
+        drawn.points.push([0.45, 0.3]);
+        sc.lines.push(drawn);
+        sc.lines
+            .push(Line::start_only(THE_FLATIRON, "The Flatiron", [0.6, 0.9]));
+        let r = Reference::of("flat_1", &sc);
+        assert_eq!(r.climbs, [BIG_FLAT_IRON]);
+        let out = compute(
+            &pack(),
+            &[photo("flat_1", Some(FLATIRON))],
+            &[r],
+            &crag_admin(&[PARK]),
+        );
+        let flat = wall(&out, FLATIRON);
+        assert_eq!(flat.climbs_with_lines, 1);
+        let missing: Vec<_> = flat
+            .missing
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| c.uuid.as_str())
+            .collect();
+        assert!(missing.contains(&THE_FLATIRON), "{missing:?}");
     }
 
     fn wall<'a>(out: &'a CoverageOut, uuid: &str) -> &'a Wall {

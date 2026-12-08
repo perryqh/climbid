@@ -225,7 +225,9 @@ pub struct Origin {
     pub photo_id: String,
     pub climb_uuid: String,
     /// `drawn` (on the desk), `suggested` (drawn or changed after Identify),
-    /// `identify` (Identify's guess, left as it was), `redrawn` (carried from
+    /// `identify` (Identify's guess, left as it was), `guess` (carried from
+    /// `from_photo` when this photo was added, not checked yet), `confirmed`
+    /// (a guess someone marked right as it was), `redrawn` (carried from
     /// `from_photo`), `own` (couldn't be carried from `from_photo`, so it kept
     /// its own line), `kept` (couldn't be carried, kept as the photo's only
     /// line, flagged), `set_aside` (couldn't be carried, taken off the photo).
