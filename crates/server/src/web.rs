@@ -1171,6 +1171,13 @@ pub(crate) mod tests {
         // identify API, uploads or the desk's photos.
         assert_eq!(sw_list("DATA"), ["/web/me", "/desk/api/climbs/all"]);
         assert!(SW_JS.contains(r#"if (req.method !== "GET") return;"#));
+        // The one write: capture photos the page queued, sent from the
+        // Background Sync handler at the end, never cached.
+        let (gets, sync) = SW_JS
+            .split_once("// ---- Capture photos, uploaded in the background ----")
+            .expect("the capture sync section");
+        assert!(sync.contains(r#"self.addEventListener("sync""#));
+        assert!(!sync.contains("caches."), "uploads are never cached");
         for never in [
             "/v1/",
             "/web/identify\"",
@@ -1178,7 +1185,15 @@ pub(crate) mod tests {
             "/web/reports",
             "/desk/api/photos",
         ] {
-            assert!(!SW_JS.contains(never), "{never}");
+            assert!(!gets.contains(never), "{never}");
+        }
+        for never in [
+            "/v1/",
+            "/web/identify\"",
+            "/web/reports",
+            "/desk/api/photos",
+        ] {
+            assert!(!sync.contains(never), "{never}");
         }
     }
 
