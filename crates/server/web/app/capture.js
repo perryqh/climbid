@@ -344,8 +344,10 @@ function renderStatus(pending) {
     return;
   }
   if (!pending) return;
-  if (uploadingId) { status.textContent = `Uploading ${pending === 1 ? "1 photo" : `${pending} photos`}…`; return; }
-  const parts = [`${pending === 1 ? "1 photo" : `${pending} photos`} waiting.`];
+  // The browser pauses this page when it's hidden, so uploads only happen while it's on screen.
+  const keepOpen = "Keep this page open on screen until it's done.";
+  if (uploadingId) { status.textContent = `Uploading ${pending === 1 ? "1 photo" : `${pending} photos`}… ${keepOpen}`; return; }
+  const parts = [`${pending === 1 ? "1 photo" : `${pending} photos`} waiting.`, keepOpen];
   if (retryAt) parts.push(`Trying again in ${Math.max(1, Math.round((retryAt - Date.now()) / 1000))} s.`);
   status.append(parts.join(" "), " ");
   const now = document.createElement("button");

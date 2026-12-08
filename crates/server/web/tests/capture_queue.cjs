@@ -79,12 +79,12 @@ async function stalledUploadIsRetried(browser) {
   const { context, page, server } = await open(browser, ['stall'], { clock: true });
   await page.setInputFiles('#camera', PHOTO);
   await page.waitForFunction(() => document.getElementById('queue').innerText.includes('Uploading'));
-  assert.match(await statusText(page), /Uploading 1 photo/);
+  assert.match(await statusText(page), /Uploading 1 photo… Keep this page open on screen/);
   // Well past the deadline for a 2 KB photo (30 s + size at 25 KB/s).
   await page.clock.runFor(35000);
   await page.waitForFunction(() => document.getElementById('queue').innerText.includes('stalled'));
   assert.match(await queueText(page), /Waiting to upload: the upload stalled on a weak signal/);
-  assert.match(await statusText(page), /1 photo waiting\. Trying again in \d+ s/);
+  assert.match(await statusText(page), /1 photo waiting\. Keep this page open on screen until it's done\. Trying again in \d+ s/);
   // The retry after 30 s goes through.
   await page.clock.runFor(31000);
   await page.waitForFunction(() => document.getElementById('queue').innerText.includes('Saved'));
