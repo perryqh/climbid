@@ -146,15 +146,13 @@ const tests = {
     await ctx.close();
   },
 
-  async 'an unfinished snapped line is held back and not named in the save'(browser) {
+  async 'a snapped start alone saves as a start only and claims no method'(browser) {
     const { ctx, page, server, errors } = await open(browser);
     await draw(page, 'Left Crack', [[0.3, 0.9], [0.32, 0.3]]);
-    // One snapped point only: not enough for a line, so it stays on screen.
+    // One snapped point only: a start only, saved, but not a drawn line yet.
     await draw(page, 'Middle Way', [[0.301, 0.899]], { done: false });
-    await page.click('#save');
-    await page.waitForFunction(() => /Not saved yet/.test(document.getElementById('save-status').textContent));
-    const put = server.puts[server.puts.length - 1];
-    assert.deepEqual(put.lines, ['c-left']);
+    const put = await save(page, server);
+    assert.deepEqual(put.lines, ['c-left', 'c-mid']);
     assert.equal(put.methods, null);
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -169,11 +167,14 @@ const tests = {
       markMethod('p1', 'c', 'hand');               // doesn't undo snapped
       markMethod('p1', 'd', 'snapped');
       markMethod('p1', 'd', 'named_by_order');     // more specific wins
-      const lines = ['a', 'b', 'c', 'd'].map((climb_uuid) => ({ climb_uuid }));
+      markMethod('p1', 'e', 'snapped');            // but e is only a start: no claim
+      const drawn = [[0.1, 0.9], [0.1, 0.2]];
+      const lines = ['a', 'b', 'c', 'd'].map((climb_uuid) => ({ climb_uuid, points: drawn }));
+      lines.push({ climb_uuid: 'e', points: [[0.5, 0.9]] });
       return methodsHeader('p1', { lines });
     });
     assert.deepEqual(JSON.parse(h['x-line-methods']), { c: 'snapped', d: 'named_by_order' });
-    assert.deepEqual(await page.evaluate(() => methodsHeader('nope', { lines: [{ climb_uuid: 'c' }] })), {});
+    assert.deepEqual(await page.evaluate(() => methodsHeader('nope', { lines: [{ climb_uuid: 'c', points: [[0.1, 0.9], [0.1, 0.2]] }] })), {});
     assert.deepEqual(errors, []);
     await ctx.close();
   },

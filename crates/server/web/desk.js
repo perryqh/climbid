@@ -550,12 +550,16 @@ function markMethod(id, climb, method) {
   if (!was || METHOD_RANK.indexOf(method) > METHOD_RANK.indexOf(was)) m.set(climb, method);
 }
 
-/** The x-line-methods header for a save of `body` on photo `id`: only climbs being sent. */
+/**
+ * The x-line-methods header for a save of `body` on photo `id`: only drawn
+ * climbs being sent. A start only (one point) isn't a drawn line yet, so it
+ * claims no method.
+ */
 function methodsHeader(id, body) {
   const m = lineMethods.get(id);
   if (!m) return {};
   const out = {};
-  for (const l of body.lines) if (m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
+  for (const l of body.lines) if (l.points.length >= 2 && m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
   return Object.keys(out).length ? { 'x-line-methods': JSON.stringify(out) } : {};
 }
 
