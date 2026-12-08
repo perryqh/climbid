@@ -72,7 +72,7 @@ async function fakeServer(page, { saved = {}, tagged = TAGGED, areas = AREAS } =
     }
     if (what === 'annotation' && m === 'PUT') {
       const body = JSON.parse(req.postData());
-      s.puts.push({ id, lines: body.lines });
+      s.puts.push({ id, lines: body.lines, methods: JSON.parse(req.headers()['x-line-methods'] || 'null') });
       s.saved[id] = body.lines;
       s.version[id] = (s.version[id] || 0) + 1;
       return json({ saved: true, issues: [], sidecar: sidecar(id, body.lines), version: v() });
@@ -155,6 +155,8 @@ const tests = {
     await page.waitForFunction(() => /Saved at/.test(document.getElementById('save-status').textContent));
     assert.deepEqual(server.puts[0].lines.map((l) => [l.climb_uuid, l.climb_name]),
       [['c-mid', 'Middle Way'], ['c-right', 'Right Arete'], ['c-left', 'Left Crack']]);
+    assert.deepEqual(server.puts[0].methods, { 'c-mid': 'named_by_order', 'c-right': 'named_by_order', 'c-left': 'named_by_order' },
+      'the server is told these were named by order');
     assert.deepEqual(errors, []);
     await ctx.close();
   },
@@ -282,6 +284,7 @@ const tests = {
     assert.deepEqual(await drawnNames(page), [['Left Crack', 2], ['Unnamed 1', 2]]);
     await page.click('#tagged li:has-text("Right Arete")');
     assert.deepEqual(await drawnNames(page), [['Left Crack', 2], ['Right Arete', 2]]);
+    assert.equal(await page.evaluate(() => lineMethods.get('p1')?.get('c-right') || null), null, 'picked by hand, not by order');
     assert.equal(await page.isVisible('#name-order'), false, 'no unnamed lines left');
     assert.deepEqual(errors, []);
     await ctx.close();

@@ -1180,6 +1180,8 @@ function applyOrder() {
   edit(() => {
     for (const [li, c] of pairs) { lines()[li].climb_uuid = c.uuid; lines()[li].climb_name = c.name; }
   });
+  // The server records these as named by order, not picked by hand.
+  for (const [, c] of pairs) markMethod(cur.id, c.uuid, 'named_by_order');
   const left = unnamedLines().length;
   order = null;
   renderOrder(); render();
