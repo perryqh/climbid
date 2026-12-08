@@ -83,6 +83,33 @@ CREATE TABLE IF NOT EXISTS line_origins (
 CREATE INDEX IF NOT EXISTS line_origins_climb ON line_origins(climb_uuid);
 ";
 
+/// How each line was made (see [`LINE_METHODS`]). A column added to
+/// `line_origins` later still, again without a version bump: an older build
+/// names its columns, so it reads and writes the table as before and leaves
+/// this one alone (a line it saves keeps the method recorded before).
+const ORIGIN_METHOD: &str = "ALTER TABLE line_origins ADD COLUMN method TEXT";
+
+/// How a line was made, recorded beside its origin so it can be measured later
+/// which help saves time and which gets lines wrong:
+/// - `hand`: tapped point by point on the desk or the suggest page.
+/// - `snapped`: drawn by hand with at least one point snapped onto another line.
+/// - `named_by_order`: drawn by hand, its climb picked by left-to-right order.
+/// - `manual_aligned`: carried from another photo through points a person matched.
+/// - `carried`: carried from another photo by the matcher.
+/// - `guess`: Identify's guess, left as it was.
+pub const LINE_METHODS: &[&str] = &[
+    "hand",
+    "snapped",
+    "named_by_order",
+    "manual_aligned",
+    "carried",
+    "guess",
+];
+
+/// The methods a page may claim for a line it sends. `carried` and `guess` are
+/// only ever set by the server, from what it did itself.
+pub const CLIENT_LINE_METHODS: &[&str] = &["hand", "snapped", "named_by_order", "manual_aligned"];
+
 /// Notes about a photo, typed or spoken at the crag or on the desk, so it's
 /// clear later which rock it shows. Added after schema version 1 without a
 /// version bump, like `line_origins`. The voice clip is kept apart so listing
@@ -147,6 +174,12 @@ pub struct Origin {
     /// Order of recording: higher is later. Set by [`Store::set_origins`].
     #[serde(default)]
     pub seq: i64,
+    /// How the line now on the photo was made, one of [`LINE_METHODS`]. None
+    /// when not known: recorded before methods were, or a row that didn't move
+    /// the line (`own`, `kept`, `set_aside`), which keeps the method recorded
+    /// before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }
 
 /// A deleted photo's record: when and by whom, and its sidecar as it was.
@@ -271,6 +304,9 @@ impl Store {
             .exists([])?;
         if !has_origins && !read_only {
             conn.execute_batch(ORIGINS)?;
+        }
+        if !read_only && !has_column(&conn, "line_origins", "method")? {
+            conn.execute_batch(ORIGIN_METHOD)?;
         }
         let has_notes = conn
             .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_voice'")?
@@ -417,15 +453,21 @@ impl Store {
         let mut conn = self.writable()?;
         let tx = conn.transaction()?;
         for o in rows {
+            if let Some(m) = &o.method
+                && !LINE_METHODS.contains(&m.as_str())
+            {
+                bail!("{m:?} is not a line method; one of {LINE_METHODS:?}");
+            }
             tx.execute(
                 "INSERT INTO line_origins
-                   (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq)
+                   (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq, method)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM line_origins))
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM line_origins), ?8)
                  ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
                    kind = excluded.kind, from_photo = excluded.from_photo,
                    by_email = excluded.by_email, approved_by = excluded.approved_by,
-                   at = excluded.at, seq = excluded.seq",
+                   at = excluded.at, seq = excluded.seq,
+                   method = COALESCE(excluded.method, line_origins.method)",
                 params![
                     o.photo_id,
                     o.climb_uuid,
@@ -433,7 +475,8 @@ impl Store {
                     o.from_photo,
                     o.by,
                     o.approved_by,
-                    o.at
+                    o.at,
+                    o.method
                 ],
             )?;
         }
@@ -469,8 +512,14 @@ impl Store {
         if !has {
             return Ok(vec![]);
         }
+        // A file opened read-only may predate the method column.
+        let method = if has_column(&conn, "line_origins", "method")? {
+            "method"
+        } else {
+            "NULL"
+        };
         let mut q = conn.prepare(&format!(
-            "SELECT photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq
+            "SELECT photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq, {method}
              FROM line_origins {filter} ORDER BY seq DESC"
         ))?;
         let rows = q
@@ -484,6 +533,7 @@ impl Store {
                     approved_by: r.get(5)?,
                     at: r.get(6)?,
                     seq: r.get(7)?,
+                    method: r.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -984,6 +1034,15 @@ fn modified_rfc3339(p: &Path) -> String {
         .unwrap_or_else(crate::folder::now_rfc3339)
 }
 
+/// Whether `table` has a column called `column`.
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut q = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = q
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names.iter().any(|n| n == column))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1382,6 +1441,7 @@ mod tests {
             approved_by: Some("crag@x".into()),
             at: "2026-12-04T20:00:00Z".into(),
             seq: 0,
+            method: None,
         };
         s.set_origins(&[o("c1", "gone@x"), o("c2", "gone@x"), o("c3", "stays@x")])
             .unwrap();
@@ -1410,6 +1470,7 @@ mod tests {
             approved_by: None,
             at: "2026-12-04T20:00:00Z".into(),
             seq: 0,
+            method: None,
         };
         s.set_origins(&[o("p", "c1", "drawn", None), o("p", "c2", "drawn", None)])
             .unwrap();
@@ -1439,5 +1500,151 @@ mod tests {
         let s = Store::open(&old).unwrap();
         assert!(s.origins_of_climb("c1").unwrap().is_empty());
         s.set_origins(&[o("p", "c1", "drawn", None)]).unwrap();
+    }
+
+    #[test]
+    fn line_methods_are_kept_and_a_row_without_one_keeps_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let o = |climb: &str, kind: &str, method: Option<&str>| Origin {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            kind: kind.into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: method.map(String::from),
+        };
+        s.set_origins(&[
+            o("c1", "drawn", Some("snapped")),
+            o("c2", "identify", Some("guess")),
+            o("c3", "drawn", None),
+        ])
+        .unwrap();
+        let method = |climb: &str| {
+            s.origins_of_photo("p")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.climb_uuid == climb)
+                .unwrap()
+                .method
+        };
+        assert_eq!(method("c1").as_deref(), Some("snapped"));
+        assert_eq!(method("c2").as_deref(), Some("guess"));
+        assert_eq!(method("c3"), None);
+        // Carried: the line moved, so its method changes.
+        s.set_origins(&[o("c1", "redrawn", Some("carried"))])
+            .unwrap();
+        assert_eq!(method("c1").as_deref(), Some("carried"));
+        // Couldn't be carried: the line stays as it was, and so does its method.
+        s.set_origins(&[o("c1", "own", None)]).unwrap();
+        assert_eq!(method("c1").as_deref(), Some("carried"));
+        let rows = s.origins_of_photo("p").unwrap();
+        let c1 = rows.iter().find(|r| r.climb_uuid == "c1").unwrap();
+        assert_eq!(c1.kind, "own");
+        // Every method in the list is taken.
+        for (i, m) in LINE_METHODS.iter().enumerate() {
+            s.set_origins(&[o(&format!("m{i}"), "drawn", Some(m))])
+                .unwrap();
+            assert_eq!(method(&format!("m{i}")).as_deref(), Some(*m));
+        }
+        assert!(CLIENT_LINE_METHODS.iter().all(|m| LINE_METHODS.contains(m)));
+        assert!(
+            !CLIENT_LINE_METHODS.contains(&"carried") && !CLIENT_LINE_METHODS.contains(&"guess")
+        );
+    }
+
+    #[test]
+    fn an_unknown_line_method_is_refused_and_nothing_in_the_batch_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let o = |climb: &str, method: &str| Origin {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            kind: "drawn".into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: Some(method.into()),
+        };
+        let err = s
+            .set_origins(&[o("c1", "hand"), o("c2", "magic")])
+            .unwrap_err();
+        assert!(err.to_string().contains("magic"), "{err}");
+        assert!(s.origins_of_photo("p").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_database_from_before_line_methods_gets_the_column_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            // As PR 60 to 100 left it: line_origins without method, one row in it.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute_batch(ORIGINS).unwrap();
+            c.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .unwrap();
+            c.execute(
+                "INSERT INTO line_origins (photo_id, climb_uuid, kind, at, seq)
+                 VALUES ('p', 'c1', 'drawn', '2026-12-04T20:00:00Z', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        // Read-only, it isn't changed, and the row reads with no method.
+        let ro = Store::init(Connection::open(&path).unwrap(), path.clone(), true).unwrap();
+        let rows = ro.origins_of_photo("p").unwrap();
+        assert_eq!((rows.len(), rows[0].method.clone()), (1, None));
+        drop(ro);
+        {
+            let c = Connection::open(&path).unwrap();
+            assert!(!has_column(&c, "line_origins", "method").unwrap());
+        }
+        // Opened for writing, it gains the column; the old row keeps no method.
+        let s = Store::open(&path).unwrap();
+        let rows = s.origins_of_photo("p").unwrap();
+        assert_eq!((rows.len(), rows[0].method.clone()), (1, None));
+        s.set_origins(&[Origin {
+            photo_id: "p".into(),
+            climb_uuid: "c2".into(),
+            kind: "drawn".into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: Some("hand".into()),
+        }])
+        .unwrap();
+        drop(s);
+        // An older build (rollback) writes the table the way it always did, naming
+        // its columns, and the method it doesn't know stays put.
+        let c = Connection::open(&path).unwrap();
+        c.execute(
+            "INSERT INTO line_origins
+               (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq)
+             VALUES ('p', 'c2', 'drawn', NULL, NULL, NULL, '2026-12-09T00:00:00Z', 9)
+             ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
+               kind = excluded.kind, at = excluded.at, seq = excluded.seq",
+            [],
+        )
+        .unwrap();
+        let m: Option<String> = c
+            .query_row(
+                "SELECT method FROM line_origins WHERE climb_uuid = 'c2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(m.as_deref(), Some("hand"));
+        // And reopening with this build changes nothing more.
+        drop(c);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.origins_of_photo("p").unwrap().len(), 2);
     }
 }

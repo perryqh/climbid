@@ -5918,18 +5918,48 @@ pub(crate) mod tests {
                 true,
                 both,
                 7,
-                &[("edited", "local:left-crack,local:not-on-the-photo")],
+                &[
+                    ("edited", "local:left-crack,local:not-on-the-photo"),
+                    // Claims for a guess and a climb not on the photo don't count.
+                    (
+                        "methods",
+                        r#"{"local:left-crack": "snapped", "local:right-face": "hand",
+                            "local:not-on-the-photo": "named_by_order"}"#,
+                    ),
+                ],
             ),
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
         let id = json(&body)["id"].as_str().unwrap().to_string();
-        // The review list says which lines the climber changed.
+        // The review list says which lines the climber changed, and how.
         let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
         assert_eq!(
             json(&body)["suggestions"][0]["edited"],
             serde_json::json!(["local:left-crack"])
         );
+        assert_eq!(
+            json(&body)["suggestions"][0]["methods"],
+            serde_json::json!({"local:left-crack": "snapped", "local:right-face": "hand"}),
+            "kept while it waits; a climb not on the photo is dropped"
+        );
+        // Nothing recorded on the photo before approval.
+        let methods = |photo: &str| -> Vec<(String, Option<String>, String)> {
+            let mut v: Vec<_> = d
+                .server
+                .desk
+                .as_ref()
+                .unwrap()
+                .store()
+                .origins_of_photo(photo)
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.climb_uuid, o.method, o.kind))
+                .collect();
+            v.sort();
+            v
+        };
+        assert!(methods(&id).is_empty());
 
         let approve = format!("/web/suggestions/{id}/approve");
         let (s, _, body) = send(
@@ -5952,6 +5982,111 @@ pub(crate) mod tests {
         );
         // The new reference keeps both lines as sent.
         assert_eq!(saved_lines(&d, &id).len(), 2);
+
+        // How each line was made: the climber's fix as they said, Identify's
+        // guess as a guess (whatever the page claimed), the wall's Left Crack
+        // carried by the matcher, and its own Right Face still by hand.
+        let s = |x: &str| x.to_string();
+        assert_eq!(
+            methods(&id),
+            [
+                (s("local:left-crack"), Some(s("snapped")), s("suggested")),
+                (s("local:right-face"), Some(s("guess")), s("identify")),
+            ]
+        );
+        let wall = methods("wall");
+        assert!(
+            wall.contains(&(s("local:left-crack"), Some(s("carried")), s("redrawn"))),
+            "{wall:?}"
+        );
+        assert!(
+            wall.contains(&(s("local:right-face"), Some(s("hand")), s("drawn"))),
+            "{wall:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_suggestion_with_bad_line_methods_is_refused_and_keeps_nothing() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        for (i, bad) in [
+            "snapped",
+            r#"{"local:left-crack": "carried"}"#,
+            r#"{"local:left-crack": "guess"}"#,
+            r#"{"local:left-crack": "magic"}"#,
+            r#"["hand"]"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let client = format!("badmeth{i:03}");
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req_with(&friend, ORIGIN, &client, true, LINE, 7, &[("methods", bad)]),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {body}");
+            assert!(
+                json(&body)["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("methods:"),
+                "{body}"
+            );
+        }
+        assert_eq!(files_in(&kept), 0, "no photo kept");
+        let crag = signed_in(&d.app, CRAG).await;
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_crag_admins_own_lines_record_their_methods_at_once() {
+        let (d, _) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(
+                &crag,
+                ORIGIN,
+                "cragmeth01",
+                true,
+                LINE,
+                7,
+                &[("methods", r#"{"local:left-crack": "manual_aligned"}"#)],
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "applied");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let rows = d
+            .server
+            .desk
+            .as_ref()
+            .unwrap()
+            .store()
+            .origins_of_photo(&id)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].method.as_deref(), Some("manual_aligned"));
+        // With no methods sent, a line the climber drew is by hand.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&crag, ORIGIN, "cragmeth02", true, LINE, 8),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let rows = d
+            .server
+            .desk
+            .as_ref()
+            .unwrap()
+            .store()
+            .origins_of_photo(&id)
+            .unwrap();
+        assert_eq!(rows[0].method.as_deref(), Some("hand"));
     }
 
     // ---- The daily digest ----

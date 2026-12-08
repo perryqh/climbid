@@ -15,7 +15,7 @@ use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use climbid_engine_topo::photo::PhotoFacts;
-use climbid_engine_topo::store::{Note, Origin, Store, Trashed, VoiceInfo};
+use climbid_engine_topo::store::{CLIENT_LINE_METHODS, Note, Origin, Store, Trashed, VoiceInfo};
 use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -529,6 +529,9 @@ impl ApiError {
     fn forbidden(m: String) -> Self {
         Self(StatusCode::FORBIDDEN, m)
     }
+    fn bad_request(m: String) -> Self {
+        Self(StatusCode::BAD_REQUEST, m)
+    }
     fn unprocessable(m: impl Into<String>) -> Self {
         Self(StatusCode::UNPROCESSABLE_ENTITY, m.into())
     }
@@ -808,6 +811,14 @@ async fn put_annotation(
 ) -> Result<(StatusCode, Json<SaveOut>), ApiError> {
     st.entry_in(&id, &crags(scope))?;
     let base = Base::from_headers(&headers);
+    let methods = match headers.get(LINE_METHODS_HEADER) {
+        None => BTreeMap::new(),
+        Some(v) => v
+            .to_str()
+            .map_err(|_| "not text".to_string())
+            .and_then(line_methods)
+            .map_err(|e| ApiError::bad_request(format!("{LINE_METHODS_HEADER}: {e}")))?,
+    };
     let sidecar = match Sidecar::from_json(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -901,6 +912,7 @@ async fn put_annotation(
                         approved_by: None,
                         at: folder::now_rfc3339(),
                         seq: 0,
+                        method: Some(method_of(&methods, c)),
                     })
                     .collect::<Vec<_>>(),
             );
@@ -933,6 +945,40 @@ async fn put_annotation(
         )),
         Err(e) => Err(e),
     }
+}
+
+/// The request header in which the desk says how it made each line it sends:
+/// a JSON object from climb uuid to one of [`CLIENT_LINE_METHODS`].
+pub const LINE_METHODS_HEADER: &str = "x-line-methods";
+/// Most climbs one save can name a method for.
+const MAX_LINE_METHODS: usize = 200;
+
+/// Reads a page's claims of how it made each line: `{"<climb uuid>": "snapped"}`.
+/// Only the methods a person's own drawing can have; `carried` and `guess` are
+/// the server's to set.
+pub fn line_methods(text: &str) -> Result<BTreeMap<String, String>, String> {
+    if text.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let map: BTreeMap<String, String> =
+        serde_json::from_str(text).map_err(|e| format!("not a JSON object of strings: {e}"))?;
+    if map.len() > MAX_LINE_METHODS {
+        return Err(format!("at most {MAX_LINE_METHODS} climbs"));
+    }
+    for (climb, m) in &map {
+        if climb.is_empty() || climb.len() > 200 {
+            return Err("each climb uuid is 1 to 200 characters".into());
+        }
+        if !CLIENT_LINE_METHODS.contains(&m.as_str()) {
+            return Err(format!("{m:?} is not one of {CLIENT_LINE_METHODS:?}"));
+        }
+    }
+    Ok(map)
+}
+
+/// How the line for `climb` was made, by the page's word; `hand` when it didn't say.
+pub fn method_of(methods: &BTreeMap<String, String>, climb: &str) -> String {
+    methods.get(climb).cloned().unwrap_or_else(|| "hand".into())
 }
 
 /// Climbs drawn (two points or more) in `after` whose line is new or moved since
@@ -1957,6 +2003,9 @@ pub struct LineOrigin {
 #[derive(Serialize, Debug, Clone)]
 pub struct OriginOut {
     pub kind: String,
+    /// How the line was made (see `store::LINE_METHODS`), when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_photo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2012,6 +2061,7 @@ impl State {
     fn origin_out(&self, o: &Origin) -> OriginOut {
         OriginOut {
             kind: o.kind.clone(),
+            method: o.method.clone(),
             from_photo: o.from_photo.clone(),
             from_name: o.from_photo.as_deref().map(|p| self.display_name(p)),
             by: o.by.clone(),
@@ -2832,6 +2882,167 @@ mod tests {
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The method recorded for photo `flat_1`'s line for `climb`.
+    fn method_on_flat(f: &Fixture, climb: &str) -> Option<String> {
+        f.state
+            .store
+            .origins_of_photo("flat_1")
+            .unwrap()
+            .into_iter()
+            .find(|o| o.climb_uuid == climb)
+            .and_then(|o| o.method)
+    }
+
+    fn two_lines(sidecar: &serde_json::Value, x: f64) -> serde_json::Value {
+        let mut s = sidecar.clone();
+        s["lines"] = serde_json::json!([
+            {"climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron",
+             "points": [[x, 0.9], [x + 0.05, 0.3]]},
+            {"climb_uuid": pk::THE_FLATIRON, "climb_name": "The Flatiron",
+             "points": [[x + 0.2, 0.9], [x + 0.25, 0.3]]}
+        ]);
+        s
+    }
+
+    #[tokio::test]
+    async fn a_desk_save_records_how_each_changed_line_was_made() {
+        let f = fixture();
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let sc = a["sidecar"].clone();
+        // No header: drawn by hand.
+        let (s, out) = put_with(&f, &two_lines(&sc, 0.1), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            method_on_flat(&f, pk::BIG_FLAT_IRON).as_deref(),
+            Some("hand")
+        );
+        assert_eq!(
+            method_on_flat(&f, pk::THE_FLATIRON).as_deref(),
+            Some("hand")
+        );
+
+        // The page says one was snapped and names a third climb that isn't
+        // drawn: only the line that moved takes the claim.
+        let (a, v) = get_annotation_with_etag(&f).await;
+        let mut moved = a["sidecar"].clone();
+        moved["lines"][0]["points"] = serde_json::json!([[0.3, 0.9], [0.32, 0.3]]);
+        let header = serde_json::json!({
+            pk::BIG_FLAT_IRON: "snapped",
+            pk::THE_FLATIRON: "named_by_order",
+            "local:not-drawn": "manual_aligned",
+        })
+        .to_string();
+        let tag = v.unwrap();
+        let (s, out) = put_with(
+            &f,
+            &moved,
+            &[(LINE_METHODS_HEADER, &header), ("if-match", &tag)],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            method_on_flat(&f, pk::BIG_FLAT_IRON).as_deref(),
+            Some("snapped")
+        );
+        assert_eq!(
+            method_on_flat(&f, pk::THE_FLATIRON).as_deref(),
+            Some("hand"),
+            "unchanged, so its record stays as it was"
+        );
+        assert!(
+            f.state
+                .store
+                .origins_of_photo("flat_1")
+                .unwrap()
+                .iter()
+                .all(|o| o.climb_uuid != "local:not-drawn")
+        );
+
+        // The origins API shows it.
+        let (s, list) = call(&f.app, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let big = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["climb_uuid"] == pk::BIG_FLAT_IRON)
+            .unwrap();
+        assert_eq!(big["method"], "snapped");
+        assert_eq!(big["kind"], "drawn");
+    }
+
+    #[tokio::test]
+    async fn a_desk_save_with_a_bad_line_methods_header_is_refused_and_saves_nothing() {
+        let f = fixture();
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let sc = with_line(&a["sidecar"], "Big Flat Iron", 0.1);
+        let many: serde_json::Map<String, serde_json::Value> = (0..=MAX_LINE_METHODS)
+            .map(|i| (format!("local:c{i}"), serde_json::json!("hand")))
+            .collect();
+        let many = serde_json::Value::Object(many).to_string();
+        let cases = [
+            ("not json", "snapped".to_string()),
+            ("a list", r#"["snapped"]"#.to_string()),
+            ("not a string", format!(r#"{{"{}": 3}}"#, pk::BIG_FLAT_IRON)),
+            (
+                "unknown",
+                format!(r#"{{"{}": "magic"}}"#, pk::BIG_FLAT_IRON),
+            ),
+            (
+                "carried is the server's",
+                format!(r#"{{"{}": "carried"}}"#, pk::BIG_FLAT_IRON),
+            ),
+            (
+                "guess is the server's",
+                format!(r#"{{"{}": "guess"}}"#, pk::BIG_FLAT_IRON),
+            ),
+            ("empty climb", r#"{"": "hand"}"#.to_string()),
+            ("too many", many),
+        ];
+        for (what, header) in cases {
+            let (s, out) = put_with(&f, &sc, &[(LINE_METHODS_HEADER, &header)]).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {out}");
+            assert!(
+                out["error"].as_str().unwrap().contains(LINE_METHODS_HEADER),
+                "{what}: {out}"
+            );
+            assert!(!testdb::has(&f.annotations, "flat_1"), "{what}");
+            assert!(f.state.store.origins_of_photo("flat_1").unwrap().is_empty());
+        }
+        // An empty header is the same as none.
+        let (s, out) = put_with(&f, &sc, &[(LINE_METHODS_HEADER, " ")]).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            method_on_flat(&f, pk::BIG_FLAT_IRON).as_deref(),
+            Some("hand")
+        );
+    }
+
+    #[test]
+    fn line_methods_reads_only_what_a_person_can_claim() {
+        let m = line_methods(
+            r#"{"a": "hand", "b": "snapped", "c": "named_by_order", "d": "manual_aligned"}"#,
+        )
+        .unwrap();
+        assert_eq!(m.len(), 4);
+        assert_eq!(method_of(&m, "b"), "snapped");
+        assert_eq!(method_of(&m, "zzz"), "hand");
+        assert!(line_methods("").unwrap().is_empty());
+        assert!(line_methods("{}").unwrap().is_empty());
+        for bad in [
+            "[]",
+            "null",
+            r#"{"a": "carried"}"#,
+            r#"{"a": "guess"}"#,
+            r#"{"a": "HAND"}"#,
+            r#"{"a": null}"#,
+        ] {
+            assert!(line_methods(bad).is_err(), "{bad}");
+        }
+        let long = format!(r#"{{"{}": "hand"}}"#, "x".repeat(201));
+        assert!(line_methods(&long).is_err());
     }
 
     fn with_line(sidecar: &serde_json::Value, name: &str, x: f64) -> serde_json::Value {

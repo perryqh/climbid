@@ -16,6 +16,10 @@ let photos = [];
 let trash = [];             // deleted photos, newest first
 let cur = null;            // { id, sidecar, saved, version }
 let origins = new Map();   // climb uuid -> where this photo's line came from (server's view, as saved)
+// How each line was drawn, by photo id then climb uuid, sent with each save so
+// the server records it (x-line-methods). In memory only: a line from a draft
+// kept over a reload saves as drawn by hand.
+const lineMethods = new Map();
 let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
 let maskMode = false;
@@ -416,10 +420,38 @@ function toSave(sidecar) {
   return { body, held };
 }
 
+// ---- How lines were made ----
+//
+// The methods a person's drawing can have (the server's CLIENT_LINE_METHODS),
+// least to most specific: a line keeps the most specific one it has earned.
+// `named_by_order` and `manual_aligned` are for the desk tools that make them.
+const METHOD_RANK = ['hand', 'snapped', 'named_by_order', 'manual_aligned'];
+
+/** Notes that photo `id`'s line for `climb` was made with `method`. */
+function markMethod(id, climb, method) {
+  if (!METHOD_RANK.includes(method)) return;
+  if (!lineMethods.has(id)) lineMethods.set(id, new Map());
+  const m = lineMethods.get(id), was = m.get(climb);
+  if (!was || METHOD_RANK.indexOf(method) > METHOD_RANK.indexOf(was)) m.set(climb, method);
+}
+
+/** The x-line-methods header for a save of `body` on photo `id`: only climbs being sent. */
+function methodsHeader(id, body) {
+  const m = lineMethods.get(id);
+  if (!m) return {};
+  const out = {};
+  for (const l of body.lines) if (m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
+  return Object.keys(out).length ? { 'x-line-methods': JSON.stringify(out) } : {};
+}
+
+/** Whether snap() moved the point, i.e. it landed on another line's point. */
+function snapped(px, at) { return at[0] !== px[0] || at[1] !== px[1]; }
+
 function putSidecar(id, body, version) {
   // Say which version these edits started from, so a save over someone else's newer one is refused.
   const base = version ? { 'if-match': `"${version}"` } : { 'if-none-match': '*' };
-  return api('PUT', `api/photos/${encodeURIComponent(id)}/annotation`, JSON.stringify(body), base, SAVE_TIMEOUT_MS);
+  return api('PUT', `api/photos/${encodeURIComponent(id)}/annotation`, JSON.stringify(body),
+    { ...base, ...methodsHeader(id, body) }, SAVE_TIMEOUT_MS);
 }
 
 /** The server's refusal in words, naming the climb a line belongs to. */
@@ -804,13 +836,14 @@ function act(px, shift, e) {
     return;
   }
   if (sel.line < 0) { hint('Pick a climb in the list first.'); return; }
-  const l = lines()[sel.line], pt = toNorm(snap(px, sel.line)), last = l.points[l.points.length - 1];
+  const l = lines()[sel.line], at = snap(px, sel.line), pt = toNorm(at), last = l.points[l.points.length - 1];
   // A double tap snaps to the same spot; the server refuses a line that repeats a point.
   if (last && last[0] === pt[0] && last[1] === pt[1]) return;
   edit(() => {
     l.points.push(pt);
     sel.point = l.points.length - 1;
   });
+  if (snapped(px, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
 }
 
 function setTool(t) {
@@ -870,7 +903,11 @@ function onMove(e) {
   if (!drag.moved && drag.touch && Math.hypot(p[0] - drag.at[0], p[1] - drag.at[1]) <= TAP_SLOP_PX) return;
   if (!drag.moved && drag.snap) { undoStack.push(drag.snap); redoStack = []; }
   drag.moved = true;
-  if (drag.kind === 'point') lines()[drag.line].points[drag.point] = toNorm(snap(lastPointer, drag.line));
+  if (drag.kind === 'point') {
+    const l = lines()[drag.line], at = snap(lastPointer, drag.line);
+    l.points[drag.point] = toNorm(at);
+    if (snapped(lastPointer, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
+  }
   if (drag.kind === 'mask') cur.sidecar.rock_mask[drag.k] = toNorm(lastPointer);
   render();
 }
@@ -1602,6 +1639,10 @@ async function sendSuggestion() {
   form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2)));
   // Only these become the lines that count; the rest stay Identify's guesses.
   form.append('edited', editedClimbs().join(','));
+  // How the climber drew them (snapped onto another line, say); the server
+  // keeps only claims for lines on the photo.
+  const how = methodsHeader(cur.id, { lines: lines() })['x-line-methods'];
+  if (how) form.append('methods', how);
   form.append('photo', e.blob, 'photo.jpg');
   $('save').disabled = true;
   hint('Sending…');

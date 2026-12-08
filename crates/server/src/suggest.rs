@@ -42,6 +42,7 @@ use climbid_engine_topo::validate::{self, Issue};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -124,6 +125,10 @@ pub struct Suggestion {
     /// own guesses, kept on the photo but never spread as canonical. None: a
     /// suggestion from before this was recorded, where every line counts.
     pub edited: Option<Vec<String>>,
+    /// How the climber made each line they drew, by climb uuid, when the page
+    /// said (see `store::CLIENT_LINE_METHODS`). Recorded on approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub methods: BTreeMap<String, String>,
     /// Why it was sent, when the page says: `new_view` is a photo Identify matched
     /// only just (a new angle or new light), offered as a reference photo with
     /// Identify's own lines on it.
@@ -143,6 +148,7 @@ struct Pending {
     capture: NewCapture,
     lines: Vec<Line>,
     edited: Option<Vec<String>>,
+    methods: BTreeMap<String, String>,
     suggester: String,
 }
 
@@ -186,6 +192,13 @@ impl Suggestions {
             .exists([])?;
         if !has_reason {
             conn.execute_batch("ALTER TABLE suggestions ADD COLUMN reason TEXT;")?;
+        }
+        // Added later: how each line was made (JSON object), when the page said.
+        let has_methods = conn
+            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'methods'")?
+            .exists([])?;
+        if !has_methods {
+            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN methods TEXT;")?;
         }
         // A claim left behind by a restart mid-approval: waiting again. Applying
         // is safe to repeat (the photo is saved by content, the lines replaced).
@@ -242,8 +255,9 @@ impl Suggestions {
         std::fs::rename(&tmp, &path)?;
         conn.execute(
             "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
-                                      capture, width, height, lines, state, edited, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)",
+                                      capture, width, height, lines, state, edited, reason,
+                                      methods)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13)",
             params![
                 s.id,
                 s.created_unix,
@@ -257,6 +271,9 @@ impl Suggestions {
                 serde_json::to_string(&s.lines)?,
                 s.edited.as_ref().map(serde_json::to_string).transpose()?,
                 s.reason,
+                (!s.methods.is_empty())
+                    .then(|| serde_json::to_string(&s.methods))
+                    .transpose()?,
             ],
         )?;
         Ok(Added::New)
@@ -267,7 +284,7 @@ impl Suggestions {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
-                    lines, state, decided_unix, decided_by, capture, edited, reason
+                    lines, state, decided_unix, decided_by, capture, edited, reason, methods
              FROM suggestions WHERE ?1 OR state = 'pending'
              ORDER BY created_unix DESC, rowid DESC LIMIT 200",
         )?;
@@ -275,6 +292,7 @@ impl Suggestions {
             let lines: String = r.get(8)?;
             let capture: String = r.get(12)?;
             let edited: Option<String> = r.get(13)?;
+            let methods: Option<String> = r.get(15)?;
             let gps = serde_json::from_str::<NewCapture>(&capture)
                 .ok()
                 .and_then(|c| c.lat.zip(c.lng))
@@ -292,6 +310,9 @@ impl Suggestions {
                 height: r.get(7)?,
                 lines: serde_json::from_str(&lines).unwrap_or_default(),
                 edited: edited.and_then(|e| serde_json::from_str(&e).ok()),
+                methods: methods
+                    .and_then(|m| serde_json::from_str(&m).ok())
+                    .unwrap_or_default(),
                 reason: r.get(14)?,
                 state: r.get(9)?,
                 decided_unix: r.get(10)?,
@@ -304,22 +325,27 @@ impl Suggestions {
     /// A pending suggestion's capture details and lines (also while it's being
     /// approved, so a second decision gets a conflict rather than "not found").
     fn pending(&self, id: &str) -> Result<Option<Pending>> {
-        let row: Option<(String, String, Option<String>, String)> = self
+        type Row = (String, String, Option<String>, String, Option<String>);
+        let row: Option<Row> = self
             .conn()
             .query_row(
-                "SELECT capture, lines, edited, suggester FROM suggestions
+                "SELECT capture, lines, edited, suggester, methods FROM suggestions
                  WHERE id = ?1 AND state IN ('pending', 'applying')",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((capture, lines, edited, suggester)) = row else {
+        let Some((capture, lines, edited, suggester, methods)) = row else {
             return Ok(None);
         };
         Ok(Some(Pending {
             capture: serde_json::from_str(&capture)?,
             lines: serde_json::from_str(&lines)?,
             edited: edited.map(|e| serde_json::from_str(&e)).transpose()?,
+            methods: methods
+                .map(|m| serde_json::from_str(&m))
+                .transpose()?
+                .unwrap_or_default(),
             suggester,
         }))
     }
@@ -528,6 +554,8 @@ struct Form {
     lines: Option<Vec<Line>>,
     /// Climbs the climber drew or changed, comma separated. Absent: all of them.
     edited: Option<Vec<String>>,
+    /// How the climber made each line: `{"<climb uuid>": "snapped"}`.
+    methods: BTreeMap<String, String>,
     /// `new_view`: Identify matched the photo only just, and the page offered it
     /// as a reference photo with Identify's lines.
     reason: Option<String>,
@@ -601,6 +629,10 @@ async fn create(
                         .collect(),
                 );
             }
+            "methods" => {
+                f.methods = crate::desk::line_methods(t)
+                    .map_err(|e| ApiError::bad_request(format!("methods: {e}")))?;
+            }
             "lines" => {
                 f.lines = Some(
                     serde_json::from_str(t)
@@ -618,6 +650,11 @@ async fn create(
     }
     let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
     let lines = f.lines.take().unwrap_or_default();
+    // Only climbs that are on the photo can have a method.
+    let methods: BTreeMap<String, String> = std::mem::take(&mut f.methods)
+        .into_iter()
+        .filter(|(c, _)| lines.iter().any(|l| &l.climb_uuid == c))
+        .collect();
     // Only climbs that are on the photo count as edited.
     let edited: Option<Vec<String>> = f.edited.take().map(|e| {
         e.into_iter()
@@ -713,7 +750,7 @@ async fn create(
         ));
     }
     if theirs {
-        let record = origins(&id, &lines, edited.as_deref(), &who.email, None);
+        let record = origins(&id, &lines, edited.as_deref(), &methods, &who.email, None);
         let issues = apply(&st, f.capture, photo, lines).await?;
         record_origins(&st, &record);
         spread_edited(&st, &id, edited);
@@ -747,6 +784,7 @@ async fn create(
         height: facts.height,
         lines,
         edited,
+        methods,
         reason: f.reason,
         state: "pending".into(),
         decided_unix: None,
@@ -835,6 +873,7 @@ fn origins(
     id: &str,
     lines: &[Line],
     edited: Option<&[String]>,
+    methods: &BTreeMap<String, String>,
     by: &str,
     approved_by: Option<&str>,
 ) -> Vec<Origin> {
@@ -842,20 +881,23 @@ fn origins(
     lines
         .iter()
         .filter(|l| l.points.len() >= 2)
-        .map(|l| Origin {
-            photo_id: id.to_string(),
-            climb_uuid: l.climb_uuid.clone(),
-            kind: if edited.is_none_or(|e| e.contains(&l.climb_uuid)) {
-                "suggested"
-            } else {
-                "identify"
+        .map(|l| {
+            let theirs = edited.is_none_or(|e| e.contains(&l.climb_uuid));
+            Origin {
+                photo_id: id.to_string(),
+                climb_uuid: l.climb_uuid.clone(),
+                kind: if theirs { "suggested" } else { "identify" }.into(),
+                from_photo: None,
+                by: Some(by.to_string()),
+                approved_by: approved_by.map(String::from),
+                at: at.clone(),
+                seq: 0,
+                method: Some(if theirs {
+                    crate::desk::method_of(methods, &l.climb_uuid)
+                } else {
+                    "guess".into()
+                }),
             }
-            .into(),
-            from_photo: None,
-            by: Some(by.to_string()),
-            approved_by: approved_by.map(String::from),
-            at: at.clone(),
-            seq: 0,
         })
         .collect()
 }
@@ -1033,6 +1075,8 @@ fn spread_now(
         approved_by: None,
         at: folder::now_rfc3339(),
         seq: 0,
+        // Only a line that moved has a new method; one that stayed keeps its own.
+        method: (kind == "redrawn").then(|| "carried".to_string()),
     };
     for (photo, carried) in plans {
         let mut here: Vec<Origin> = Vec::new();
@@ -1345,6 +1389,7 @@ async fn approve(
         &id,
         &pending.lines,
         pending.edited.as_deref(),
+        &pending.methods,
         &pending.suggester,
         Some(&by),
     );
@@ -1409,6 +1454,7 @@ mod tests {
             height: 48,
             lines: vec![],
             edited: Some(vec![]),
+            methods: BTreeMap::new(),
             reason: None,
             state: "pending".into(),
             decided_unix: None,
@@ -1802,5 +1848,70 @@ mod tests {
                 .state,
             "approved"
         );
+    }
+
+    #[test]
+    fn line_methods_wait_with_the_suggestion_and_old_rows_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let photos = dir.path().join("p");
+        // The table as it was before methods (edited and reason, no methods).
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE suggestions (
+                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
+                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
+                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
+                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
+                   decided_unix INTEGER, decided_by TEXT, edited TEXT, reason TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO suggestions VALUES ('old', 100, 'friend@example.com', 'r1',
+                 'match', NULL, ?1, 64, 48, '[]', 'pending', NULL, NULL, '[]', NULL)",
+                [serde_json::to_string(&capture()).unwrap()],
+            )
+            .unwrap();
+        }
+        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
+        let mut with = suggestion("with");
+        with.methods = [("local:left-crack".to_string(), "snapped".to_string())].into();
+        s.add(&with, &capture(), b"\xFF\xD8\xFFm").unwrap();
+        s.add(&suggestion("without"), &capture(), b"\xFF\xD8\xFFn")
+            .unwrap();
+        assert_eq!(s.pending("with").unwrap().unwrap().methods, with.methods);
+        assert!(s.pending("without").unwrap().unwrap().methods.is_empty());
+        assert!(s.pending("old").unwrap().unwrap().methods.is_empty());
+        let listed = serde_json::to_value(s.list(true).unwrap()).unwrap();
+        let by_id = |id: &str| {
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            by_id("with")["methods"],
+            serde_json::json!({"local:left-crack": "snapped"})
+        );
+        assert!(by_id("without").get("methods").is_none());
+        assert!(by_id("old").get("methods").is_none());
+        // Stored as NULL, not "{}", when there are none.
+        let raw: Option<String> = s
+            .conn()
+            .query_row(
+                "SELECT methods FROM suggestions WHERE id = 'without'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, None);
+        drop(s);
+        // Opening again doesn't add the column twice.
+        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        assert_eq!(s.pending("with").unwrap().unwrap().methods, with.methods);
     }
 }
