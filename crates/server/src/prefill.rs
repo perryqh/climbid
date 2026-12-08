@@ -8,7 +8,7 @@ use crate::serve::Server;
 use climbid_engine_matcher::canonical::{Guess, guesses};
 use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_topo::folder;
-use climbid_engine_topo::format::Line;
+use climbid_engine_topo::format::{Line, Role};
 use climbid_engine_topo::store::Origin;
 use climbid_engine_topo::validate::Level;
 use std::cell::RefCell;
@@ -53,9 +53,16 @@ fn prefill_now(st: &Server, id: &str) -> anyhow::Result<Vec<Guess>> {
     if desk.sidecar(id).is_some_and(|s| s.lines.iter().any(drawn)) {
         return Ok(vec![]);
     }
-    let (Some(path), Some((sha, gps))) = (desk.photo_path(id), desk.photo_hash_and_gps(id)) else {
+    let (Some(path), Some((sha, photo))) = (desk.photo_path(id), desk.photo_hash_and_details(id))
+    else {
         return Ok(vec![]);
     };
+    // Only reference photos: nothing carried may land on a held-out test photo
+    // (the gold set), which has to keep only lines a person drew.
+    if photo.role != Role::Reference {
+        return Ok(vec![]);
+    }
+    let gps = photo.gps;
     // Cached by hash, so the index reuses these features once the photo has lines.
     let query = Extracted::cached(&path, &sha, cache)?;
     // Another photo's unchecked guesses aren't carried on: a guess of a guess.

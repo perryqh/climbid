@@ -1069,13 +1069,20 @@ impl State {
         self.folder().photos.get(id).map(|e| e.path.clone())
     }
 
-    /// Photo `id`'s hash and where it was taken (its EXIF position, else the
-    /// phone's fix), as its template would have them, while it's on the desk.
-    pub fn photo_hash_and_gps(&self, id: &str) -> Option<(String, Option<[f64; 2]>)> {
+    /// Photo `id`'s hash and its details as the desk has them (the saved
+    /// sidecar's, else its template's: where it was taken, its role), while
+    /// it's on the desk.
+    pub fn photo_hash_and_details(
+        &self,
+        id: &str,
+    ) -> Option<(String, climbid_engine_topo::format::Photo)> {
         let entry = self.entry(id).ok()?;
         let facts = self.facts(&entry).ok()?;
-        let t = folder::template(&entry, &facts);
-        Some((facts.sha256, t.photo.gps))
+        let photo = match self.read_sidecar(id).ok().flatten() {
+            Some(s) => s.photo,
+            None => folder::template(&entry, &facts).photo,
+        };
+        Some((facts.sha256, photo))
     }
 
     /// The climbs whose line on photo `id` is still an unchecked guess: carried

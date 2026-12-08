@@ -5865,6 +5865,7 @@ pub(crate) mod tests {
                 ("late", 7),
                 ("lonely", 55),
                 ("gone", 7),
+                ("gold", 7),
             ],
         );
         let c = signed_in(&d.app, PERRY).await;
@@ -5872,6 +5873,17 @@ pub(crate) mod tests {
         draw(&d, &c, "wall", &[("Left Crack", 0.3)]).await;
         wait_until("wall in the index", || refs(&d) == 1).await;
         let st = d.server.clone();
+
+        // A held-out test photo (the gold set) of the same rock: never touched.
+        let (_, _, body) = send(&d.app, get("/desk/api/photos/gold/annotation", Some(&c))).await;
+        let mut sc = json(&body)["sidecar"].clone();
+        sc["photo"]["role"] = "test".into();
+        let mut req = desk_put(Some(&c), Some(ORIGIN), sc.to_string());
+        *req.uri_mut() = "/desk/api/photos/gold/annotation".parse().unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(prefill(st.clone(), "gold".into()).await.is_empty());
+        assert!(saved_lines(&d, "gold").is_empty());
 
         // No reference of its rock: nothing written, not even an empty sidecar.
         assert!(prefill(st.clone(), "lonely".into()).await.is_empty());
