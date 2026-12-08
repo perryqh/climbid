@@ -112,7 +112,7 @@ pub struct State {
     /// Each photo's row status on the photo list (from validating its sidecar) and
     /// line count, so listing doesn't read and check every sidecar each time.
     /// Forgotten whenever that photo's sidecar is saved, deleted or restored.
-    statuses: Mutex<HashMap<String, (&'static str, usize)>>,
+    statuses: Mutex<HashMap<String, ListStatus>>,
 }
 
 impl State {
@@ -503,6 +503,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/photos/{id}/name"), put(put_name))
         .route(&at("/api/photos/{id}/area"), put(put_area))
         .route(&at("/api/photos/{id}/note"), put(put_note))
+        .route(&at("/api/photos/{id}/starts"), put(put_starts))
         .route(
             &at("/api/photos/{id}/voice"),
             get(get_voice).put(put_voice).delete(delete_voice),
@@ -545,6 +546,10 @@ impl IntoResponse for ApiError {
 
 type Shared = AxState<Arc<State>>;
 
+/// A photo's list status ("none", "ok", "warnings" or "invalid"), its drawn
+/// lines and its start-only lines.
+type ListStatus = (&'static str, usize, usize);
+
 #[derive(Serialize)]
 struct PhotoRow {
     #[serde(flatten)]
@@ -559,7 +564,10 @@ struct PhotoRow {
     area_from: Option<AreaFrom>,
     /// "none" (no sidecar), "ok", "warnings" or "invalid".
     status: &'static str,
+    /// Lines drawn (2 points or more).
     lines: usize,
+    /// Start-only lines (one point, tapped at the crag): climbs still to draw up from.
+    starts: usize,
 }
 
 /// The photos in the editor's crags.
@@ -584,7 +592,7 @@ impl State {
         newest_first(photos)
             .into_iter()
             .map(|entry| {
-                let (status, lines) = self.status(&entry.id);
+                let (status, lines, starts) = self.status(&entry.id);
                 let Note { text, voice } = self.note(&entry.id);
                 PhotoRow {
                     name: self.name(&entry.id),
@@ -594,19 +602,21 @@ impl State {
                     entry,
                     status,
                     lines,
+                    starts,
                 }
             })
             .collect()
     }
 
-    /// Photo `id`'s list status and line count, from the cache or its sidecar.
-    fn status(&self, id: &str) -> (&'static str, usize) {
+    /// Photo `id`'s list status, drawn line count and start-only count, from
+    /// the cache or its sidecar.
+    fn status(&self, id: &str) -> ListStatus {
         if let Some(&s) = self.statuses().get(id) {
             return s;
         }
         let s = match self.read_sidecar(id) {
-            Ok(None) => ("none", 0),
-            Err(_) => ("invalid", 0),
+            Ok(None) => ("none", 0, 0),
+            Err(_) => ("invalid", 0, 0),
             Ok(Some(s)) => {
                 let ctx = validate::Context {
                     file_stem: Some(id),
@@ -621,7 +631,8 @@ impl State {
                 } else {
                     "warnings"
                 };
-                (status, s.lines.len())
+                let starts = s.lines.iter().filter(|l| l.is_start_only()).count();
+                (status, s.lines.len() - starts, starts)
             }
         };
         self.statuses().insert(id.to_string(), s);
@@ -633,7 +644,7 @@ impl State {
         self.statuses().remove(id);
     }
 
-    fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, (&'static str, usize)>> {
+    fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListStatus>> {
         self.statuses.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -1264,6 +1275,134 @@ async fn put_note(
         notes.remove(&id);
     }
     Ok(Json(NoteOut { id, note, voice }))
+}
+
+/// The most climb starts one photo takes in one request: as many climbs as
+/// a capture may tag.
+pub const MAX_STARTS: usize = crate::capture::MAX_TARGETS;
+/// A climb name's length limit, as for capture tags.
+pub const MAX_START_NAME: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartsIn {
+    starts: Vec<StartIn>,
+}
+
+/// Where one climb starts on the photo, tapped on the capture page.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartIn {
+    climb_uuid: String,
+    climb_name: String,
+    /// `[x, y]` as fractions of the upright photo, like every line point.
+    at: [f64; 2],
+}
+
+#[derive(Serialize, Debug)]
+struct StartsOut {
+    id: String,
+    /// True when this wrote a new version; false when the photo already had
+    /// exactly these starts (a retry).
+    saved: bool,
+    /// Climbs whose start is now on the photo.
+    placed: Vec<String>,
+    /// Climbs already drawn on the photo: their line is kept as it is.
+    kept: Vec<String>,
+    /// Why the server refused, or its warnings.
+    issues: Vec<Issue>,
+}
+
+/// Puts where climbs start on a photo, tapped on the capture page right after
+/// the shot, as start-only lines (one point each, `docs/annotation-format.md`).
+/// A climb with no line gets a start; a start-only line moves to the new
+/// point; a drawn line is never touched. Other lines stay as they are, and
+/// sending the same starts again changes nothing. Starts don't spread to other
+/// photos and aren't matched: only drawn lines are.
+async fn put_starts(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath(id): UrlPath<String>,
+    body: String,
+) -> Result<(StatusCode, Json<StartsOut>), ApiError> {
+    let input: StartsIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    let mut starts = input.starts;
+    if starts.len() > MAX_STARTS {
+        return Err(ApiError::unprocessable(format!(
+            "at most {MAX_STARTS} starts per photo"
+        )));
+    }
+    let mut seen = HashSet::new();
+    for s in &mut starts {
+        s.climb_name = s
+            .climb_name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if s.climb_name.is_empty() || s.climb_name.chars().count() > MAX_START_NAME {
+            return Err(ApiError::unprocessable(format!(
+                "each start needs a climb name of 1 to {MAX_START_NAME} characters"
+            )));
+        }
+        if !seen.insert(s.climb_uuid.clone()) {
+            return Err(ApiError::unprocessable(format!(
+                "{} has two starts; a climb starts in one place",
+                s.climb_name
+            )));
+        }
+    }
+    st.entry_in(&id, &crags(scope))?;
+    let st2 = st.clone();
+    let id2 = id.clone();
+    let (placed, kept, saved) = tokio::task::spawn_blocking(move || {
+        let mut placed = Vec::new();
+        let mut kept = Vec::new();
+        let saved = st2.update_lines(&id2, |current| {
+            let before = current.map(|s| s.lines.clone()).unwrap_or_default();
+            let mut lines = before.clone();
+            for s in &starts {
+                match lines.iter_mut().find(|l| l.climb_uuid == s.climb_uuid) {
+                    Some(l) if l.is_drawn() => kept.push(s.climb_uuid.clone()),
+                    Some(l) => {
+                        l.points = vec![s.at];
+                        placed.push(s.climb_uuid.clone());
+                    }
+                    None => {
+                        lines.push(climbid_engine_topo::format::Line::start_only(
+                            &s.climb_uuid,
+                            &s.climb_name,
+                            s.at,
+                        ));
+                        placed.push(s.climb_uuid.clone());
+                    }
+                }
+            }
+            (lines != before).then_some(lines)
+        });
+        (placed, kept, saved)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    let out = |saved, issues| StartsOut {
+        id: id.clone(),
+        saved,
+        placed: placed.clone(),
+        kept: kept.clone(),
+        issues,
+    };
+    match saved.map_err(ApiError::internal)? {
+        None => Ok((StatusCode::OK, Json(out(false, vec![])))),
+        Some(Ok(issues)) => Ok((StatusCode::OK, Json(out(true, issues)))),
+        Some(Err(issues)) => Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(StartsOut {
+                placed: vec![],
+                kept: vec![],
+                ..out(false, issues)
+            }),
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -3446,6 +3585,250 @@ mod tests {
         call(&f.app, "DELETE", uri, None).await;
         assert!(testdb::db(&f.annotations).notes().unwrap().is_empty());
         assert!(f.state.notes.read().unwrap().is_empty());
+    }
+
+    fn starts_body(starts: &[(&str, &str, [f64; 2])]) -> Option<String> {
+        let starts: Vec<_> = starts
+            .iter()
+            .map(|(u, n, at)| serde_json::json!({"climb_uuid": u, "climb_name": n, "at": at}))
+            .collect();
+        Some(serde_json::json!({ "starts": starts }).to_string())
+    }
+
+    #[tokio::test]
+    async fn capture_starts_become_start_only_lines_and_a_retry_changes_nothing() {
+        let saved = Arc::new(Mutex::new(Vec::<String>::new()));
+        let s2 = saved.clone();
+        let f = fixture_with(move |s| {
+            s.with_on_save(Arc::new(move |id, _, _| s2.lock().unwrap().push(id)))
+        });
+        let edited = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let e2 = edited.clone();
+        f.state
+            .set_on_edit(Arc::new(move |_, climbs| e2.lock().unwrap().push(climbs)));
+        let body = starts_body(&[
+            (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.3, 0.9]),
+            (pk::THE_FLATIRON, "  The   Flatiron ", [0.7, 0.85]),
+        ]);
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["saved"], true);
+        assert_eq!(
+            out["placed"],
+            serde_json::json!([pk::BIG_FLAT_IRON, pk::THE_FLATIRON])
+        );
+        assert_eq!(out["kept"], serde_json::json!([]));
+
+        // On the photo's template: upright size, its area, one point per climb.
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        assert_eq!(a["saved"], true);
+        assert_eq!(a["issues"], serde_json::json!([]));
+        let sc = &a["sidecar"];
+        assert_eq!(
+            (
+                sc["photo"]["width"].as_u64(),
+                sc["photo"]["height"].as_u64()
+            ),
+            (Some(30), Some(40))
+        );
+        assert_eq!(sc["photo"]["area_uuid"], pk::FLATIRON);
+        assert_eq!(sc["lines"][0]["points"], serde_json::json!([[0.3, 0.9]]));
+        assert_eq!(sc["lines"][1]["climb_name"], "The Flatiron", "name tidied");
+        assert_eq!(sc["lines"][1]["points"], serde_json::json!([[0.7, 0.85]]));
+        assert_eq!(sc["lines"][1]["start"], "ground");
+
+        // The desk list counts them as starts, not lines.
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(
+            (
+                list[0]["status"].as_str(),
+                list[0]["lines"].as_u64(),
+                list[0]["starts"].as_u64()
+            ),
+            (Some("ok"), Some(0), Some(2))
+        );
+
+        // The live index hears about the save, but nothing spreads and no
+        // line origin is recorded: a start isn't a line yet.
+        assert_eq!(*saved.lock().unwrap(), ["flat_1"]);
+        assert!(edited.lock().unwrap().is_empty());
+        assert!(f.state.photo_origins("flat_1").is_empty());
+
+        // The same starts again (an upload retried): nothing written.
+        let text = testdb::text(&f.annotations, "flat_1");
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(out["saved"], false);
+        assert_eq!(out["placed"].as_array().unwrap().len(), 2);
+        assert_eq!(testdb::text(&f.annotations, "flat_1"), text);
+        assert_eq!(saved.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_moves_a_start_but_never_a_drawn_line() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        let drawn = serde_json::json!([[0.4, 0.9], [0.45, 0.3]]);
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": drawn
+        }]);
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/starts",
+            starts_body(&[
+                (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.1, 0.1]),
+                (pk::THE_FLATIRON, "The Flatiron", [0.7, 0.85]),
+            ]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["placed"], serde_json::json!([pk::THE_FLATIRON]));
+        assert_eq!(out["kept"], serde_json::json!([pk::BIG_FLAT_IRON]));
+        let sc = f.state.sidecar("flat_1").unwrap();
+        assert_eq!(
+            serde_json::json!(sc.lines[0].points),
+            drawn,
+            "drawn line untouched"
+        );
+        assert_eq!(sc.lines[1].points, vec![[0.7, 0.85]]);
+
+        // Tapped again somewhere else: the start moves, nothing else does.
+        let (_, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/starts",
+            starts_body(&[(pk::THE_FLATIRON, "The Flatiron", [0.6, 0.8])]),
+        )
+        .await;
+        assert_eq!(out["saved"], true);
+        let sc = f.state.sidecar("flat_1").unwrap();
+        assert_eq!(sc.lines.len(), 2);
+        assert_eq!(serde_json::json!(sc.lines[0].points), drawn);
+        assert_eq!(sc.lines[1].points, vec![[0.6, 0.8]]);
+
+        // None sent: nothing to do.
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", starts_body(&[])).await;
+        assert_eq!((s, out["saved"].as_bool()), (StatusCode::OK, Some(false)));
+    }
+
+    #[tokio::test]
+    async fn bad_starts_are_refused_and_nothing_is_written() {
+        let f = fixture();
+        let too_many: Vec<(String, [f64; 2])> = (0..=MAX_STARTS)
+            .map(|i| (format!("local:climb-{i}"), [0.5, 0.5]))
+            .collect();
+        let too_many: Vec<(&str, &str, [f64; 2])> = too_many
+            .iter()
+            .map(|(u, at)| (u.as_str(), "X", *at))
+            .collect();
+        let long = "x".repeat(MAX_START_NAME + 1);
+        for (body, why) in [
+            (Some("{not json".to_string()), "not JSON"),
+            (Some(r#"{"starts": [{"climb_uuid": "local:a", "climb_name": "A", "at": [0.5]}]}"#.into()), "one coordinate"),
+            (Some(r#"{"starts": [], "extra": 1}"#.into()), "unknown field"),
+            (Some(r#"{"starts": [{"climb_uuid": "local:a", "climb_name": "A", "at": [0.5, 0.5], "end": "top"}]}"#.into()), "unknown start field"),
+            (starts_body(&too_many), "too many"),
+            (starts_body(&[("local:a", "A", [0.1, 0.1]), ("local:a", "A", [0.2, 0.2])]), "two starts for a climb"),
+            (starts_body(&[("local:a", "   ", [0.1, 0.1])]), "no name"),
+            (starts_body(&[("local:a", &long, [0.1, 0.1])]), "long name"),
+        ] {
+            let (s, _) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+        }
+        // Checked like any line: off the photo, a malformed climb id, a climb
+        // the pack doesn't have.
+        for (body, at) in [
+            (
+                starts_body(&[(pk::BIG_FLAT_IRON, "Big Flat Iron", [1.2, 0.5])]),
+                "lines[0].points[0]",
+            ),
+            (
+                starts_body(&[("Not A Uuid", "X", [0.5, 0.5])]),
+                "lines[0].climb_uuid",
+            ),
+            (
+                starts_body(&[("11111111-2222-4333-8444-555555555555", "Gone", [0.5, 0.5])]),
+                "lines[0].climb_uuid",
+            ),
+        ] {
+            let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+            assert_eq!(out["saved"], false);
+            assert_eq!(out["issues"][0]["at"], at, "{out}");
+            assert_eq!(out["placed"], serde_json::json!([]));
+        }
+        assert!(!testdb::has(&f.annotations, "flat_1"), "nothing written");
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/nope/starts",
+            starts_body(&[(pk::BIG_FLAT_IRON, "Big Flat Iron", [0.5, 0.5])]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_puts_starts_only_on_photos_in_their_crags() {
+        let c = crag();
+        let admin = as_crag_admin(&c, &[pk::PEDESTAL]);
+        let (s, out) = call(
+            &admin,
+            "PUT",
+            "/api/photos/ped_1/starts",
+            starts_body(&[(pk::PEDESTAL_CLIMB, "Pedestal Route", [0.5, 0.9])]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let (s, _) = call(
+            &admin,
+            "PUT",
+            "/api/photos/west_1/starts",
+            starts_body(&[(pk::WEST_CLIMB, "Other Side", [0.5, 0.9])]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(c.st.sidecar("west_1").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_desk_saves_a_start_only_line_but_not_an_empty_one() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": [[0.4, 0.9]]
+        }]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let mut empty = out["sidecar"].clone();
+        empty["lines"][0]["points"] = serde_json::json!([]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(empty.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(out["issues"][0]["at"], "lines[0].points");
     }
 
     #[tokio::test]

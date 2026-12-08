@@ -20,6 +20,7 @@ const W = 40, H = 30;
 const IMAGE = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==', 'base64');
 
+const startOnly = (uuid, name, at) => ({ climb_uuid: uuid, climb_name: name, points: [at], start: 'ground', end: 'top' });
 const line = (uuid, name, x) => ({ climb_uuid: uuid, climb_name: name, points: [[x, 0.9], [x + 0.05, 0.3]], start: 'ground', end: 'top' });
 const sidecar = (id, lines) => ({ schema: 'climbid-engine/topo@1', photo: { id, width: W, height: H, role: 'reference' }, lines, updated_at: '2026-12-05T10:00:00Z' });
 const CLIMBS = [
@@ -48,7 +49,9 @@ async function fakeServer(page, { saved = {}, onPut = null } = {}) {
     if (p === '/api/photos') {
       return json(ids.map((id) => ({
         id, rel: `${id}.jpg`, area: null, name: id === 'p1' ? 'Pine Wall' : 'Oak Wall',
-        status: s.saved[id] ? 'ok' : 'none', lines: s.saved[id] ? s.saved[id].length : 0,
+        status: s.saved[id] ? 'ok' : 'none',
+        lines: (s.saved[id] || []).filter((l) => l.points.length >= 2).length,
+        starts: (s.saved[id] || []).filter((l) => l.points.length === 1).length,
       })));
     }
     if (p === '/api/trash' || p === '/api/areas') return json([]);
@@ -121,9 +124,48 @@ const tests = {
     await waitStatus(page, /Saved at/);
     assert.equal(server.puts.length, 1);
     assert.deepEqual(server.puts[0].lines.map((l) => l.climb_name), ['Left Crack']);
-    assert.match(await status(page), /Not saved yet: Middle Way \(needs at least 2 points/);
-    assert.deepEqual(await states(page), [['Left Crack', 'saved'], ['Middle Way', 'not saved: needs 2+ points']]);
+    assert.match(await status(page), /Not saved yet: Middle Way \(no points yet; tap its start or delete it\)/);
+    assert.deepEqual(await states(page), [['Left Crack', 'saved'], ['Middle Way', 'not saved: no points yet']]);
     assert.equal(await page.isVisible('#dirty'), true);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'one tap saves as a start only, marked as such'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    await draw(page, 'Middle Way', [[0.4, 0.9]]);
+    assert.equal(await page.textContent('#lines > li .count'), 'start only');
+    await page.click('#save');
+    await waitStatus(page, /Saved at/);
+    assert.deepEqual(server.puts[0].lines.map((l) => [l.climb_name, l.points]), [['Middle Way', [[0.4, 0.9]]]]);
+    assert.doesNotMatch(await status(page), /Not saved yet/);
+    assert.deepEqual(await states(page), [['Middle Way', 'saved']]);
+    assert.equal(await page.isVisible('#dirty'), false);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'a start tapped at the crag shows as a dot, and drawing carries on up from it'(browser) {
+    const { ctx, page, server, errors } = await open(browser, { saved: { p1: [line('c-left', 'Left Crack', 0.2), startOnly('c-mid', 'Middle Way', [0.5, 0.92])] } });
+    // The photo list says what's left to draw.
+    assert.match(await page.textContent('nav#photos .photo.current'), /1 line, 1 start to draw/);
+    assert.deepEqual(await states(page), [['Left Crack', 'saved'], ['Middle Way', 'saved']]);
+    assert.equal(await page.textContent('#lines > li:nth-child(2) .count'), 'start only');
+    // The start is drawn on the photo: its dot and its number badge.
+    const dots = await page.$$eval('#overlay g:nth-of-type(2) circle', (cs) => cs.length);
+    assert.ok(dots >= 2, `start dot and badge drawn (${dots} circles)`);
+    await page.click('#tagged li:has-text("Middle Way")');
+    assert.match(await page.textContent('#hint'), /Middle Way starts at its dot/);
+    const box = await page.locator('#img').boundingBox();
+    await page.mouse.click(box.x + 0.55 * box.width, box.y + 0.4 * box.height);
+    await page.mouse.click(box.x + 0.58 * box.width, box.y + 0.1 * box.height);
+    await page.click('#tool-done');
+    await page.click('#save');
+    await waitStatus(page, /Saved at/);
+    const mid = server.puts[0].lines.find((l) => l.climb_uuid === 'c-mid');
+    assert.equal(mid.points.length, 3);
+    assert.deepEqual(mid.points[0], [0.5, 0.92], 'the start stays the first point');
+    assert.ok(mid.points[1][1] < mid.points[0][1] && mid.points[2][1] < mid.points[1][1], 'drawn upward from it');
     assert.deepEqual(errors, []);
     await ctx.close();
   },

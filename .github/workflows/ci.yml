@@ -151,5 +151,7 @@ jobs:
         run: node crates/server/web/tests/capture_background.cjs
       - name: Capture notes and voice clips
         run: node crates/server/web/tests/capture_notes.cjs
+      - name: Capture climb starts
+        run: node crates/server/web/tests/capture_starts.cjs
       - name: Desk notes and voice clips
         run: node crates/server/web/tests/desk_notes.cjs

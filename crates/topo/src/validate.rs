@@ -172,10 +172,12 @@ fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(Str
     if line.climb_name.trim().is_empty() {
         err(at(".climb_name"), "is empty".into());
     }
-    if line.points.len() < 2 {
+    // One point is a start only: where the climb starts, tapped at the crag,
+    // with the rest still to draw. Readers that draw or match lines skip it.
+    if line.points.is_empty() {
         err(
             at(".points"),
-            format!("needs at least 2 points, has {}", line.points.len()),
+            "needs at least 1 point (its start), has 0".into(),
         );
     }
     for (i, pt) in line.points.iter().enumerate() {
@@ -393,6 +395,56 @@ mod tests {
                 "lines[2].climb_uuid",
                 "lines[3].climb_uuid"
             ]
+        );
+    }
+
+    #[test]
+    fn a_start_only_line_passes() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let mut s = sidecar();
+        s.lines[0].points = vec![[0.4, 0.9]];
+        let ctx = Context {
+            file_stem: Some("p1"),
+            photo: None,
+            pack: Some(&pack),
+        };
+        assert_eq!(validate(&s, &ctx), vec![]);
+    }
+
+    #[test]
+    fn a_line_needs_at_least_its_start() {
+        let mut s = sidecar();
+        s.lines[0].points.clear();
+        let issues = validate(&s, &Context::default());
+        assert_eq!(errors(&issues), ["lines[0].points"]);
+        assert_eq!(
+            issues[0].message,
+            "needs at least 1 point (its start), has 0"
+        );
+    }
+
+    #[test]
+    fn a_start_only_line_is_still_checked() {
+        let mut s = sidecar();
+        // Off the photo, and with a hidden range it has no segment for.
+        s.lines[0].points = vec![[1.5, 0.9]];
+        s.lines[0].hidden = vec![[0, 1]];
+        // A start and a drawn line for one climb is still two lines.
+        s.lines.push(line(pk::BIG_FLAT_IRON, "Big Flat Iron"));
+        s.lines[1].points.truncate(1);
+        assert_eq!(
+            errors(&validate(&s, &Context::default())),
+            [
+                "lines[0].points[0]",
+                "lines[0].hidden[0]",
+                "lines[1].climb_uuid"
+            ]
+        );
+        let mut nan = sidecar();
+        nan.lines[0].points = vec![[f64::NAN, 0.5]];
+        assert_eq!(
+            errors(&validate(&nan, &Context::default())),
+            ["lines[0].points[0]"]
         );
     }
 

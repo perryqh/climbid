@@ -2736,12 +2736,81 @@ pub(crate) mod tests {
         let d = desk_server(true);
         let perry = signed_in(&d.app, PERRY).await;
         let mut sc = json(&sidecar_with_line(&d, &perry, "Left Crack").await);
-        sc["lines"][0]["points"] = serde_json::json!([[0.3, 0.9]]); // one point is not a line
+        sc["lines"][0]["points"] = serde_json::json!([]); // not even a start
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), "{oops".into())).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(index_lines(&d.server).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_photo_with_only_start_points_saves_but_is_not_matched_until_drawn() {
+        let d = desk_server(true);
+        let perry = signed_in(&d.app, PERRY).await;
+        let mut sc = json(&sidecar_with_line(&d, &perry, "Left Crack").await);
+        sc["lines"][0]["points"] = serde_json::json!([[0.3, 0.9]]); // a start only
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(crate::desk::testdb::has(&d.annotations, "wall"));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            index_lines(&d.server).is_empty(),
+            "a start alone isn't matched"
+        );
+
+        // Drawn up from the start: now it's a reference.
+        let (_, _, got) = send(
+            &d.app,
+            get("/desk/api/photos/wall/annotation", Some(&perry)),
+        )
+        .await;
+        let mut sc = json(&got)["sidecar"].clone();
+        sc["lines"][0]["points"] = serde_json::json!([[0.3, 0.9], [0.35, 0.3]]);
+        let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
+        assert_eq!(s, StatusCode::OK);
+        wait_for_index(&d.server, &["Left Crack"]).await;
+    }
+
+    #[tokio::test]
+    async fn capture_starts_need_an_editor_and_our_origin() {
+        let d = desk_server(true);
+        let body = serde_json::json!({"starts": [
+            {"climb_uuid": "local:left-crack", "climb_name": "Left Crack", "at": [0.3, 0.9]}
+        ]})
+        .to_string();
+        let put = |cookie: Option<&str>, origin: Option<&str>| {
+            let mut b = Request::put("/desk/api/photos/wall/starts")
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            if let Some(o) = origin {
+                b = b.header(header::ORIGIN, o);
+            }
+            b.body(Body::from(body.clone())).unwrap()
+        };
+        let (s, _, _) = send(&d.app, put(None, Some(ORIGIN))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        for (cookie, origin) in [
+            (friend.as_str(), Some(ORIGIN)), // signed in, but not an editor
+            (perry.as_str(), None),
+            (perry.as_str(), Some(EVIL)),
+        ] {
+            let (s, _, _) = send(&d.app, put(Some(cookie), origin)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{origin:?}");
+        }
+        assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
+        let (s, _, out) = send(&d.app, put(Some(&perry), Some(ORIGIN))).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            json(&out)["placed"],
+            serde_json::json!(["local:left-crack"])
+        );
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(index_lines(&d.server).is_empty());
     }
