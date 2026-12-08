@@ -239,6 +239,273 @@ function form(item) {
   return f;
 }
 
+// ---- Notes: a few words or a voice clip about a photo, for the desk ----
+//
+// Typed with the keyboard (its mic dictates, where the phone offers it) or
+// recorded as a clip, which needs no signal. Kept in their own IndexedDB
+// database, so the photo queue (and the service worker that uploads it) never
+// sees them, and sent to the desk once their photo is on the server. Optional:
+// nothing here ever holds up the next photo.
+
+const NOTE_MAX_CHARS = 1000; // the server's MAX_NOTE_CHARS
+const VOICE_MAX_MS = 60000;
+const NOTE_DEADLINE_MS = 30000;
+const VOICE_BYTES_PER_MS = 25; // 25 KB/s, as for photos
+
+const notesDb = {
+  db: null,
+  mem: new Map(),
+  async open() {
+    try {
+      this.db = await new Promise((ok, fail) => {
+        const r = indexedDB.open("climbid-capture-notes", 1);
+        r.onupgradeneeded = () => r.result.createObjectStore("notes", { keyPath: "photo_id" });
+        r.onsuccess = () => ok(r.result);
+        r.onerror = () => fail(r.error);
+      });
+    } catch (_) {
+      this.db = null;
+    }
+  },
+  tx(mode, fn) {
+    return new Promise((ok, fail) => {
+      const t = this.db.transaction("notes", mode);
+      const r = fn(t.objectStore("notes"));
+      t.oncomplete = () => ok(r && r.result);
+      t.onerror = () => fail(t.error);
+    });
+  },
+  async get(id) { return this.db ? this.tx("readonly", (s) => s.get(id)) : this.mem.get(id); },
+  async put(n) { if (this.db) await this.tx("readwrite", (s) => s.put(n)); else this.mem.set(n.photo_id, n); },
+  async remove(id) { if (this.db) await this.tx("readwrite", (s) => s.delete(id)); else this.mem.delete(id); },
+  async all() { return this.db ? this.tx("readonly", (s) => s.getAll()) : [...this.mem.values()]; },
+};
+
+// What each photo's note looks like this visit, by photo id:
+// {text, voice (Blob or null), voice_ms, waiting (not on the server yet), error}.
+const notes = new Map();
+let editingNote = null; // photo id whose note box is open: the list isn't redrawn under it
+let recording = null; // {id, rec, started, timer, button}
+
+async function loadNotes() {
+  for (const n of await notesDb.all()) {
+    notes.set(n.photo_id, { text: n.text || "", voice: n.voice || null, voice_ms: n.voice_ms || 0, waiting: true, error: n.error || null });
+  }
+}
+
+/** Changes a photo's note (`text`) and/or clip (`voice`, null to drop it) and queues it. */
+async function setNote(id, change) {
+  const old = (await notesDb.get(id)) || { photo_id: id, text: "", voice: null, voice_type: null, voice_ms: 0, text_changed: false, voice_changed: false };
+  const shown = notes.get(id) || { text: "", voice: null, voice_ms: 0 };
+  const n = { ...old, error: null, updated_at: Date.now() };
+  if ("text" in change) { n.text = change.text.slice(0, NOTE_MAX_CHARS); n.text_changed = true; }
+  else if (!old.text_changed) n.text = shown.text;
+  if ("voice" in change) {
+    n.voice = change.voice; n.voice_type = change.voice ? change.voice.type : null;
+    n.voice_ms = change.voice_ms || 0; n.voice_changed = true;
+  } else if (!old.voice_changed) { n.voice = shown.voice; n.voice_ms = shown.voice_ms; }
+  await notesDb.put(n);
+  notes.set(id, { text: n.text, voice: n.voice, voice_ms: n.voice_ms, waiting: true, error: null });
+  await render();
+  flushNotes();
+}
+
+/** Sends one change to the desk's API; rejects like climbid.call does. */
+async function noteCall(method, path, body, type, deadline) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), deadline);
+  try {
+    const r = await fetch(path, { method, body, credentials: "same-origin", signal: ctl.signal, headers: type ? { "content-type": type } : {} });
+    let out = null;
+    try { out = await r.json(); } catch (_) { /* empty body */ }
+    if (!r.ok) {
+      const e = new Error((out && (out.error && out.error.message || out.error)) || `HTTP ${r.status}`);
+      e.status = r.status;
+      throw e;
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let flushingNotes = false;
+let notesTimer = null;
+
+/** Sends every waiting note whose photo has reached the server. */
+async function flushNotes() {
+  if (flushingNotes) return;
+  flushingNotes = true;
+  clearTimeout(notesTimer);
+  try {
+    const queued = new Set((await queue.all()).map((i) => i.id));
+    for (const n of await notesDb.all()) {
+      if (n.error || queued.has(n.photo_id)) continue; // its photo hasn't gone yet
+      const at = `/desk/api/photos/${encodeURIComponent(n.photo_id)}`;
+      try {
+        if (n.text_changed) await noteCall("PUT", `${at}/note`, JSON.stringify({ note: n.text }), "application/json", NOTE_DEADLINE_MS);
+        if (n.voice_changed && n.voice) {
+          await noteCall("PUT", `${at}/voice?ms=${Math.round(n.voice_ms)}`, n.voice, n.voice_type || n.voice.type, NOTE_DEADLINE_MS + Math.ceil(n.voice.size / VOICE_BYTES_PER_MS));
+        } else if (n.voice_changed) {
+          await noteCall("DELETE", `${at}/voice`, null, null, NOTE_DEADLINE_MS);
+        }
+        // Changed again while it went: leave it for the next round.
+        const now = await notesDb.get(n.photo_id);
+        if (now && now.updated_at === n.updated_at) await notesDb.remove(n.photo_id);
+        const shown = notes.get(n.photo_id);
+        if (shown && (!now || now.updated_at === n.updated_at)) shown.waiting = false;
+      } catch (e) {
+        if (e.status === 401) { signedOut = true; break; }
+        if (e.status && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
+          n.error = e.message; // the photo was refused or removed: retrying won't help
+          await notesDb.put(n);
+          const shown = notes.get(n.photo_id);
+          if (shown) shown.error = e.message;
+          continue;
+        }
+        notesTimer = setTimeout(flushNotes, RETRY_MS);
+        break;
+      }
+    }
+  } finally {
+    flushingNotes = false;
+    await render();
+  }
+}
+
+function clock(ms) {
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** The recorder's best format here: Opus where it's offered (small), else MP4 (Safari). */
+function voiceFormat() {
+  for (const t of ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"]) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) return t;
+  }
+  return "";
+}
+
+async function startRecording(id, button) {
+  if (recording) { stopRecording(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (_) {
+    document.getElementById("status").textContent = "The microphone is off for this page. Allow it in the browser's site settings, or type a note.";
+    return;
+  }
+  const type = voiceFormat();
+  const rec = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 });
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  const r = { id, rec, started: Date.now(), button, timer: null };
+  rec.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    clearInterval(r.timer);
+    recording = null;
+    const ms = Date.now() - r.started;
+    const blob = new Blob(chunks, { type: (rec.mimeType || type || "audio/webm").split(";")[0] });
+    if (blob.size && ms > 300) await setNote(id, { voice: blob, voice_ms: ms });
+    else await render();
+  };
+  rec.start();
+  recording = r;
+  const tick = () => {
+    const ms = Date.now() - r.started;
+    if (recording && recording.button) recording.button.textContent = `■ Stop ${clock(ms)}`;
+    if (ms >= VOICE_MAX_MS) stopRecording();
+  };
+  r.timer = setInterval(tick, 250);
+  tick();
+}
+
+function stopRecording() {
+  if (recording && recording.rec.state !== "inactive") recording.rec.stop();
+}
+
+/** The note line and its buttons for one photo. */
+function noteControls(id, big) {
+  const box = document.createElement("div");
+  box.className = "note" + (big ? " big" : "");
+  const n = notes.get(id);
+  if (editingNote === id) {
+    const area = document.createElement("textarea");
+    area.maxLength = NOTE_MAX_CHARS;
+    area.rows = 2;
+    area.placeholder = "Which rock is this? e.g. big roof right of the gully";
+    area.value = n ? n.text : "";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = "Save note";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "link";
+    cancel.textContent = "Cancel";
+    const close = async (keep) => {
+      editingNote = null;
+      if (keep && area.value.trim() !== (n ? n.text : "").trim()) await setNote(id, { text: area.value.trim() });
+      else await render();
+    };
+    save.addEventListener("click", () => close(true));
+    cancel.addEventListener("click", () => close(false));
+    box.append(area, save, " ", cancel);
+    setTimeout(() => area.focus(), 0);
+    return box;
+  }
+  if (n && n.text) {
+    const q = document.createElement("q");
+    q.textContent = n.text;
+    box.append(q, " ");
+  }
+  const write = document.createElement("button");
+  write.type = "button";
+  write.textContent = n && n.text ? "✎ Edit note" : "✎ Note";
+  write.addEventListener("click", () => { editingNote = id; render(true); });
+  box.append(write, " ");
+  const rec = document.createElement("button");
+  rec.type = "button";
+  if (recording && recording.id === id) {
+    rec.className = "recording";
+    rec.textContent = `■ Stop ${clock(Date.now() - recording.started)}`;
+    recording.button = rec;
+    rec.addEventListener("click", stopRecording);
+  } else {
+    rec.textContent = n && n.voice ? "🎙 Re-record" : "🎙 Voice";
+    rec.disabled = !window.MediaRecorder || !navigator.mediaDevices || (recording && recording.id !== id);
+    rec.addEventListener("click", () => startRecording(id, rec));
+  }
+  box.append(rec);
+  if (n && n.voice) {
+    const play = document.createElement("button");
+    play.type = "button";
+    play.textContent = `▶ ${clock(n.voice_ms)}`;
+    play.addEventListener("click", () => {
+      const a = new Audio(URL.createObjectURL(n.voice));
+      a.onended = () => URL.revokeObjectURL(a.src);
+      a.play().catch(() => {});
+    });
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "link";
+    drop.textContent = "Delete clip";
+    drop.addEventListener("click", () => setNote(id, { voice: null }));
+    box.append(" ", play, " ", drop);
+  }
+  if (n && n.error) {
+    const e = document.createElement("small");
+    e.className = "error";
+    e.textContent = ` Note not saved: ${n.error}`;
+    box.append(e);
+  } else if (n && (n.text || n.voice || n.waiting)) {
+    const s = document.createElement("small");
+    s.className = "muted";
+    s.textContent = n.waiting ? " Note waiting to upload" : " ✓ Note saved";
+    box.append(s);
+  }
+  return box;
+}
+
 // ---- Uploading ----
 
 // An upload with no answer for this long is given up and tried again: on 2 bars a
@@ -328,6 +595,7 @@ async function flush() {
     uploadingId = null;
     flushing = false;
     await render();
+    if (!signedOut) flushNotes();
   }
 }
 
@@ -358,7 +626,15 @@ function renderStatus(pending) {
   status.append(now);
 }
 
-async function render() {
+let lastPhotoId = null; // the newest photo taken this visit: its note buttons sit by the camera button
+
+async function render(opening = false) {
+  // Redrawing would close the keyboard under a note being typed.
+  if (editingNote && !opening) return;
+  const last = document.getElementById("last-note");
+  last.replaceChildren();
+  last.hidden = !lastPhotoId;
+  if (lastPhotoId) last.append("Last photo: ", noteControls(lastPhotoId, true));
   const list = document.getElementById("queue");
   list.replaceChildren();
   const items = await queue.all();
@@ -374,13 +650,22 @@ async function render() {
     drop.type = "button";
     drop.className = "link";
     drop.textContent = "Remove";
-    drop.addEventListener("click", async () => { await queue.remove(item.id); waiting.delete(item.id); await render(); });
+    drop.addEventListener("click", async () => {
+      await queue.remove(item.id);
+      await notesDb.remove(item.id);
+      notes.delete(item.id);
+      waiting.delete(item.id);
+      if (lastPhotoId === item.id) lastPhotoId = null;
+      await render();
+    });
     li.append(" ", drop);
+    if (!item.error && item.id !== lastPhotoId) li.append(noteControls(item.id));
     list.append(li);
   }
   for (const id of saved) {
     const li = document.createElement("li");
     li.textContent = `Saved ${id}`;
+    if (id !== lastPhotoId) li.append(noteControls(id));
     list.append(li);
   }
   renderStatus(items.filter((i) => !i.error).length);
@@ -398,6 +683,8 @@ async function render() {
     el.hidden = false;
   }
   await queue.open();
+  await notesDb.open();
+  await loadNotes();
   loadClimbs();
   const fixLine = document.getElementById("fix");
   sensors.watch((text) => { fixLine.textContent = text; renderNear(); });
@@ -409,7 +696,9 @@ async function render() {
     if (!f) return;
     const now = Date.now();
     document.getElementById("status").textContent = "Saving on this phone…";
-    await queue.put(record(await prepare(f), now));
+    const item = record(await prepare(f), now);
+    await queue.put(item);
+    lastPhotoId = item.id;
     await render();
     flush();
   });

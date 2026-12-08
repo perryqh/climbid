@@ -17,7 +17,7 @@
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
   <h1>Add reference photos</h1>
-  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back.</p>
+  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back. Add a note or a voice clip to any photo, to tell which rock it is at the desk.</p>
   <p id="my-crags" class="muted" hidden></p>
 
   <fieldset class="field">
@@ -44,6 +44,7 @@
   <label class="button primary" for="camera">Take a photo</label>
   <!-- Camera only: a library photo was taken somewhere else, so this phone's fix would be wrong for it. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <div id="last-note" class="last-note" hidden></div>
   <p id="fix" class="muted">Location: asking…</p>
   <p id="status" role="status"></p>
   <ul id="queue" class="queue"></ul>

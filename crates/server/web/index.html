@@ -49,6 +49,11 @@
       <label>Wall <input id="photo-area" type="search" list="desk-areas" autocomplete="off" placeholder="Pick the crag or wall"></label>
       <small id="photo-area-from" class="muted"></small>
       <datalist id="desk-areas"></datalist>
+      <label>Notes from the crag <textarea id="photo-note" rows="3" maxlength="1000" placeholder="Which rock this is, in words"></textarea></label>
+      <div id="photo-voice" class="row" hidden>
+        <audio id="photo-voice-audio" controls preload="none"></audio>
+        <button id="photo-voice-delete" class="link danger" title="Remove the voice clip; the typed note stays">Remove clip</button>
+      </div>
       <button id="delete-photo" class="danger" title="Take it off the desk and out of Identify. It can be restored.">Delete photo</button>
     </div>
     <p id="suggest-done" role="status" hidden></p>

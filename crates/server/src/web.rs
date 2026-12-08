@@ -68,6 +68,7 @@ const CSP: &str = "default-src 'self'; \
     frame-src https://accounts.google.com/gsi/; \
     connect-src 'self' https://accounts.google.com/gsi/; \
     img-src 'self' blob: data:; \
+    media-src 'self' blob:; \
     base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 #[derive(Debug, Clone)]
@@ -1053,6 +1054,8 @@ pub(crate) mod tests {
             assert!(csp.contains("frame-ancestors 'none'"));
             assert!(csp.contains("script-src 'self' https://accounts.google.com/gsi/client;"));
             assert!(!csp.contains("unsafe-inline"), "no inline script or style");
+            // The capture page plays back a voice clip it just recorded.
+            assert!(csp.contains("media-src 'self' blob:;"));
             assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
             assert_eq!(h["x-content-type-options"], "nosniff");
             assert_eq!(h[header::REFERRER_POLICY], "same-origin");
