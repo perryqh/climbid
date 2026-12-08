@@ -146,16 +146,21 @@ const tests = {
     await ctx.close();
   },
 
-  async 'an unfinished snapped line is held back and not named in the save'(browser) {
+  async 'a snapped start alone is saved as a start line, named snapped; a line with no points is held back'(browser) {
     const { ctx, page, server, errors } = await open(browser);
     await draw(page, 'Left Crack', [[0.3, 0.9], [0.32, 0.3]]);
-    // One snapped point only: not enough for a line, so it stays on screen.
+    // One snapped point: since start-only lines (topo@1, #104) that's a line to save, and it's snapped.
     await draw(page, 'Middle Way', [[0.301, 0.899]], { done: false });
+    const put = await save(page, server);
+    assert.deepEqual(put.lines, ['c-left', 'c-mid']);
+    assert.deepEqual(put.methods, { 'c-mid': 'snapped' });
+    // A climb picked with no point yet stays on screen and isn't named in the save.
+    await draw(page, 'Right Arete', [], { done: false });
     await page.click('#save');
     await page.waitForFunction(() => /Not saved yet/.test(document.getElementById('save-status').textContent));
-    const put = server.puts[server.puts.length - 1];
-    assert.deepEqual(put.lines, ['c-left']);
-    assert.equal(put.methods, null);
+    const held = server.puts[server.puts.length - 1];
+    assert.ok(!held.lines.includes('c-right'), JSON.stringify(held.lines));
+    assert.ok(!held.methods || !('c-right' in held.methods), JSON.stringify(held.methods));
     assert.deepEqual(errors, []);
     await ctx.close();
   },
