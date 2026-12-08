@@ -151,8 +151,56 @@ pub fn validate(s: &Sidecar, ctx: &Context) -> Vec<Issue> {
         }
     }
 
+    if let Some(pack) = ctx.pack {
+        check_order(s, pack, &mut warn);
+    }
+
     out.extend(issues_warn);
     out
+}
+
+/// How far apart two line starts must be, as a fraction of the photo's width,
+/// before their left-to-right order counts. Shared starts and near ties never warn.
+pub const ORDER_SLACK: f64 = 0.02;
+
+/// Warns when two lines' starts run the other way round from OpenBeta's
+/// left-to-right order: a sign the two names were swapped. Only climbs in the
+/// same area are compared (OpenBeta orders climbs within an area), and only
+/// where it knows both. A warning, never a refusal: some starts cross.
+fn check_order(s: &Sidecar, pack: &Pack, warn: &mut impl FnMut(String, String)) {
+    // Per area, in line order: (left_right_index, line index, start x, climb name).
+    type Placed<'a> = (i64, usize, f64, &'a str);
+    let mut groups: Vec<(&str, Vec<Placed>)> = Vec::new();
+    for (li, line) in s.lines.iter().enumerate() {
+        let (Some(start), Some(c)) = (line.points.first(), pack.climbs.get(&line.climb_uuid))
+        else {
+            continue;
+        };
+        let Some(index) = c.known_left_right() else {
+            continue;
+        };
+        let entry = (index, li, start[0], c.name.as_str());
+        match groups.iter_mut().find(|(a, _)| *a == c.area_uuid) {
+            Some((_, g)) => g.push(entry),
+            None => groups.push((&c.area_uuid, vec![entry])),
+        }
+    }
+    for (_, mut g) in groups {
+        g.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (k, &(ia, la, xa, na)) in g.iter().enumerate() {
+            for &(ib, _, xb, nb) in &g[k + 1..] {
+                if ia < ib && xa > xb + ORDER_SLACK {
+                    warn(
+                        format!("lines[{la}].points[0]"),
+                        format!(
+                            "\"{na}\" and \"{nb}\" look swapped: OpenBeta lists {na} left of {nb}, \
+                             but this line starts right of {nb}'s. Fine if their starts cross."
+                        ),
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(String, String)) {
@@ -354,6 +402,226 @@ mod tests {
             pack: Some(&pack),
         };
         assert_eq!(validate(&sidecar(), &ctx), vec![]);
+    }
+
+    fn ctx(pack: &Pack) -> Context<'_> {
+        Context {
+            pack: Some(pack),
+            ..Default::default()
+        }
+    }
+
+    /// A line for `uuid` starting at `x`.
+    fn line_at(uuid: &str, name: &str, x: f64) -> Line {
+        let mut l = line(uuid, name);
+        l.points = vec![[x, 0.9], [x + 0.01, 0.5]];
+        l
+    }
+
+    fn warnings(issues: &[Issue]) -> Vec<(String, String)> {
+        issues
+            .iter()
+            .filter(|i| i.level == Level::Warning)
+            .map(|i| (i.at.clone(), i.message.clone()))
+            .collect()
+    }
+
+    /// The test pack, plus climbs in `area` with these (uuid, name, left_right_index).
+    fn pack_with(area: &str, climbs: &[(&str, &str, Option<i64>)]) -> Pack {
+        let mut pack = Pack::from_connection(&pk::connection()).unwrap();
+        for (uuid, name, index) in climbs {
+            pack.climbs.insert(
+                uuid.to_string(),
+                crate::pack::Climb {
+                    uuid: uuid.to_string(),
+                    name: name.to_string(),
+                    area_uuid: area.into(),
+                    grade: None,
+                    left_right_index: *index,
+                },
+            );
+        }
+        pack
+    }
+
+    #[test]
+    fn lines_in_left_to_right_order_pass_the_order_check() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let mut s = sidecar();
+        // The Flatiron is 1, Big Flat Iron 2: left to right.
+        s.lines = vec![
+            line_at(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.6),
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.2),
+        ];
+        assert_eq!(validate(&s, &ctx(&pack)), vec![]);
+    }
+
+    #[test]
+    fn swapped_names_warn_on_the_line_that_should_be_left() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let mut s = sidecar();
+        s.lines = vec![
+            line_at(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.2),
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.6),
+        ];
+        let issues = validate(&s, &ctx(&pack));
+        assert!(
+            !has_errors(&issues),
+            "a warning, never a refusal: {issues:?}"
+        );
+        assert_eq!(
+            warnings(&issues),
+            [(
+                "lines[1].points[0]".to_string(),
+                "\"The Flatiron\" and \"Big Flat Iron\" look swapped: OpenBeta lists The Flatiron \
+                 left of Big Flat Iron, but this line starts right of Big Flat Iron's. Fine if \
+                 their starts cross."
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn shared_and_nearly_shared_starts_do_not_warn() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let mut s = sidecar();
+        s.lines = vec![
+            line_at(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.4),
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.4 + ORDER_SLACK * 0.9),
+        ];
+        assert_eq!(warnings(&validate(&s, &ctx(&pack))), vec![]);
+        s.lines[1].points[0][0] = 0.4 + ORDER_SLACK * 1.5;
+        assert_eq!(warnings(&validate(&s, &ctx(&pack))).len(), 1);
+    }
+
+    #[test]
+    fn unknown_order_is_never_compared() {
+        let a = "00000000-0000-4000-8000-00000000aa01";
+        let b = "00000000-0000-4000-8000-00000000aa02";
+        let c = "00000000-0000-4000-8000-00000000aa03";
+        let d = "00000000-0000-4000-8000-00000000aa04";
+        let pack = pack_with(
+            pk::FLATIRON,
+            &[
+                (a, "Unknown", Some(crate::pack::UNKNOWN_LEFT_RIGHT)),
+                (b, "Missing", None),
+                (c, "Negative", Some(-1)),
+                (d, "Known", Some(5)),
+            ],
+        );
+        let mut s = sidecar();
+        // Every unknown one drawn left of a known 1 and right of a known 5.
+        s.lines = vec![
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.5),
+            line_at(a, "Unknown", 0.1),
+            line_at(b, "Missing", 0.9),
+            line_at(c, "Negative", 0.05),
+            line_at(d, "Known", 0.7),
+        ];
+        assert_eq!(warnings(&validate(&s, &ctx(&pack))), vec![]);
+    }
+
+    #[test]
+    fn climbs_in_different_areas_are_not_compared() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let other = "00000000-0000-4000-8000-00000000bb01";
+        let pack = {
+            let mut p = pack;
+            p.climbs.insert(
+                other.into(),
+                crate::pack::Climb {
+                    uuid: other.into(),
+                    name: "Pedestal Two".into(),
+                    area_uuid: pk::PEDESTAL.into(),
+                    grade: None,
+                    left_right_index: Some(9),
+                },
+            );
+            p
+        };
+        let mut s = sidecar();
+        // Index 9 in another formation, drawn left of index 1 here: no order to compare.
+        s.lines = vec![
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.8),
+            line_at(other, "Pedestal Two", 0.1),
+        ];
+        let w = warnings(&validate(&s, &ctx(&pack)));
+        assert!(w.iter().all(|(_, m)| !m.contains("look swapped")), "{w:?}");
+    }
+
+    #[test]
+    fn equal_indexes_local_climbs_and_lines_without_points_are_skipped() {
+        let x = "00000000-0000-4000-8000-00000000cc01";
+        let pack = pack_with(pk::FLATIRON, &[(x, "Twin", Some(1))]);
+        let mut s = sidecar();
+        let mut empty = line(pk::BIG_FLAT_IRON, "Big Flat Iron");
+        empty.points.clear();
+        s.lines = vec![
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.8),
+            line_at(x, "Twin", 0.1),
+            line_at("local:new-one", "New One", 0.05),
+            empty,
+        ];
+        let w = warnings(&validate(&s, &ctx(&pack)));
+        assert!(w.iter().all(|(_, m)| !m.contains("look swapped")), "{w:?}");
+    }
+
+    #[test]
+    fn one_line_drawn_far_out_of_place_warns_once_per_climb_it_passes() {
+        let (a, b) = (
+            "00000000-0000-4000-8000-00000000dd01",
+            "00000000-0000-4000-8000-00000000dd02",
+        );
+        let pack = pack_with(
+            pk::FLATIRON,
+            &[(a, "Third", Some(3)), (b, "Fourth", Some(4))],
+        );
+        let mut s = sidecar();
+        // The Flatiron (1) drawn at the far right; 2, 3 and 4 in order to its left.
+        s.lines = vec![
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.9),
+            line_at(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.2),
+            line_at(a, "Third", 0.4),
+            line_at(b, "Fourth", 0.6),
+        ];
+        let w = warnings(&validate(&s, &ctx(&pack)));
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w.iter().all(|(at, _)| at == "lines[0].points[0]"));
+        assert!(w[0].1.starts_with("\"The Flatiron\" and \"Big Flat Iron\""));
+        assert!(w[2].1.starts_with("\"The Flatiron\" and \"Fourth\""));
+    }
+
+    #[test]
+    fn the_order_check_needs_a_pack() {
+        let mut s = sidecar();
+        s.lines = vec![
+            line_at(pk::BIG_FLAT_IRON, "Big Flat Iron", 0.2),
+            line_at(pk::THE_FLATIRON, "The Flatiron", 0.6),
+        ];
+        assert_eq!(validate(&s, &Context::default()), vec![]);
+    }
+
+    #[test]
+    fn known_left_right_drops_openbetas_unknown_marker() {
+        let mut c = crate::pack::Climb {
+            uuid: "u".into(),
+            name: "n".into(),
+            area_uuid: "a".into(),
+            grade: None,
+            left_right_index: Some(0),
+        };
+        assert_eq!(c.known_left_right(), Some(0));
+        c.left_right_index = Some(crate::pack::UNKNOWN_LEFT_RIGHT - 1);
+        assert_eq!(c.known_left_right(), Some(999_998));
+        for unknown in [
+            None,
+            Some(-1),
+            Some(crate::pack::UNKNOWN_LEFT_RIGHT),
+            Some(1_000_000),
+        ] {
+            c.left_right_index = unknown;
+            assert_eq!(c.known_left_right(), None, "{unknown:?}");
+        }
     }
 
     #[test]

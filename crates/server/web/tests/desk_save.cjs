@@ -332,6 +332,37 @@ const tests = {
     await ctx.close();
   },
 
+  async 'names that look swapped are flagged in the header after a save that went through'(browser) {
+    const swap = (at, a, b) => ({ level: 'warning', at, message: `"${a}" and "${b}" look swapped: OpenBeta lists ${a} left of ${b}, but this line starts right of ${b}'s. Fine if their starts cross.` });
+    let issues = [swap('lines[0].points[0]', 'Left Crack', 'Middle Way')];
+    const { ctx, page, server, errors } = await open(browser, {
+      onPut: (id, body) => ({ status: 200, json: { saved: true, issues, sidecar: sidecar(id, body.lines), version: 'v9' } }),
+    });
+    await draw(page, 'Left Crack', [[0.6, 0.9], [0.65, 0.3]]);
+    await draw(page, 'Middle Way', [[0.2, 0.9], [0.25, 0.3]]);
+    await page.click('#save');
+    await waitStatus(page, /Saved at/);
+    assert.match(await status(page), /Saved at .*\. Check the names: "Left Crack" and "Middle Way" look swapped\.$/);
+    assert.equal(await page.getAttribute('#save-status', 'class'), 'warn');
+    assert.equal(server.puts.length, 1, 'a warning, not a block: the save went through');
+    assert.deepEqual(await states(page), [['Left Crack', 'saved'], ['Middle Way', 'saved']]);
+    assert.match(await page.textContent('#issues'), /look swapped/);
+    // Two warnings: the first is named, the rest counted.
+    issues = [swap('lines[0].points[0]', 'Left Crack', 'Middle Way'), swap('lines[0].points[0]', 'Left Crack', 'Right Arete')];
+    await draw(page, 'Right Arete', [[0.1, 0.9], [0.15, 0.3]]);
+    await page.click('#save');
+    await waitStatus(page, /and 1 more/);
+    assert.match(await status(page), /Check the names: "Left Crack" and "Middle Way" look swapped \(and 1 more under Check\)\.$/);
+    // Other warnings (a local climb, a renamed climb) don't turn the header amber.
+    issues = [{ level: 'warning', at: 'lines[0].climb_uuid', message: 'local climb, not in OpenBeta yet' }];
+    await page.evaluate(() => { edit(() => { cur.sidecar.lines[0].note = 'moved'; }); });
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('save-status').className === 'ok');
+    assert.doesNotMatch(await status(page), /swapped/);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
   async 'on a phone the save result shows in the header'(browser) {
     const { ctx, page, errors } = await open(browser, {
       onPut: () => ({ status: 422, json: { saved: false, issues: [{ level: 'error', at: 'lines[0].points[1]', message: 'repeats the point before it' }] } }),
