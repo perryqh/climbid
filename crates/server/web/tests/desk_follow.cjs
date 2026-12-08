@@ -212,7 +212,7 @@ const tests = {
       await waitFor(page, async () => traces.length === 1, 'the request');
       await waitFor(page, async () => /Couldn't follow the rock/.test(await page.textContent('#hint')), 'the hint');
       assert.equal((await points(page)).length, 2);
-      assert.equal(await page.textContent('#tool-follow'), 'Follow rock', 'not stuck on Following');
+      assert.equal(await page.textContent('#tool-follow'), 'Follow', 'not stuck on Following');
       assert.deepEqual(errors, []);
       await ctx.close();
     }
@@ -279,6 +279,22 @@ const tests = {
     await page.keyboard.press('r');
     assert.equal(await page.getAttribute('#tool-follow', 'aria-pressed'), 'false');
     assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'on a phone the tools stay in two rows with Follow, even while it is working'(browser) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    await fakeServer(page);
+    await page.goto('http://desk.test/');
+    await page.waitForFunction(() => document.getElementById('img').complete && document.getElementById('img').naturalWidth > 0);
+    await page.tap('#tagged li');
+    const rows = () => page.evaluate(() => new Set([...document.querySelectorAll('#tools button')]
+      .filter((b) => !b.hidden).map((b) => Math.round(b.getBoundingClientRect().y))).size);
+    assert.ok(await rows() <= 2, `${await rows()} rows`);
+    await page.evaluate(() => { following = 1; renderTools(); });
+    assert.equal(await page.textContent('#tool-follow'), 'Following…');
+    assert.ok(await rows() <= 2, `${await rows()} rows while following`);
     await ctx.close();
   },
 
