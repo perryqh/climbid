@@ -143,3 +143,5 @@ jobs:
         run: node crates/server/web/tests/identify_extras.cjs
       - name: Coverage map and health page
         run: node crates/server/web/tests/coverage_health.cjs
+      - name: Capture upload queue on a weak signal
+        run: node crates/server/web/tests/capture_queue.cjs
