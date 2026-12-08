@@ -647,7 +647,7 @@ async function saveAll() {
     const name = photoName(currentRow() || { rel: cur.id });
     const out = await save();
     if (out !== 'failed') done.push(cur.id);
-    if (out === 'held') failed.push(`${name} (unfinished lines need at least 2 points)`);
+    if (out === 'held') failed.push(`${name} (lines with no points yet)`);
     if (out === 'failed') failed.push(`${name} (${$('save-status').textContent.replace(/^Not saved: /, '')})`);
   }
   if (others.length) setSaving(true);
@@ -664,7 +664,7 @@ async function saveAll() {
         const sc = r.json.sidecar;
         sc.lines.push(...held);
         writeDraft(p.id, { sidecar: sc, version: r.json.version || null, at: Date.now() });
-        failed.push(`${photoName(p)} (${held.map((l) => l.climb_name).join(', ')} needs at least 2 points)`);
+        failed.push(`${photoName(p)} (${held.map((l) => l.climb_name).join(', ')} has no points yet)`);
       } else {
         clearDraft(p.id);
       }

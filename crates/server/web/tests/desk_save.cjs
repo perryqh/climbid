@@ -338,7 +338,10 @@ const tests = {
     await page.waitForFunction(() => /saving/.test(document.querySelector('nav#photos .photo:not(.current) .save-mark')?.textContent || '')
       || /queued/.test(document.querySelector('nav#photos .photo:not(.current) .save-mark')?.textContent || ''));
     await page.waitForFunction(() => document.querySelector('nav#photos .photo.current .save-mark')?.textContent === ' ✓ saved');
-    assert.equal(await page.textContent('nav#photos .photo:has-text("Pine Wall") .save-mark'), ' saving…');
+    // Pine Wall goes once the open photo's save has finished (it may still read
+    // "queued" for a moment while that save wraps up).
+    await page.waitForFunction(() => [...document.querySelectorAll('nav#photos .photo')]
+      .find((b) => b.textContent.includes('Pine Wall'))?.querySelector('.save-mark')?.textContent === ' saving…');
     release();
     await waitStatus(page, /Saved 2 photos/);
     assert.equal(await page.textContent('nav#photos .photo:has-text("Pine Wall") .save-mark'), ' ✓ saved');
@@ -381,14 +384,14 @@ const tests = {
 
   async 'Save all reports a photo it could not save, by name, and keeps its draft'(browser) {
     const { ctx, page, server, errors } = await open(browser, {
-      onPut: (id) => (id === 'p1' ? { status: 422, json: { saved: false, issues: [{ level: 'error', at: 'lines[0].points', message: 'needs at least 2 points, has 1' }] } } : null),
+      onPut: (id) => (id === 'p1' ? { status: 422, json: { saved: false, issues: [{ level: 'error', at: 'lines[0].points', message: 'needs at least 1 point (its start), has 0' }] } } : null),
     });
     await draw(page, 'Left Crack', [[0.3, 0.9], [0.35, 0.3]]);
     await page.click('nav#photos .photo:has-text("Oak Wall")');
     await page.waitForFunction(() => document.querySelector('nav#photos .photo.current')?.textContent.includes('Oak Wall'));
     await draw(page, 'Right Arete', [[0.6, 0.9], [0.65, 0.3]]);
     await page.click('#save-all');
-    await waitStatus(page, /Saved 1\. Not saved: Pine Wall \(Left Crack: needs at least 2 points, has 1\)/);
+    await waitStatus(page, /Saved 1\. Not saved: Pine Wall \(Left Crack: needs at least 1 point \(its start\), has 0\)/);
     assert.equal(server.puts.length, 2);
     assert.notEqual(await page.evaluate(() => localStorage.getItem('desk-draft:p1')), null);
     assert.equal(await page.textContent('#save-all'), 'Save all (1)');
