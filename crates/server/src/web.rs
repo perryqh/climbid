@@ -6053,6 +6053,7 @@ pub(crate) mod tests {
                     approved_by: None,
                     at: climbid_engine_topo::folder::now_rfc3339(),
                     seq: 0,
+                    method: Some("guess".into()),
                 })
                 .collect::<Vec<_>>(),
         );
