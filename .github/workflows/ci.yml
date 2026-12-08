@@ -145,6 +145,8 @@ jobs:
         run: node crates/server/web/tests/coverage_health.cjs
       - name: Capture upload queue on a weak signal
         run: node crates/server/web/tests/capture_queue.cjs
+      - name: Capture photos uploaded in the background
+        run: node crates/server/web/tests/capture_background.cjs
       - name: Capture notes and voice clips
         run: node crates/server/web/tests/capture_notes.cjs
       - name: Desk notes and voice clips

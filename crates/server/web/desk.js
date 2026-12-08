@@ -811,9 +811,14 @@ function renderPhotoList() {
     const b = document.createElement('button');
     b.className = 'photo' + (cur && cur.id === p.id ? ' current' : '');
     const name = photoName(p);
-    const when = p.captured_at ? p.captured_at.slice(11, 16) : '';
-    b.innerHTML = `<span></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span> · ${when}</span>`;
+    b.innerHTML = `<span></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span><span class="when"></span></span>`;
     b.firstChild.textContent = name;
+    const when = photoWhen(p.captured_at);
+    if (when) {
+      const w = b.querySelector('.when');
+      w.textContent = ' · ' + when;
+      w.title = new Date(p.captured_at).toLocaleString();
+    }
     if (p.note || p.voice) {
       const n = document.createElement('span');
       n.className = 'note';
@@ -825,6 +830,26 @@ function renderPhotoList() {
     nav.appendChild(b);
   }
   if (trash.length) nav.appendChild(trashList());
+}
+
+/**
+ * When a photo was taken, in this device's time zone: "Today 1:42 PM",
+ * "Yesterday 9:05 AM", "Tue, Dec 1, 4:10 PM", with the year when it isn't this
+ * year's. Empty when the time is missing or unreadable.
+ */
+function photoWhen(iso, now = new Date()) {
+  const t = iso ? new Date(iso) : null;
+  if (!t || Number.isNaN(t.getTime())) return '';
+  const time = t.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const daysAgo = Math.round((day(now) - day(t)) / 86_400_000);
+  if (daysAgo === 0) return `Today ${time}`;
+  if (daysAgo === 1) return `Yesterday ${time}`;
+  const date = t.toLocaleDateString(undefined, {
+    weekday: 'short', month: 'short', day: 'numeric',
+    ...(t.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+  });
+  return `${date}, ${time}`;
 }
 
 /** Deleted photos, each with a Restore button, under the photo list. */
@@ -1252,5 +1277,10 @@ if (SUGGEST) {
   loadPhotos().then(() => {
     const first = photos.find((p) => p.id === want) || photos[0];
     if (first) openPhoto(first.id);
+  });
+  // Photos uploaded from Capture while the desk sat in another tab show up when
+  // it's looked at again. The open photo and its edits are left alone.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') loadPhotos();
   });
 }

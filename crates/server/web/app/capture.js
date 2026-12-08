@@ -548,6 +548,22 @@ function agoText(ms) {
   return m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
 }
 
+// Where the browser has Background Sync (Chrome on Android), the service worker
+// (sw.js) keeps uploading waiting photos after this page is hidden or closed.
+const backgroundSync = "serviceWorker" in navigator && "SyncManager" in window;
+
+/** Asks the browser to upload waiting photos in the background; false if it can't. */
+async function askBackgroundSync() {
+  if (!backgroundSync) return false;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.sync.register("climbid-capture");
+    return true;
+  } catch (_) {
+    return false; // refused (no permission, or no worker yet): the page still uploads
+  }
+}
+
 const saved = []; // ids saved this visit, for the list
 const waiting = new Map(); // id -> {reason, at}: the last failed try, this visit
 let uploadingId = null;
@@ -573,7 +589,7 @@ async function flush() {
         const r = await upload(item);
         await queue.remove(item.id);
         waiting.delete(item.id);
-        saved.push(r.id);
+        if (!saved.includes(r.id)) saved.push(r.id);
       } catch (e) {
         if (e.status === 401) { signedOut = true; return; }
         // Refused for good (bad photo, not your crag...). 408 and 429 are "later".
@@ -613,7 +629,9 @@ function renderStatus(pending) {
   }
   if (!pending) return;
   // The browser pauses this page when it's hidden, so uploads only happen while it's on screen.
-  const keepOpen = "Keep this page open on screen until it's done.";
+  const keepOpen = backgroundSync
+    ? "If you leave this page, Chrome keeps trying in the background for a while."
+    : "Keep this page open on screen until it's done.";
   if (uploadingId) { status.textContent = `Uploading ${pending === 1 ? "1 photo" : `${pending} photos`}… ${keepOpen}`; return; }
   const parts = [`${pending === 1 ? "1 photo" : `${pending} photos`} waiting.`, keepOpen];
   if (retryAt) parts.push(`Trying again in ${Math.max(1, Math.round((retryAt - Date.now()) / 1000))} s.`);
@@ -705,7 +723,28 @@ async function render(opening = false) {
   // Try again as soon as there's a reason to: signal back, or the page shown
   // again (Android freezes a hidden tab's timers, so the 30 s retry can stall).
   window.addEventListener("online", flush);
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flush(); });
+  // The service worker saved or refused a photo in the background: show it.
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      const m = e.data || {};
+      if (!m.capture) return;
+      waiting.delete(m.id);
+      if (m.capture === "saved" && m.saved && !saved.includes(m.saved)) saved.push(m.saved);
+      if (!flushing) render();
+      if (m.capture === "saved") flushNotes(); // its note can go now
+
+    });
+  }
+  // Leaving the page (switching apps, locking the phone, closing the tab) with
+  // photos waiting hands them to the service worker. Not sooner: on 2 bars the
+  // page and the worker sending the same photo at once would halve the speed.
+  const handOff = async () => {
+    if ((await queue.all()).some((i) => !i.error)) askBackgroundSync();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") flush(); else handOff();
+  });
+  window.addEventListener("pagehide", handOff);
   window.addEventListener("pageshow", (e) => { if (e.persisted) flush(); });
   // Keep the countdown and "tried ... ago" current while photos wait.
   setInterval(() => { if (!flushing && waiting.size && document.visibilityState === "visible") render(); }, 5000);

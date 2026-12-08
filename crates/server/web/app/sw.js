@@ -85,3 +85,98 @@ async function networkFirst(req, path) {
   fresh.catch(() => {}); // still updates the copy if it lands later
   return kept;
 }
+
+// ---- Capture photos, uploaded in the background ----
+// (Everything above this line handles GETs only; the server's tests check it.)
+//
+// The capture page keeps photos waiting for signal in IndexedDB and, where the
+// browser has Background Sync (Chrome on Android), asks for a "sync". The
+// browser then wakes this worker when there's signal, even after the page is
+// closed, and tries again a few times with growing gaps if an upload fails.
+// The page uploads too while it's open; the server takes the same photo id
+// twice safely, so the two never clash. Photos are only read from IndexedDB
+// and sent: nothing is cached.
+
+const CAPTURE_SYNC = "climbid-capture";
+const CAPTURE_POST = "/web/captures";
+// Same deadline as the page: a base, plus the photo's size at 25 KB/s.
+const UPLOAD_BASE_MS = 30000;
+const UPLOAD_BYTES_PER_MS = 25;
+
+self.addEventListener("sync", (e) => {
+  if (e.tag === CAPTURE_SYNC) e.waitUntil(uploadCaptures());
+});
+
+function openCaptureQueue() {
+  return new Promise((ok, fail) => {
+    const r = indexedDB.open("climbid-capture", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("queue", { keyPath: "id" });
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fail(r.error);
+  });
+}
+
+function queueTx(db, mode, fn) {
+  return new Promise((ok, fail) => {
+    const t = db.transaction("queue", mode);
+    const r = fn(t.objectStore("queue"));
+    t.oncomplete = () => ok(r && r.result);
+    t.onerror = () => fail(t.error);
+  });
+}
+
+/** The same form the capture page sends (capture.js form()). */
+function captureForm(item) {
+  const f = new FormData();
+  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "shot_type"]) {
+    if (item[k] != null) f.append(k, String(item[k]));
+  }
+  f.append("targets", JSON.stringify(item.targets));
+  f.append("photo", item.blob, `${item.id}.jpg`);
+  return f;
+}
+
+async function tellPages(msg) {
+  for (const c of await self.clients.matchAll({ type: "window" })) c.postMessage(msg);
+}
+
+/**
+ * Sends every waiting photo, oldest first. Rejects when one has to wait (no
+ * signal, a stall, signed out, the server busy or full), so the browser tries
+ * the sync again later.
+ */
+async function uploadCaptures() {
+  const db = await openCaptureQueue();
+  try {
+    for (;;) {
+      const items = await queueTx(db, "readonly", (s) => s.getAll());
+      const item = items.filter((i) => !i.error).sort((a, b) => a.captured_at_millis - b.captured_at_millis)[0];
+      if (!item) return;
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), UPLOAD_BASE_MS + Math.ceil((item.blob ? item.blob.size : 0) / UPLOAD_BYTES_PER_MS));
+      let res;
+      try {
+        res = await fetch(CAPTURE_POST, { method: "POST", body: captureForm(item), credentials: "same-origin", signal: ctl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      let body = null;
+      try { body = await res.json(); } catch (_) { /* empty body */ }
+      if (res.ok) {
+        await queueTx(db, "readwrite", (s) => s.delete(item.id));
+        await tellPages({ capture: "saved", id: item.id, saved: body && body.id });
+        continue;
+      }
+      // Refused for good (bad photo, not your crag...): keep it, marked, as the page does.
+      if (res.status >= 400 && res.status < 500 && ![401, 408, 429].includes(res.status)) {
+        item.error = body && body.error ? body.error.message : `HTTP ${res.status}`;
+        await queueTx(db, "readwrite", (s) => s.put(item));
+        await tellPages({ capture: "refused", id: item.id });
+        continue;
+      }
+      throw new Error(`capture upload: HTTP ${res.status}`);
+    }
+  } finally {
+    db.close();
+  }
+}

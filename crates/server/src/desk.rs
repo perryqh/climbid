@@ -380,6 +380,19 @@ impl AreaBook {
     }
 }
 
+/// Photos sorted newest first by when they were taken, so new captures top the
+/// desk list. Photos with no readable time go last, by id.
+fn newest_first(mut photos: Vec<PhotoEntry>) -> Vec<PhotoEntry> {
+    photos.sort_by_cached_key(|e| {
+        let at = e
+            .captured_at
+            .as_deref()
+            .and_then(folder::parse_rfc3339_millis);
+        (std::cmp::Reverse(at), e.id.clone())
+    });
+    photos
+}
+
 fn infer_area(
     pack: &Pack,
     entry: &PhotoEntry,
@@ -568,7 +581,7 @@ impl State {
             .filter(|e| self.check_area(e, crags).is_ok())
             .cloned()
             .collect();
-        photos
+        newest_first(photos)
             .into_iter()
             .map(|entry| {
                 let (status, lines) = self.status(&entry.id);
@@ -2267,6 +2280,46 @@ async fn climb_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_list_is_newest_first() {
+        let photo = |id: &str, at: Option<&str>| PhotoEntry {
+            id: id.into(),
+            path: Default::default(),
+            rel: format!("{id}.jpg"),
+            captured_at: at.map(str::to_string),
+            area: None,
+            tagged_climbs: vec![],
+            capture: None,
+        };
+        let sorted = newest_first(vec![
+            // An older field export photo whose id sorts before the captures.
+            photo("14bc4302_1796228894921", Some("2026-11-30T16:19:23.614Z")),
+            photo("no_time", None),
+            photo("web_1796760000000_aaaaaaaa", Some("2026-12-08T18:00:00Z")),
+            photo("bad_time", Some("yesterday")),
+            // Earlier in the same second as the next, by its fraction.
+            photo("PXL_a", Some("2026-12-02T16:19:23.100Z")),
+            photo("PXL_b", Some("2026-12-02T16:19:23.900Z")),
+            // Written with an offset: 17:30 UTC, between the two captures.
+            photo("offset", Some("2026-12-08T11:30:00-06:00")),
+            photo("web_1796763600000_bbbbbbbb", Some("2026-12-08T19:00:00Z")),
+        ]);
+        let ids: Vec<&str> = sorted.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "web_1796763600000_bbbbbbbb",
+                "web_1796760000000_aaaaaaaa",
+                "offset",
+                "PXL_b",
+                "PXL_a",
+                "14bc4302_1796228894921",
+                "bad_time",
+                "no_time",
+            ]
+        );
+    }
     use axum::body::Body;
     use axum::http::Request;
     use climbid_engine_topo::pack::testing as pk;
