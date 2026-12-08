@@ -1187,7 +1187,12 @@ pub(crate) mod tests {
         ] {
             assert!(!gets.contains(never), "{never}");
         }
-        for never in ["/v1/", "/web/identify\"", "/web/reports", "/desk/api/photos"] {
+        for never in [
+            "/v1/",
+            "/web/identify\"",
+            "/web/reports",
+            "/desk/api/photos",
+        ] {
             assert!(!sync.contains(never), "{never}");
         }
     }
