@@ -1011,6 +1011,47 @@ function renderPhotoProps() {
   $('photo-area-from').textContent = row?.area
     ? (AREA_FROM[row.area_from] || '') + (row.area_from === 'desk' ? '. Clear it to go back to the one worked out.' : '')
     : 'No wall yet: only super admins see it until it has one.';
+  renderNote(row);
+}
+
+/** The photo's note and voice clip in the side panel. */
+function renderNote(row) {
+  const note = $('photo-note');
+  if (document.activeElement !== note) note.value = row?.note || '';
+  $('photo-voice').hidden = !row?.voice;
+  const audio = $('photo-voice-audio');
+  const src = row?.voice ? `api/photos/${encodeURIComponent(row.id)}/voice?at=${encodeURIComponent(row.voice.recorded_at)}` : '';
+  if (audio.getAttribute('src') !== src) { if (src) audio.src = src; else audio.removeAttribute('src'); }
+}
+
+async function saveNote() {
+  if (!cur) return;
+  const input = $('photo-note'), id = cur.id;
+  const row = photos.find((p) => p.id === id);
+  if (input.value.trim() === (row?.note || '')) return;
+  const r = await api('PUT', `api/photos/${encodeURIComponent(id)}/note`, JSON.stringify({ note: input.value }));
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(note)', message: r.json?.error || `HTTP ${r.status}` }]);
+    return;
+  }
+  if (row) row.note = r.json.note;
+  renderPhotoList(); renderPhotoProps();
+  hint(r.json.note ? 'Note saved.' : 'Note cleared.');
+}
+
+async function deleteVoice() {
+  if (!cur) return;
+  const id = cur.id;
+  if (!confirm('Remove this voice clip? The typed note stays.')) return;
+  const r = await api('DELETE', `api/photos/${encodeURIComponent(id)}/voice`);
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(voice)', message: r.json?.error || `HTTP ${r.status}` }]);
+    return;
+  }
+  const row = photos.find((p) => p.id === id);
+  if (row) row.voice = null;
+  renderPhotoList(); renderPhotoProps();
+  hint('Voice clip removed.');
 }
 
 function areaPath(row) {
@@ -1124,6 +1165,13 @@ function renderPhotoList() {
       const w = b.querySelector('.when');
       w.textContent = ' · ' + when;
       w.title = new Date(p.captured_at).toLocaleString();
+    }
+    if (p.note || p.voice) {
+      const n = document.createElement('span');
+      n.className = 'note';
+      n.textContent = (p.voice ? '🎙 ' : '') + (p.note || 'voice note');
+      n.title = p.note || '';
+      b.appendChild(n);
     }
     b.onclick = () => openPhoto(p.id);
     nav.appendChild(b);
@@ -1315,6 +1363,11 @@ function wire() {
     if (e.key === 'Escape') { e.target.value = currentRow()?.name || ''; e.target.blur(); }
   };
   $('delete-photo').onclick = deletePhoto;
+  $('photo-note').onchange = saveNote;
+  $('photo-note').onkeydown = (e) => {
+    if (e.key === 'Escape') { e.target.value = currentRow()?.note || ''; e.target.blur(); }
+  };
+  $('photo-voice-delete').onclick = deleteVoice;
   $('photo-area').onchange = setArea;
   $('photo-area').onkeydown = (e) => {
     if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }

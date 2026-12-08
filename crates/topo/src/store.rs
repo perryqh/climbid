@@ -83,6 +83,49 @@ CREATE TABLE IF NOT EXISTS line_origins (
 CREATE INDEX IF NOT EXISTS line_origins_climb ON line_origins(climb_uuid);
 ";
 
+/// Notes about a photo, typed or spoken at the crag or on the desk, so it's
+/// clear later which rock it shows. Added after schema version 1 without a
+/// version bump, like `line_origins`. The voice clip is kept apart so listing
+/// notes never reads the audio.
+const NOTES: &str = "
+CREATE TABLE IF NOT EXISTS photo_notes (
+    photo_id   TEXT PRIMARY KEY,
+    note       TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_voice (
+    photo_id    TEXT PRIMARY KEY,
+    mime        TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    bytes       BLOB NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+";
+
+/// What is noted about one photo: a typed note, a voice clip, or both.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceInfo>,
+}
+
+impl Note {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none() && self.voice.is_none()
+    }
+}
+
+/// A voice clip's details, without its audio.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct VoiceInfo {
+    pub mime: String,
+    pub duration_ms: i64,
+    pub bytes: i64,
+    pub recorded_at: String,
+}
+
 /// Where one photo's line for one climb came from, as last recorded.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Origin {
@@ -228,6 +271,12 @@ impl Store {
             .exists([])?;
         if !has_origins && !read_only {
             conn.execute_batch(ORIGINS)?;
+        }
+        let has_notes = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_voice'")?
+            .exists([])?;
+        if !has_notes && !read_only {
+            conn.execute_batch(NOTES)?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -460,6 +509,105 @@ impl Store {
             None => conn.execute("DELETE FROM photo_names WHERE photo_id = ?1", [id])?,
         };
         Ok(())
+    }
+
+    // ---- Notes ----
+
+    /// Every photo's note and voice clip details (no audio), by photo id.
+    /// Empty when the database predates notes and was opened read-only.
+    pub fn notes(&self) -> Result<BTreeMap<String, Note>> {
+        let conn = self.conn();
+        let mut out: BTreeMap<String, Note> = BTreeMap::new();
+        if !conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_voice'")?
+            .exists([])?
+        {
+            return Ok(out);
+        }
+        let mut st = conn.prepare("SELECT photo_id, note FROM photo_notes")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, text) = row?;
+            out.entry(id).or_default().text = Some(text);
+        }
+        let mut st = conn.prepare(
+            "SELECT photo_id, mime, duration_ms, length(bytes), recorded_at FROM photo_voice",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                VoiceInfo {
+                    mime: r.get(1)?,
+                    duration_ms: r.get(2)?,
+                    bytes: r.get(3)?,
+                    recorded_at: r.get(4)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (id, v) = row?;
+            out.entry(id).or_default().voice = Some(v);
+        }
+        Ok(out)
+    }
+
+    /// Sets photo `id`'s typed note, or clears it with None.
+    pub fn set_note(&self, id: &str, note: Option<&str>) -> Result<()> {
+        let conn = self.writable()?;
+        match note {
+            Some(n) => conn.execute(
+                "INSERT INTO photo_notes (photo_id, note, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(photo_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at",
+                params![id, n, crate::folder::now_rfc3339()],
+            )?,
+            None => conn.execute("DELETE FROM photo_notes WHERE photo_id = ?1", [id])?,
+        };
+        Ok(())
+    }
+
+    /// Sets photo `id`'s voice clip (`mime`, length in ms, audio), replacing
+    /// any earlier one, or clears it with None. Returns its details.
+    pub fn set_voice(
+        &self,
+        id: &str,
+        clip: Option<(&str, i64, &[u8])>,
+    ) -> Result<Option<VoiceInfo>> {
+        let conn = self.writable()?;
+        match clip {
+            Some((mime, duration_ms, bytes)) => {
+                let at = crate::folder::now_rfc3339();
+                conn.execute(
+                    "INSERT INTO photo_voice (photo_id, mime, duration_ms, bytes, recorded_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(photo_id) DO UPDATE SET mime = excluded.mime,
+                       duration_ms = excluded.duration_ms, bytes = excluded.bytes,
+                       recorded_at = excluded.recorded_at",
+                    params![id, mime, duration_ms, bytes, at],
+                )?;
+                Ok(Some(VoiceInfo {
+                    mime: mime.to_string(),
+                    duration_ms,
+                    bytes: bytes.len() as i64,
+                    recorded_at: at,
+                }))
+            }
+            None => {
+                conn.execute("DELETE FROM photo_voice WHERE photo_id = ?1", [id])?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Photo `id`'s voice clip as `(mime, audio)`, if it has one.
+    pub fn voice(&self, id: &str) -> Result<Option<(String, Vec<u8>)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT mime, bytes FROM photo_voice WHERE photo_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Areas set on the desk, by photo id.
@@ -929,6 +1077,72 @@ mod tests {
         );
         s.set_area("p", None).unwrap();
         assert!(s.areas().unwrap().is_empty());
+    }
+
+    #[test]
+    fn notes_and_voice_clips_set_replace_and_clear() {
+        let s = Store::in_memory().unwrap();
+        assert!(s.notes().unwrap().is_empty());
+        s.set_note("p", Some("big roof, left of the gully"))
+            .unwrap();
+        s.set_note("p", Some("big roof, right of the gully"))
+            .unwrap();
+        s.set_note("q", Some("Q")).unwrap();
+        s.set_note("q", None).unwrap();
+        s.set_note("never", None).unwrap();
+        let v = s
+            .set_voice("p", Some(("audio/webm", 4200, b"first")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (v.mime.as_str(), v.duration_ms, v.bytes),
+            ("audio/webm", 4200, 5)
+        );
+        s.set_voice("p", Some(("audio/mp4", 900, b"second clip")))
+            .unwrap();
+        s.set_voice("r", Some(("audio/ogg", 100, b"r"))).unwrap();
+        let notes = s.notes().unwrap();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(
+            notes["p"].text.as_deref(),
+            Some("big roof, right of the gully")
+        );
+        let pv = notes["p"].voice.as_ref().unwrap();
+        assert_eq!(
+            (pv.mime.as_str(), pv.duration_ms, pv.bytes),
+            ("audio/mp4", 900, 11)
+        );
+        assert_eq!(notes["r"].text, None, "a voice clip alone is a note");
+        assert_eq!(
+            s.voice("p").unwrap(),
+            Some(("audio/mp4".to_string(), b"second clip".to_vec()))
+        );
+        assert_eq!(s.set_voice("p", None).unwrap(), None);
+        assert_eq!(s.voice("p").unwrap(), None);
+        assert_eq!(s.notes().unwrap()["p"].voice, None);
+        assert!(!s.notes().unwrap()["p"].is_empty());
+    }
+
+    #[test]
+    fn a_database_from_before_notes_gets_their_tables_and_keeps_them_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("annotations.db");
+        {
+            let s = Store::open(&path).unwrap();
+            s.set_name("p", Some("P")).unwrap();
+            s.conn()
+                .execute_batch("DROP TABLE photo_notes; DROP TABLE photo_voice;")
+                .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert!(s.notes().unwrap().is_empty());
+        s.set_note("p", Some("the arete")).unwrap();
+        s.set_voice("p", Some(("audio/webm", 1, b"x"))).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.notes().unwrap()["p"].text.as_deref(), Some("the arete"));
+        assert_eq!(s.names().unwrap()["p"], "P");
+        assert!(s.voice("p").unwrap().is_some());
     }
 
     #[test]

@@ -96,6 +96,12 @@ ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
 #areas details { margin: 2px 0 6px; }
 #photo-props h2 { margin-top: 8px; }
 #photo-area-from { display: block; opacity: 0.7; margin: -4px 0 8px; }
+#photo-note { width: 100%; font: inherit; resize: vertical; }
+#photo-voice[hidden] { display: none; }
+#photo-voice { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; }
+#photo-voice audio { flex: 1; min-width: 0; height: 36px; }
+nav#photos .note { display: block; color: var(--quiet); font-size: 12px; font-style: italic;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav#photos #trash { padding: 8px 10px; color: var(--quiet); }
 nav#photos #trash summary { cursor: pointer; font-weight: 600; }
 nav#photos .trashed { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: center;
