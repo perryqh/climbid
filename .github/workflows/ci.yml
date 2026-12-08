@@ -133,6 +133,8 @@ jobs:
         run: node crates/server/web/tests/desk_checks.cjs
       - name: Desk gold test set panel
         run: node crates/server/web/tests/desk_gold.cjs
+      - name: Desk links local climbs to OpenBeta
+        run: node crates/server/web/tests/desk_aliases.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests

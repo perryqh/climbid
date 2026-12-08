@@ -610,6 +610,7 @@ pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
     if let Some(d) = &st.desk {
         f.lines = d.store().forget_author(email)?;
         f.checks = d.store().forget_checker(email)?;
+        d.store().forget_alias_author(email)?;
     }
     if let Some((_, accounts)) = &st.sign_in {
         f.sessions = accounts.forget(email)?;
@@ -5218,6 +5219,66 @@ pub(crate) mod tests {
         let checks = store().checks_of_photo("wall").unwrap();
         assert_eq!(checks["local:left-crack"].by, None);
         assert_eq!(checks["local:left-crack"].checked_on, "2026-12-01");
+    }
+
+    #[tokio::test]
+    async fn only_editors_from_our_origin_link_local_climbs() {
+        let (d, _) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let req = |cookie: Option<&str>, origin: Option<&str>, method: &str| {
+            let mut b = Request::builder()
+                .method(method)
+                .uri("/desk/api/aliases/local:left-crack")
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            if let Some(o) = origin {
+                b = b.header(header::ORIGIN, o);
+            }
+            b.body(Body::from(r#"{"climb_uuid": "x"}"#)).unwrap()
+        };
+        for (what, cookie, origin, want) in [
+            ("signed out", None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                "a regular climber",
+                Some(friend.as_str()),
+                Some(ORIGIN),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no origin",
+                Some(crag.as_str()),
+                None,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "another origin",
+                Some(crag.as_str()),
+                Some(EVIL),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            for m in ["PUT", "DELETE"] {
+                let (s, _, body) = send(&d.app, req(cookie, origin, m)).await;
+                assert_eq!(s, want, "{what} {m}: {body}");
+            }
+        }
+        let (s, _, _) = send(&d.app, get("/desk/api/aliases", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, body) = send(&d.app, get("/desk/api/aliases", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(
+            d.server
+                .desk
+                .as_ref()
+                .unwrap()
+                .store()
+                .aliases()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn saved_lines(d: &Desk, id: &str) -> Vec<(String, Vec<[f64; 2]>)> {

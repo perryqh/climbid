@@ -240,6 +240,52 @@ async function showClimbLines(c) {
   $('find-detail').hidden = false;
 }
 
+/** Local climbs still drawn on photos, each with the OpenBeta climbs of the same name it may now be. */
+async function loadAliases() {
+  if (!$('aliases').open) return;
+  const r = await api('GET', 'api/aliases');
+  if (r.status !== 200 || !r.json) { $('alias-status').textContent = `Couldn't load: ${failText(r)}`; return; }
+  const items = r.json.local.map((c) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = `${c.name} (${c.photos} photo${c.photos === 1 ? '' : 's'})`;
+    li.append(name);
+    if (!c.candidates.length) {
+      const none = document.createElement('small'); none.textContent = ' · no OpenBeta climb of that name yet';
+      li.append(none);
+    }
+    for (const k of c.candidates) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'alias-link';
+      b.textContent = `Same as ${k.name}${k.area_name ? `, ${k.area_name}` : ''}${k.grade ? ` (${k.grade})` : ''}`;
+      b.onclick = () => linkAlias(c, k);
+      li.append(' ', b);
+    }
+    return li;
+  });
+  const done = r.json.aliases.map((a) => {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = `${a.local_uuid} → ${a.climb_uuid}`;
+    return li;
+  });
+  $('alias-list').replaceChildren(...items, ...done);
+  if (!items.length && !done.length) $('alias-status').textContent = 'No local climbs on your photos.';
+}
+
+async function linkAlias(local, climb) {
+  if (!confirm(`Move every ${local.name} line on this crag to OpenBeta's ${climb.name}?`)) return;
+  $('alias-status').textContent = 'Moving lines…';
+  const r = await api('PUT', `api/aliases/${encodeURIComponent(local.local_uuid)}`, JSON.stringify({ climb_uuid: climb.climb_uuid }));
+  if (r.status !== 200) { $('alias-status').textContent = `Not linked: ${failText(r)}`; return; }
+  const both = r.json.both.length ? ` ${r.json.both.length} photo${r.json.both.length === 1 ? '' : 's'} already had ${climb.name} and kept both lines.` : '';
+  $('alias-status').textContent = `Linked: lines moved on ${r.json.moved.length} photo${r.json.moved.length === 1 ? '' : 's'}.${both}`;
+  // The open photo may be one that moved.
+  if (cur && r.json.moved.includes(cur.id) && !dirty) await openPhoto(cur.id);
+  await loadAliases();
+}
+
 /** The gold test set by formation, listed when its panel is open; short ones first. */
 async function loadGold() {
   if (!$('gold').open) return;
@@ -1511,6 +1557,7 @@ function wire() {
   };
   $('history').addEventListener('toggle', loadHistory);
   $('gold').addEventListener('toggle', loadGold);
+  $('aliases').addEventListener('toggle', loadAliases);
   let findTimer = null;
   $('find-climb').oninput = (e) => {
     clearTimeout(findTimer);

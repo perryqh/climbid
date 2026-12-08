@@ -8,7 +8,7 @@ The set only works if it's kept from the start. A photo that has had carried or 
 
 - **Its role is `test`** (`photo.role` in the `topo@1` sidecar). Test photos are never indexed, so Identify never matches against them. The matcher never carries lines onto them, and their own lines never spread to other photos.
 - **It's taken the way a climber would**: standing at the base, phone in hand, no special framing.
-- **Its lines are a person's own drawing.** Lines whose origin says they were carried (`redrawn`, method `carried` or `manual_aligned`) or guessed (`identify`, method `guess`) don't count; see `Origin::by_a_person` in `crates/topo/src/store.rs`. Hand-drawn, snapped and named-by-order lines count, and so do lines drawn before origins were recorded.
+- **Its lines are a person's own drawing.** Lines whose origin says they were carried (`redrawn`, method `carried` or `manual_aligned`), guessed (`identify`, `guess`, method `guess`) or accepted as guessed (`confirmed`) don't count; see `Origin::by_a_person` in `crates/topo/src/store.rs`. Hand-drawn, snapped and named-by-order lines count, and so do lines drawn before origins were recorded.
 - **Two per formation** (`GOLD_PER_AREA`), ideally from different visits, so one day's light isn't the whole test.
 
 ## How to add one
