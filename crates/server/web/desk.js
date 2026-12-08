@@ -16,6 +16,10 @@ let photos = [];
 let trash = [];             // deleted photos, newest first
 let cur = null;            // { id, sidecar, saved, version }
 let origins = new Map();   // climb uuid -> where this photo's line came from (server's view, as saved)
+// How each line was drawn, by photo id then climb uuid, sent with each save so
+// the server records it (x-line-methods). In memory only: a line from a draft
+// kept over a reload saves as drawn by hand.
+const lineMethods = new Map();
 let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
 let maskMode = false;
@@ -28,6 +32,8 @@ let drag = null;           // { kind: 'point'|'mask'|'pan'|'pinch', ... }
 const pointers = new Map();
 // /suggest/: one photo, the climber's own, from the phone's identify history.
 const SUGGEST = document.body.dataset.mode === 'suggest';
+// The licence text in index.html, by version (suggest.rs LICENCE_VERSION).
+const LICENCE_VERSION = 'lines-v1';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
@@ -207,7 +213,7 @@ function originText(o) {
 function originEl(o) {
   const s = document.createElement('small');
   s.className = `origin ${o.status}`;
-  s.textContent = originText(o);
+  s.textContent = originText(o) + (o.check && o.check.current ? ` · checked at the crag ${o.check.checked_on}` : '');
   return s;
 }
 
@@ -244,6 +250,76 @@ async function showClimbLines(c) {
     return li;
   }));
   $('find-detail').hidden = false;
+}
+
+/** Local climbs still drawn on photos, each with the OpenBeta climbs of the same name it may now be. */
+async function loadAliases() {
+  if (!$('aliases').open) return;
+  const r = await api('GET', 'api/aliases');
+  if (r.status !== 200 || !r.json) { $('alias-status').textContent = `Couldn't load: ${failText(r)}`; return; }
+  const items = r.json.local.map((c) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = `${c.name} (${c.photos} photo${c.photos === 1 ? '' : 's'})`;
+    li.append(name);
+    if (!c.candidates.length) {
+      const none = document.createElement('small'); none.textContent = ' · no OpenBeta climb of that name yet';
+      li.append(none);
+    }
+    for (const k of c.candidates) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'alias-link';
+      b.textContent = `Same as ${k.name}${k.area_name ? `, ${k.area_name}` : ''}${k.grade ? ` (${k.grade})` : ''}`;
+      b.onclick = () => linkAlias(c, k);
+      li.append(' ', b);
+    }
+    return li;
+  });
+  const done = r.json.aliases.map((a) => {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = `${a.local_uuid} → ${a.climb_uuid}`;
+    return li;
+  });
+  $('alias-list').replaceChildren(...items, ...done);
+  if (!items.length && !done.length) $('alias-status').textContent = 'No local climbs on your photos.';
+}
+
+async function linkAlias(local, climb) {
+  if (!confirm(`Move every ${local.name} line on this crag to OpenBeta's ${climb.name}?`)) return;
+  $('alias-status').textContent = 'Moving lines…';
+  const r = await api('PUT', `api/aliases/${encodeURIComponent(local.local_uuid)}`, JSON.stringify({ climb_uuid: climb.climb_uuid }));
+  if (r.status !== 200) { $('alias-status').textContent = `Not linked: ${failText(r)}`; return; }
+  const both = r.json.both.length ? ` ${r.json.both.length} photo${r.json.both.length === 1 ? '' : 's'} already had ${climb.name} and kept both lines.` : '';
+  $('alias-status').textContent = `Linked: lines moved on ${r.json.moved.length} photo${r.json.moved.length === 1 ? '' : 's'}.${both}`;
+  // The open photo may be one that moved.
+  if (cur && r.json.moved.includes(cur.id) && !dirty) await openPhoto(cur.id);
+  await loadAliases();
+}
+
+/** The gold test set by formation, listed when its panel is open; short ones first. */
+async function loadGold() {
+  if (!$('gold').open) return;
+  const r = await api('GET', 'api/gold');
+  if (r.status !== 200 || !r.json) {
+    const li = document.createElement('li'); li.textContent = `Couldn't load: ${failText(r)}`;
+    $('gold-list').replaceChildren(li);
+    return;
+  }
+  const per = r.json.per_area;
+  $('gold-per-area').textContent = per;
+  $('gold-list').replaceChildren(...r.json.areas.map((a) => {
+    const li = document.createElement('li');
+    li.className = a.gold_photos >= per ? 'gold-ok' : 'gold-short';
+    const name = document.createElement('span'); name.textContent = a.area_name || 'No area yet';
+    const n = document.createElement('small');
+    const lines = a.gold_lines ? `, ${a.gold_lines} line${a.gold_lines === 1 ? '' : 's'}` : '';
+    const not = a.not_gold_lines ? ` (${a.not_gold_lines} carried or guessed, not counted)` : '';
+    n.textContent = ` ${a.gold_photos} of ${per} gold${lines}${not} · ${a.references} reference${a.references === 1 ? '' : 's'}`;
+    li.append(name, n);
+    return li;
+  }));
 }
 
 /** Earlier versions of this photo's lines, listed when the panel is open. */
@@ -427,10 +503,38 @@ function toSave(sidecar) {
   return { body, held };
 }
 
+// ---- How lines were made ----
+//
+// The methods a person's drawing can have (the server's CLIENT_LINE_METHODS),
+// least to most specific: a line keeps the most specific one it has earned.
+// `named_by_order` and `manual_aligned` are for the desk tools that make them.
+const METHOD_RANK = ['hand', 'snapped', 'named_by_order', 'manual_aligned'];
+
+/** Notes that photo `id`'s line for `climb` was made with `method`. */
+function markMethod(id, climb, method) {
+  if (!METHOD_RANK.includes(method)) return;
+  if (!lineMethods.has(id)) lineMethods.set(id, new Map());
+  const m = lineMethods.get(id), was = m.get(climb);
+  if (!was || METHOD_RANK.indexOf(method) > METHOD_RANK.indexOf(was)) m.set(climb, method);
+}
+
+/** The x-line-methods header for a save of `body` on photo `id`: only climbs being sent. */
+function methodsHeader(id, body) {
+  const m = lineMethods.get(id);
+  if (!m) return {};
+  const out = {};
+  for (const l of body.lines) if (m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
+  return Object.keys(out).length ? { 'x-line-methods': JSON.stringify(out) } : {};
+}
+
+/** Whether snap() moved the point, i.e. it landed on another line's point. */
+function snapped(px, at) { return at[0] !== px[0] || at[1] !== px[1]; }
+
 function putSidecar(id, body, version) {
   // Say which version these edits started from, so a save over someone else's newer one is refused.
   const base = version ? { 'if-match': `"${version}"` } : { 'if-none-match': '*' };
-  return api('PUT', `api/photos/${encodeURIComponent(id)}/annotation`, JSON.stringify(body), base, SAVE_TIMEOUT_MS);
+  return api('PUT', `api/photos/${encodeURIComponent(id)}/annotation`, JSON.stringify(body),
+    { ...base, ...methodsHeader(id, body) }, SAVE_TIMEOUT_MS);
 }
 
 /** The server's refusal in words, naming the climb a line belongs to. */
@@ -459,6 +563,18 @@ function heldWhy(held) {
   if (short.length) out.push(`${short.map((l) => l.climb_name).join(', ')} (needs at least 2 points; draw it or delete it)`);
   if (unnamed.length) out.push(`${unnamed.length} unnamed line${unnamed.length === 1 ? '' : 's'} (name them with Name by order)`);
   return out.join('; ');
+}
+
+/**
+ * The server's warning that two lines' starts run the other way round from
+ * OpenBeta's left-to-right order (names swapped?), for the header: on a phone
+ * the Check list is below the fold. A warning only; the save went through.
+ */
+function swappedNote(issues) {
+  const sw = (issues || []).filter((i) => i.level === 'warning' && / look swapped: /.test(i.message));
+  if (!sw.length) return '';
+  const first = sw[0].message.split(': ')[0];
+  return ` Check the names: ${first}${sw.length > 1 ? ` (and ${sw.length - 1} more under Check)` : ''}.`;
 }
 
 /** Saves the open photo. Gives 'saved', 'held' (saved but for unfinished lines) or 'failed'. */
@@ -502,7 +618,8 @@ async function save() {
     lastErrors = new Map();
     if (sel.line >= lines().length) sel = { line: -1, point: -1, mask: -1 };
     touched();
-    saveStatus(`Saved at ${clock()}.${heldNote(held)}`, held.length ? 'bad' : 'ok');
+    const swapped = swappedNote(r.json.issues);
+    saveStatus(`Saved at ${clock()}.${heldNote(held)}${swapped}`, held.length ? 'bad' : swapped ? 'warn' : 'ok');
     showIssues(r.json.issues, true);
     render(); renderSide();
     await loadPhotos();
@@ -836,13 +953,14 @@ function act(px, shift, e) {
     hint('Pick a climb in the list first.');
     return;
   }
-  const l = lines()[sel.line], pt = toNorm(snap(px, sel.line)), last = l.points[l.points.length - 1];
+  const l = lines()[sel.line], at = snap(px, sel.line), pt = toNorm(at), last = l.points[l.points.length - 1];
   // A double tap snaps to the same spot; the server refuses a line that repeats a point.
   if (last && last[0] === pt[0] && last[1] === pt[1]) return;
   edit(() => {
     l.points.push(pt);
     sel.point = l.points.length - 1;
   });
+  if (snapped(px, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
 }
 
 function setTool(t) {
@@ -974,8 +1092,10 @@ function startNext(px) {
       i = lines().length - 1;
     }
     const l = lines()[i];
-    l.points.push(toNorm(snap(px, i)));
+    const at = snap(px, i);
+    l.points.push(toNorm(at));
     sel = { line: i, point: l.points.length - 1, mask: -1 };
+    if (snapped(px, at)) markMethod(cur.id, c.uuid, 'snapped');
   });
   hint(`Tap up ${c.name}, then Done (Enter).`);
 }
@@ -1130,7 +1250,11 @@ function onMove(e) {
   if (!drag.moved && drag.touch && Math.hypot(p[0] - drag.at[0], p[1] - drag.at[1]) <= TAP_SLOP_PX) return;
   if (!drag.moved && drag.snap) { undoStack.push(drag.snap); redoStack = []; }
   drag.moved = true;
-  if (drag.kind === 'point') lines()[drag.line].points[drag.point] = toNorm(snap(lastPointer, drag.line));
+  if (drag.kind === 'point') {
+    const l = lines()[drag.line], at = snap(lastPointer, drag.line);
+    l.points[drag.point] = toNorm(at);
+    if (snapped(lastPointer, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
+  }
   if (drag.kind === 'mask') cur.sidecar.rock_mask[drag.k] = toNorm(lastPointer);
   render();
 }
@@ -1584,8 +1708,56 @@ function renderSide() {
   if (sel.line >= 0) {
     const l = lines()[sel.line];
     $('start').value = l.start || 'ground'; $('end').value = l.end || 'top'; $('note').value = l.note || '';
+    renderCheck(l);
   }
   renderClimbs();
+}
+
+// ---- Checked at the crag ----
+//
+// A line confirmed standing at the base of the climb, as against one drawn from
+// memory or carried by the matcher. Recorded by the server against the line as
+// saved, so a line changed since shows its check as out of date.
+
+/** Today on this phone, YYYY-MM-DD: the day the climber stands at the base. */
+function localDay(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function checkText(c) {
+  if (!c) return 'Not checked at the crag.';
+  const who = c.by ? ` by ${c.by}` : '';
+  return c.current
+    ? `Checked at the crag ${c.checked_on}${who}.`
+    : `Checked at the crag ${c.checked_on}${who}, but the line has changed since.`;
+}
+
+function renderCheck(l) {
+  const o = origins.get(l.climb_uuid), c = o && o.check;
+  const saved = lineState(l) === 'saved';
+  $('check-state').textContent = saved ? checkText(c) : 'Save this line before marking it checked.';
+  $('check-line').disabled = !saved || !!(c && c.current && c.checked_on === localDay());
+  $('uncheck-line').hidden = !c;
+}
+
+async function setCheck(l, on) {
+  const id = cur.id;
+  const uri = `api/photos/${encodeURIComponent(id)}/checks/${encodeURIComponent(l.climb_uuid)}`;
+  const r = on
+    ? await api('PUT', uri, JSON.stringify({ checked_on: localDay() }))
+    : await api('DELETE', uri);
+  if (!cur || cur.id !== id) return;
+  if (r.status !== 200 && r.status !== 204 && !(r.status === 404 && !on)) {
+    $('check-state').textContent = `Not checked: ${failText(r)}`;
+    return;
+  }
+  const o = origins.get(l.climb_uuid);
+  if (o) {
+    if (on) o.check = r.json; else delete o.check;
+  }
+  await loadOrigins();
+  if (cur && cur.id === id && sel.line >= 0) renderCheck(lines()[sel.line]);
 }
 
 function showIssues(issues, saved) {
@@ -1673,6 +1845,8 @@ function wire() {
   $('role-test').onchange = (e) => cur && edit(() => { cur.sidecar.photo.role = e.target.checked ? 'test' : 'reference'; });
   $('start').onchange = (e) => edit(() => { lines()[sel.line].start = e.target.value; });
   $('end').onchange = (e) => edit(() => { lines()[sel.line].end = e.target.value; });
+  $('check-line').onclick = () => { if (sel.line >= 0) setCheck(lines()[sel.line], true); };
+  $('uncheck-line').onclick = () => { if (sel.line >= 0) setCheck(lines()[sel.line], false); };
   $('note').onchange = (e) => edit(() => {
     const l = lines()[sel.line];
     if (e.target.value.trim()) l.note = e.target.value.trim(); else delete l.note;
@@ -1689,6 +1863,8 @@ function wire() {
     $('local-name').value = '';
   };
   $('history').addEventListener('toggle', loadHistory);
+  $('gold').addEventListener('toggle', loadGold);
+  $('aliases').addEventListener('toggle', loadAliases);
   let findTimer = null;
   $('find-climb').oninput = (e) => {
     clearTimeout(findTimer);
@@ -1866,6 +2042,7 @@ function askConsent() {
   $('consent-review').hidden = !!suggestMe?.editor;
   $('consent-send').textContent = suggestMe?.editor ? 'Save' : 'Send for review';
   $('consent-tick').checked = false;
+  $('licence-tick').checked = false;
   $('consent-send').disabled = true;
   $('consent').hidden = false;
 }
@@ -1883,6 +2060,8 @@ async function sendSuggestion() {
   if (!e.suggestId) { e.suggestId = randomId(); saveHistoryEntry(e); }
   const form = new FormData();
   form.append('consent', 'true');
+  // The licence the climber ticked for the lines they drew (the server's LICENCE_VERSION).
+  form.append('licence', LICENCE_VERSION);
   form.append('client_id', e.suggestId);
   form.append('captured_at_millis', String(e.at));
   form.append('request_id', resp.request_id);
@@ -1892,6 +2071,10 @@ async function sendSuggestion() {
   form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2 && !isUnnamed(l))));
   // Only these become the lines that count; the rest stay Identify's guesses.
   form.append('edited', editedClimbs().join(','));
+  // How the climber drew them (snapped onto another line, say); the server
+  // keeps only claims for lines on the photo.
+  const how = methodsHeader(cur.id, { lines: lines() })['x-line-methods'];
+  if (how) form.append('methods', how);
   form.append('photo', e.blob, 'photo.jpg');
   $('save').disabled = true;
   hint('Sending…');
@@ -1924,9 +2107,12 @@ async function sendSuggestion() {
 
 wire();
 if (SUGGEST) {
-  $('consent-tick').onchange = (e) => { $('consent-send').disabled = !e.target.checked; };
+  // Both boxes: keeping the photo, and the licence for the lines.
+  const ticked = () => $('consent-tick').checked && $('licence-tick').checked;
+  $('consent-tick').onchange = () => { $('consent-send').disabled = !ticked(); };
+  $('licence-tick').onchange = () => { $('consent-send').disabled = !ticked(); };
   $('consent-cancel').onclick = () => { $('consent').hidden = true; };
-  $('consent-send').onclick = () => { if ($('consent-tick').checked) sendSuggestion(); };
+  $('consent-send').onclick = () => { if (ticked()) sendSuggestion(); };
   startSuggest();
 } else {
   // ?photo=<id> opens that photo (the Reports page links here).

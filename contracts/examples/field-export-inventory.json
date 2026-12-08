@@ -16,6 +16,8 @@
       "accuracyMeters": 12.5,
       "fixAgeMillis": 1800,
       "headingDegrees": 97.5,
+      "pitchDegrees": 104.0,
+      "rollDegrees": -2.5,
       "shotType": "wide",
       "targets": [
         { "uuid": "2a82b15c-6cae-57d6-a74f-d83fd841eac0", "type": "area", "name": "4. Flatiron" },
@@ -34,6 +36,19 @@
       "fixAgeMillis": null,
       "headingDegrees": null,
       "shotType": null,
+      "targets": []
+    },
+    {
+      "fileName": "2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228400000.jpg",
+      "localPath": "photos/2a82b15c-6cae-57d6-a74f-d83fd841eac0_1796228400000.jpg",
+      "capturedAtMillis": 1796228400000,
+      "capturedAt": "2026-12-02T16:20:00Z",
+      "lat": 43.41362,
+      "lng": -89.7124,
+      "accuracyMeters": 20.0,
+      "fixAgeMillis": 900,
+      "headingDegrees": 101.0,
+      "shotType": "base",
       "targets": []
     }
   ],

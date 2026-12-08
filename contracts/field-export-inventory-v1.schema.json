@@ -25,6 +25,8 @@
     "lat": { "type": ["number", "null"], "minimum": -90, "maximum": 90 },
     "lng": { "type": ["number", "null"], "minimum": -180, "maximum": 180 },
     "heading": { "type": ["number", "null"], "minimum": 0, "maximum": 360 },
+    "pitch": { "type": ["number", "null"], "minimum": -180, "maximum": 180 },
+    "roll": { "type": ["number", "null"], "minimum": -90, "maximum": 90 },
     "target": {
       "type": "object",
       "required": ["uuid", "type", "name"],
@@ -47,6 +49,8 @@
         "accuracyMeters": { "type": ["number", "null"], "minimum": 0 },
         "fixAgeMillis": { "type": ["integer", "null"], "minimum": 0 },
         "headingDegrees": { "$ref": "#/$defs/heading" },
+        "pitchDegrees": { "$ref": "#/$defs/pitch" },
+        "rollDegrees": { "$ref": "#/$defs/roll" },
         "shotType": { "enum": ["wide", "base", "up", "test", null] },
         "targets": { "type": "array", "items": { "$ref": "#/$defs/target" } }
       }

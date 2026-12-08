@@ -97,6 +97,11 @@
         <option value="lower_off">lower off</option><option value="continues">continues</option>
       </select></label>
       <label>Note <input id="note" type="text"></label>
+      <div id="line-check" class="row desk-only">
+        <small id="check-state"></small>
+        <button id="check-line" type="button" title="You're at the base and this line is right">Checked at the crag today</button>
+        <button id="uncheck-line" type="button" class="link" hidden>Clear check</button>
+      </div>
       <button id="delete-line" class="danger">Delete line</button>
     </div>
     <label class="row desk-only"><input id="role-test" type="checkbox"> Test photo (held out, its lines score the matcher)</label>
@@ -110,6 +115,12 @@
       <p class="muted">Each save keeps the version it replaced. Pick one to put its lines back, then Save to restore it, or Undo.</p>
       <ol id="history-list"></ol>
       <p id="history-more" class="muted" hidden>Older versions are kept too; only the newest are listed.</p>
+    </details>
+
+    <details class="desk-only" id="gold">
+      <summary>Gold test set</summary>
+      <p class="muted">Test photos are kept out of matching; the lines you draw on them by hand score how well ClimbID does. Aim for <span id="gold-per-area">2</span> per formation. Mark one with "Test photo" above, or pick Test when taking it.</p>
+      <ul id="gold-list"></ul>
     </details>
 
     <div class="desk-only" id="finder">
@@ -134,6 +145,12 @@
       <summary>Climb not in OpenBeta</summary>
       <input id="local-name" type="text" placeholder="Climb name">
       <button id="local-add">Add as local climb</button>
+    </details>
+    <details class="desk-only" id="aliases">
+      <summary>Local climbs now in OpenBeta</summary>
+      <p class="muted">When OpenBeta lists a climb you added as local, link the two: its lines move to the OpenBeta climb on that crag, with the old versions kept.</p>
+      <ul id="alias-list"></ul>
+      <p id="alias-status" class="muted" role="status"></p>
     </details>
 
     <h2>Check</h2>
@@ -171,6 +188,7 @@
       It becomes a reference photo: crag admins see it, and Identify uses it to recognise this wall for everyone.</p>
     <p id="consent-review">A crag admin reviews it first. If they turn it down, the photo is deleted.</p>
     <label><input id="consent-tick" type="checkbox"> Keep my photo on ClimbID as a reference photo.</label>
+    <label><input id="licence-tick" type="checkbox"> ClimbID may use, change and share the lines I draw, free and forever, including in paid features and in open data such as OpenBeta. My photo stays inside ClimbID. I keep my own rights to my lines too.</label>
     <div class="buttons">
       <button id="consent-cancel" type="button">Cancel</button>
       <button id="consent-send" type="button" class="primary" disabled>Send</button>

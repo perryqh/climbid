@@ -591,6 +591,8 @@ pub struct Forgotten {
     pub report_photos: usize,
     /// Lines on reference photos that no longer name the account.
     pub lines: usize,
+    /// Lines checked at the crag that no longer name the account.
+    pub checks: usize,
     /// Sessions ended, on every device.
     pub sessions: usize,
 }
@@ -607,6 +609,8 @@ pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
     }
     if let Some(d) = &st.desk {
         f.lines = d.store().forget_author(email)?;
+        f.checks = d.store().forget_checker(email)?;
+        d.store().forget_alias_author(email)?;
     }
     if let Some((_, accounts)) = &st.sign_in {
         f.sessions = accounts.forget(email)?;
@@ -632,8 +636,8 @@ async fn delete_me(
     // No address in the log: that's the point.
     eprintln!(
         "web: deleted an account's data ({} suggestion(s), {} report(s), {} report photo(s), \
-         {} line(s), {} session(s))",
-        f.suggestions, f.reports, f.report_photos, f.lines, f.sessions
+         {} line(s), {} check(s), {} session(s))",
+        f.suggestions, f.reports, f.report_photos, f.lines, f.checks, f.sessions
     );
     let mut r = Json(f).into_response();
     r.headers_mut().insert(header::SET_COOKIE, cookie(w, "", 0));
@@ -719,6 +723,8 @@ async fn save_capture(
             "accuracy_m" => c.accuracy_m = Some(num("accuracy_m")?),
             "fix_age_ms" => c.fix_age_ms = Some(int("fix_age_ms")?),
             "heading_deg" => c.heading_deg = Some(num("heading_deg")?),
+            "pitch_deg" => c.pitch_deg = Some(num("pitch_deg")?),
+            "roll_deg" => c.roll_deg = Some(num("roll_deg")?),
             "shot_type" if !text.is_empty() => c.shot_type = Some(text.to_string()),
             "targets" if !text.is_empty() => {
                 c.targets = serde_json::from_str(text)
@@ -3107,6 +3113,8 @@ pub(crate) mod tests {
             ("accuracy_m", "9".to_string()),
             ("fix_age_ms", "1200".to_string()),
             ("heading_deg", "250".to_string()),
+            ("pitch_deg", "118.5".to_string()),
+            ("roll_deg", "-4".to_string()),
             ("shot_type", "base".to_string()),
             (
                 "targets",
@@ -3193,6 +3201,15 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(img.len(), String::from_utf8_lossy(&photo).len());
         assert_eq!(captured(&d), std::slice::from_ref(&id));
+        // The phone's tilt is kept beside its heading, as it can't be added later.
+        let cap = climbid_engine_topo::folder::Folder::open(&d.captures)
+            .unwrap()
+            .photos[&id]
+            .capture
+            .clone()
+            .unwrap();
+        assert_eq!(cap.heading_deg, Some(250.0));
+        assert_eq!((cap.pitch_deg, cap.roll_deg), (Some(118.5), Some(-4.0)));
 
         // The page retries after a dropped connection: same answer, nothing new.
         let (s, _, body) = send(
@@ -3212,6 +3229,71 @@ pub(crate) mod tests {
             [id.clone(), "wall".to_string()]
         );
         assert_eq!(captured(&d), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_photo_shot_as_a_test_is_held_out_and_lends_no_lines() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let mut fs = capture_fields(millis);
+        fs.retain(|(n, _)| *n != "shot_type");
+        fs.push(("shot_type", "test".to_string()));
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(7)), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        // The desk's template already says test.
+        let path = format!("/desk/api/photos/{id}/annotation");
+        let (_, _, body) = send(&d.app, get(&path, Some(&c))).await;
+        let mut sc = json(&body)["sidecar"].clone();
+        assert_eq!(sc["photo"]["role"], "test");
+        // Drawn by hand and saved: it stays out of the index (Identify never
+        // matches it), so it can score lines honestly.
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": "local:pedestal-crack", "climb_name": "Pedestal Crack",
+            "points": [[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]
+        }]);
+        let req = Request::put(path.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &c)
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::from(sc.to_string()))
+            .unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert!(s.is_success(), "{s}: {body}");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let ids: Vec<String> = d
+            .server
+            .index
+            .read()
+            .unwrap()
+            .references
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        assert!(!ids.contains(&id), "{ids:?}");
+        // The gold summary counts it.
+        let (s, _, body) = send(&d.app, get("/desk/api/gold", Some(&c))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let areas = json(&body)["areas"].clone();
+        let mine = areas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["area_uuid"] == AREA)
+            .unwrap();
+        assert_eq!(mine["gold_photos"], 1);
+        assert_eq!(mine["gold_lines"], 1);
+        // And the gold summary is for editors only.
+        let friend = signed_in(&d.app, FRIEND).await;
+        let (s, _, _) = send(&d.app, get("/desk/api/gold", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, _) = send(&d.app, get("/desk/api/gold", None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -3369,6 +3451,11 @@ pub(crate) mod tests {
                 good.clone(),
                 with("heading_deg", "400"),
             ),
+            ("pitch out of range", good.clone(), with("pitch_deg", "181")),
+            ("pitch not a number", good.clone(), with("pitch_deg", "up")),
+            ("pitch nan", good.clone(), with("pitch_deg", "NaN")),
+            ("roll out of range", good.clone(), with("roll_deg", "-95")),
+            ("roll not a number", good.clone(), with("roll_deg", "")),
             ("shot type", good.clone(), with("shot_type", "selfie")),
             ("targets not json", good.clone(), with("targets", "[{")),
             (
@@ -3401,6 +3488,25 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
+
+        // So is no tilt: a phone with no orientation sensor, or a page cached
+        // from before tilt was sent.
+        let mut fs = capture_fields(now - 1_000);
+        fs.retain(|(n, _)| *n != "pitch_deg" && *n != "roll_deg");
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), good.as_deref(), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let cap = climbid_engine_topo::folder::Folder::open(&d.captures)
+            .unwrap()
+            .photos[&id]
+            .capture
+            .clone()
+            .unwrap();
+        assert_eq!((cap.pitch_deg, cap.roll_deg), (None, None));
     }
 
     #[tokio::test]
@@ -3489,6 +3595,8 @@ pub(crate) mod tests {
             "accuracy_m",
             "fix_age_ms",
             "heading_deg",
+            "pitch_deg",
+            "roll_deg",
             "shot_type",
             "targets",
         ] {
@@ -3512,9 +3620,13 @@ pub(crate) mod tests {
         );
         assert!(js.contains(&limit));
         // The shot types offered are ones the server takes.
-        for v in ["wide", "base", "up"] {
-            assert!(html.contains(&format!(r#"value="{v}""#)));
+        for v in ["wide", "base", "up", "test"] {
+            assert!(html.contains(&format!(r#"value="{v}""#)), "{v}");
             assert!(crate::capture::SHOT_TYPES.contains(&v));
+        }
+        // Every shot type the server takes is offered, the gold-set "test" too.
+        for v in crate::capture::SHOT_TYPES {
+            assert!(html.contains(&format!(r#"value="{v}""#)), "{v}");
         }
         // The app's home page offers it to editors only, under Crag tools.
         let (_, _, index) = send(&app, get(APP_HOME, None)).await;
@@ -4065,6 +4177,11 @@ pub(crate) mod tests {
         ];
         if consent {
             fs.push(("consent", "true"));
+            // The page sends the licence with the consent; a test that wants
+            // it missing passes its own "licence" field.
+            if !more.iter().any(|(k, _)| *k == "licence") {
+                fs.push(("licence", crate::suggest::LICENCE_VERSION));
+            }
         }
         fs.extend_from_slice(more);
         let photo = jpeg(seed);
@@ -4349,7 +4466,7 @@ pub(crate) mod tests {
             json(&body),
             serde_json::json!({
                 "suggestions": 1, "reports": 1, "report_photos": 1,
-                "lines": origins().len(), "sessions": 2
+                "lines": origins().len(), "checks": 0, "sessions": 2
             })
         );
         assert!(
@@ -4407,7 +4524,8 @@ pub(crate) mod tests {
         assert_eq!(
             json(&body),
             serde_json::json!({
-                "suggestions": 0, "reports": 0, "report_photos": 0, "lines": 0, "sessions": 1
+                "suggestions": 0, "reports": 0, "report_photos": 0, "lines": 0, "checks": 0,
+                "sessions": 1
             })
         );
     }
@@ -5038,6 +5156,136 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::OK, "{body}");
     }
 
+    fn check_req(cookie: Option<&str>, origin: Option<&str>, method: &str) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri("/desk/api/photos/wall/checks/local:left-crack")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(r#"{"checked_on": "2026-12-01"}"#))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_editors_from_our_origin_check_lines_and_delete_my_data_drops_their_name() {
+        let (d, _) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        draw(&d, &crag, "wall", &[("Left Crack", 0.3)]).await;
+        let store = || d.server.desk.as_ref().unwrap().store();
+        for (what, cookie, origin, want) in [
+            ("signed out", None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                "a regular climber",
+                Some(friend.as_str()),
+                Some(ORIGIN),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no origin",
+                Some(crag.as_str()),
+                None,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "another origin",
+                Some(crag.as_str()),
+                Some(EVIL),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            for m in ["PUT", "DELETE"] {
+                let (s, _, body) = send(&d.app, check_req(cookie, origin, m)).await;
+                assert_eq!(s, want, "{what} {m}: {body}");
+            }
+        }
+        assert!(store().checks_of_photo("wall").unwrap().is_empty());
+
+        // A crag admin at the crag checks it: recorded with their address.
+        let (s, _, body) = send(&d.app, check_req(Some(&crag), Some(ORIGIN), "PUT")).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["by"], CRAG);
+        let (_, _, body) = send(&d.app, get("/desk/api/photos/wall/origins", Some(&crag))).await;
+        assert_eq!(json(&body)[0]["check"]["checked_on"], "2026-12-01");
+
+        // "Delete my data": the check stays, without their name.
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("DELETE", "/web/me", Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["checks"], 1);
+        let checks = store().checks_of_photo("wall").unwrap();
+        assert_eq!(checks["local:left-crack"].by, None);
+        assert_eq!(checks["local:left-crack"].checked_on, "2026-12-01");
+    }
+
+    #[tokio::test]
+    async fn only_editors_from_our_origin_link_local_climbs() {
+        let (d, _) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        let req = |cookie: Option<&str>, origin: Option<&str>, method: &str| {
+            let mut b = Request::builder()
+                .method(method)
+                .uri("/desk/api/aliases/local:left-crack")
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            if let Some(o) = origin {
+                b = b.header(header::ORIGIN, o);
+            }
+            b.body(Body::from(r#"{"climb_uuid": "x"}"#)).unwrap()
+        };
+        for (what, cookie, origin, want) in [
+            ("signed out", None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                "a regular climber",
+                Some(friend.as_str()),
+                Some(ORIGIN),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no origin",
+                Some(crag.as_str()),
+                None,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "another origin",
+                Some(crag.as_str()),
+                Some(EVIL),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            for m in ["PUT", "DELETE"] {
+                let (s, _, body) = send(&d.app, req(cookie, origin, m)).await;
+                assert_eq!(s, want, "{what} {m}: {body}");
+            }
+        }
+        let (s, _, _) = send(&d.app, get("/desk/api/aliases", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, body) = send(&d.app, get("/desk/api/aliases", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(
+            d.server
+                .desk
+                .as_ref()
+                .unwrap()
+                .store()
+                .aliases()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     fn saved_lines(d: &Desk, id: &str) -> Vec<(String, Vec<[f64; 2]>)> {
         let text = crate::desk::testdb::text(&d.annotations, id);
         climbid_engine_topo::format::Sidecar::from_json(&text)
@@ -5554,6 +5802,7 @@ pub(crate) mod tests {
             ("lines", LINE),
             ("area_uuid", area),
             ("consent", "true"),
+            ("licence", crate::suggest::LICENCE_VERSION),
         ];
         let photo = jpeg(seed);
         let (ct, body) = form(Some(&photo), &fs);
@@ -5879,18 +6128,48 @@ pub(crate) mod tests {
                 true,
                 both,
                 7,
-                &[("edited", "local:left-crack,local:not-on-the-photo")],
+                &[
+                    ("edited", "local:left-crack,local:not-on-the-photo"),
+                    // Claims for a guess and a climb not on the photo don't count.
+                    (
+                        "methods",
+                        r#"{"local:left-crack": "snapped", "local:right-face": "hand",
+                            "local:not-on-the-photo": "named_by_order"}"#,
+                    ),
+                ],
             ),
         )
         .await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
         let id = json(&body)["id"].as_str().unwrap().to_string();
-        // The review list says which lines the climber changed.
+        // The review list says which lines the climber changed, and how.
         let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
         assert_eq!(
             json(&body)["suggestions"][0]["edited"],
             serde_json::json!(["local:left-crack"])
         );
+        assert_eq!(
+            json(&body)["suggestions"][0]["methods"],
+            serde_json::json!({"local:left-crack": "snapped", "local:right-face": "hand"}),
+            "kept while it waits; a climb not on the photo is dropped"
+        );
+        // Nothing recorded on the photo before approval.
+        let methods = |photo: &str| -> Vec<(String, Option<String>, String)> {
+            let mut v: Vec<_> = d
+                .server
+                .desk
+                .as_ref()
+                .unwrap()
+                .store()
+                .origins_of_photo(photo)
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.climb_uuid, o.method, o.kind))
+                .collect();
+            v.sort();
+            v
+        };
+        assert!(methods(&id).is_empty());
 
         let approve = format!("/web/suggestions/{id}/approve");
         let (s, _, body) = send(
@@ -5913,6 +6192,277 @@ pub(crate) mod tests {
         );
         // The new reference keeps both lines as sent.
         assert_eq!(saved_lines(&d, &id).len(), 2);
+
+        // How each line was made: the climber's fix as they said, Identify's
+        // guess as a guess (whatever the page claimed), the wall's Left Crack
+        // carried by the matcher, and its own Right Face still by hand.
+        let s = |x: &str| x.to_string();
+        assert_eq!(
+            methods(&id),
+            [
+                (s("local:left-crack"), Some(s("snapped")), s("suggested")),
+                (s("local:right-face"), Some(s("guess")), s("identify")),
+            ]
+        );
+        let wall = methods("wall");
+        assert!(
+            wall.contains(&(s("local:left-crack"), Some(s("carried")), s("redrawn"))),
+            "{wall:?}"
+        );
+        assert!(
+            wall.contains(&(s("local:right-face"), Some(s("hand")), s("drawn"))),
+            "{wall:?}"
+        );
+    }
+
+    // ---- The licence for contributed lines ----
+
+    fn grants_of(d: &Desk, id: &str) -> Vec<(String, String)> {
+        d.server.suggestions.clone().unwrap().grants(id).unwrap()
+    }
+
+    #[tokio::test]
+    async fn lines_sent_without_the_licence_are_refused_and_nothing_is_kept() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let before = captured(&d).len();
+        // Missing (an empty field is no field), an old or unknown version, or
+        // a "yes": the climber didn't tick this licence's text.
+        for (i, bad) in ["", "lines-v0", "lines-v2", "yes", "true", "LINES-V1"]
+            .into_iter()
+            .enumerate()
+        {
+            // A regular climber's waiting photo and a crag admin's applied
+            // one both need it, and so do lines named in `edited`.
+            for (who, cookie) in [("friend", &friend), ("crag", &crag)] {
+                for edited in [None, Some("local:left-crack")] {
+                    let client = format!("{who}lic{i:02}{}", u8::from(edited.is_some()));
+                    let mut more = vec![("licence", bad)];
+                    if let Some(e) = edited {
+                        more.push(("edited", e));
+                    }
+                    let (s, _, body) = send(
+                        &d.app,
+                        suggest_req_with(cookie, ORIGIN, &client, true, LINE, 7, &more),
+                    )
+                    .await;
+                    assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?} {who}: {body}");
+                    assert!(body.contains("licence=lines-v1"), "{body}");
+                }
+            }
+        }
+        assert_eq!(files_in(&kept), 0, "no photo kept");
+        assert_eq!(captured(&d).len(), before, "no reference photo added");
+        assert!(index_lines(&d.server).is_empty());
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_licence_grant_is_kept_once_with_the_photo_it_came_with() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let grant = |who: &str| vec![(who.to_string(), "lines-v1".to_string())];
+
+        // Waiting for review: the grant is there from the start.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "licgrant01", true, LINE, 21),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let waiting = json(&body)["id"].as_str().unwrap().to_string();
+        assert_eq!(grants_of(&d, &waiting), grant(FRIEND));
+        // A retry of the same photo records nothing new.
+        let (s, _, _) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "licgrant01", true, LINE, 21),
+        )
+        .await;
+        assert!(s.is_success());
+        assert_eq!(grants_of(&d, &waiting), grant(FRIEND));
+
+        // A crag admin's lines apply at once, with their grant.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&crag, ORIGIN, "licgrant02", true, LINE, 22),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "applied");
+        let applied = json(&body)["id"].as_str().unwrap().to_string();
+        assert_eq!(grants_of(&d, &applied), grant(CRAG));
+
+        // Approving keeps the climber's grant with the lines it covers.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "licgrant03", true, LINE, 23),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let approved = json(&body)["id"].as_str().unwrap().to_string();
+        let (s, _, body) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                &format!("/web/suggestions/{approved}/approve"),
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(grants_of(&d, &approved), grant(FRIEND));
+
+        // Rejected lines are never used, so their grant goes with the photo.
+        let (s, _, _) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                &format!("/web/suggestions/{waiting}/reject"),
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(grants_of(&d, &waiting).is_empty());
+        assert_eq!(files_in(&kept), 0);
+    }
+
+    #[tokio::test]
+    async fn a_new_view_with_only_identifys_lines_needs_no_licence() {
+        let (d, _) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let mut more = NEW_VIEW.to_vec();
+        more.push(("licence", ""));
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(&friend, ORIGIN, "licview01", true, LINE, 31, &more),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        assert!(grants_of(&d, &id).is_empty(), "nothing of theirs to grant");
+        // A new view that does change a line is the climber's line again.
+        let more = [
+            ("reason", "new_view"),
+            ("answer", "match"),
+            ("edited", "local:left-crack"),
+            ("licence", ""),
+        ];
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(&friend, ORIGIN, "licview02", true, LINE, 32, &more),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_suggest_page_shows_the_licence_text_word_for_word() {
+        let (d, _) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let (s, _, body) = send(&d.app, get("/suggest/", Some(&friend))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            body.contains(crate::suggest::LICENCE_TEXT),
+            "page text and LICENCE_TEXT differ"
+        );
+        assert!(body.contains(r#"id="licence-tick""#));
+        let js = include_str!("../web/desk.js");
+        assert!(js.contains(&format!(
+            "const LICENCE_VERSION = '{}';",
+            crate::suggest::LICENCE_VERSION
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_suggestion_with_bad_line_methods_is_refused_and_keeps_nothing() {
+        let (d, kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        for (i, bad) in [
+            "snapped",
+            r#"{"local:left-crack": "carried"}"#,
+            r#"{"local:left-crack": "guess"}"#,
+            r#"{"local:left-crack": "magic"}"#,
+            r#"["hand"]"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let client = format!("badmeth{i:03}");
+            let (s, _, body) = send(
+                &d.app,
+                suggest_req_with(&friend, ORIGIN, &client, true, LINE, 7, &[("methods", bad)]),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {body}");
+            assert!(
+                json(&body)["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("methods:"),
+                "{body}"
+            );
+        }
+        assert_eq!(files_in(&kept), 0, "no photo kept");
+        let crag = signed_in(&d.app, CRAG).await;
+        let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
+        assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_crag_admins_own_lines_record_their_methods_at_once() {
+        let (d, _) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req_with(
+                &crag,
+                ORIGIN,
+                "cragmeth01",
+                true,
+                LINE,
+                7,
+                &[("methods", r#"{"local:left-crack": "manual_aligned"}"#)],
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(json(&body)["state"], "applied");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let rows = d
+            .server
+            .desk
+            .as_ref()
+            .unwrap()
+            .store()
+            .origins_of_photo(&id)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].method.as_deref(), Some("manual_aligned"));
+        // With no methods sent, a line the climber drew is by hand.
+        let (s, _, body) = send(
+            &d.app,
+            suggest_req(&crag, ORIGIN, "cragmeth02", true, LINE, 8),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let rows = d
+            .server
+            .desk
+            .as_ref()
+            .unwrap()
+            .store()
+            .origins_of_photo(&id)
+            .unwrap();
+        assert_eq!(rows[0].method.as_deref(), Some("hand"));
     }
 
     // ---- The daily digest ----

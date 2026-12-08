@@ -127,6 +127,14 @@ jobs:
         run: node crates/server/web/tests/desk_versions.cjs
       - name: Desk save errors, unsaved marks, drafts and Save all tests
         run: node crates/server/web/tests/desk_save.cjs
+      - name: Desk records how each line was made
+        run: node crates/server/web/tests/desk_methods.cjs
+      - name: Desk lines checked at the crag
+        run: node crates/server/web/tests/desk_checks.cjs
+      - name: Desk gold test set panel
+        run: node crates/server/web/tests/desk_gold.cjs
+      - name: Desk links local climbs to OpenBeta
+        run: node crates/server/web/tests/desk_aliases.cjs
       - name: Desk walk to the next climb with no line tests
         run: node crates/server/web/tests/desk_walk.cjs
       - name: Desk name unnamed lines by left-to-right order tests
@@ -151,6 +159,8 @@ jobs:
         run: node crates/server/web/tests/coverage_health.cjs
       - name: Capture upload queue on a weak signal
         run: node crates/server/web/tests/capture_queue.cjs
+      - name: Capture records the phone's tilt
+        run: node crates/server/web/tests/capture_tilt.cjs
       - name: Capture photos uploaded in the background
         run: node crates/server/web/tests/capture_background.cjs
       - name: Capture notes and voice clips
