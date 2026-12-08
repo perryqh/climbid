@@ -122,6 +122,12 @@ async function notesWaitForTheirPhotoAndSurviveAReload(browser) {
   server.online = false;
   await page.waitForFunction(() => document.getElementById('queue').innerText.includes('big roof right of the gully'));
   assert.match(await queueText(page), /▶ 0:\d\d/);
+  // A redraw (a retry tick, signal coming back) never leaves the list empty
+  // while it reads the queue, and two at once don't double the rows.
+  const during = await page.evaluate(() => { render(); render(); return document.getElementById('queue').innerText; });
+  assert.match(during, /big roof right of the gully/);
+  await page.evaluate(() => Promise.all([render(), render()]));
+  assert.equal(await page.locator('#queue > li').count(), 2, 'two photos, two rows');
 
   // Signal back: photos go first, then the note and the clip, for the right photo.
   server.online = true;

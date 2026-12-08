@@ -654,7 +654,10 @@ async function render(opening = false) {
   last.hidden = !lastPhotoId;
   if (lastPhotoId) last.append("Last photo: ", noteControls(lastPhotoId, true));
   const list = document.getElementById("queue");
-  list.replaceChildren();
+  // Built off-screen and swapped in at once: clearing the list before the await
+  // left it empty while a render was in flight, and two renders at once could
+  // both append their items.
+  const rows = [];
   const items = await queue.all();
   for (const item of items) {
     const li = document.createElement("li");
@@ -678,14 +681,15 @@ async function render(opening = false) {
     });
     li.append(" ", drop);
     if (!item.error && item.id !== lastPhotoId) li.append(noteControls(item.id));
-    list.append(li);
+    rows.push(li);
   }
   for (const id of saved) {
     const li = document.createElement("li");
     li.textContent = `Saved ${id}`;
     if (id !== lastPhotoId) li.append(noteControls(id));
-    list.append(li);
+    rows.push(li);
   }
+  list.replaceChildren(...rows);
   renderStatus(items.filter((i) => !i.error).length);
 }
 
