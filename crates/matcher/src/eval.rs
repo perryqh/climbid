@@ -1,13 +1,17 @@
 //! Hold-one-out test of line transfer: for every pair of annotated photos that
 //! share a climb, project the climb's line from one onto the other and compare
 //! it with the line drawn there by hand.
+//!
+//! With `gold`, only the honest test: lines from reference photos projected
+//! onto held-out test photos, scored against the test photo's lines a person
+//! drew (docs/gold-set.md). Carried or guessed lines on a test photo don't count.
 
 use crate::matcher::Extracted;
 use crate::transfer::{PairGeometry, Params, Projected, Tier, line_error, project_line, to_px};
 use anyhow::{Context, Result};
 use climbid_engine_topo::folder::Folder;
-use climbid_engine_topo::format::Sidecar;
-use climbid_engine_topo::store::Store;
+use climbid_engine_topo::format::{Role, Sidecar};
+use climbid_engine_topo::store::{Origin, Store};
 use image::{Rgb, RgbImage};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -44,12 +48,37 @@ pub struct PairResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
+    /// Only references onto test photos, scored on lines a person drew.
+    pub gold: bool,
     pub photos: usize,
     pub pairs: Vec<PairResult>,
     pub lines: Vec<LineResult>,
 }
 
-pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Result<Report> {
+/// Whether the pair `from` onto `to` is scored. Without `gold`, every pair.
+pub fn scored_pair(from: &Sidecar, to: &Sidecar, gold: bool) -> bool {
+    !gold || (from.photo.role == Role::Reference && to.photo.role == Role::Test)
+}
+
+/// A test photo's sidecar with only the lines a person drew, by their origins.
+pub fn gold_lines(sidecar: &Sidecar, origins: &[Origin]) -> Sidecar {
+    let mut s = sidecar.clone();
+    s.lines.retain(|l| {
+        origins
+            .iter()
+            .find(|o| o.climb_uuid == l.climb_uuid)
+            .is_none_or(Origin::by_a_person)
+    });
+    s
+}
+
+pub fn run(
+    photos: &Path,
+    annotations: &Path,
+    out: &Path,
+    params: &Params,
+    gold: bool,
+) -> Result<Report> {
     let folder = Folder::open(photos)?;
     std::fs::create_dir_all(out.join("overlays"))
         .with_context(|| format!("creating {}", out.display()))?;
@@ -57,10 +86,15 @@ pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Re
     let store = Store::open_any(annotations)?;
     let mut sidecars: BTreeMap<String, Sidecar> = BTreeMap::new();
     for id in folder.photos.keys() {
-        if let Some(s) = store.sidecar(id)?
-            && s.lines.iter().any(|l| l.points.len() >= 2)
-        {
-            sidecars.insert(id.clone(), s);
+        if let Some(s) = store.sidecar(id)? {
+            let s = if gold && s.photo.role == Role::Test {
+                gold_lines(&s, &store.origins_of_photo(id)?)
+            } else {
+                s
+            };
+            if s.lines.iter().any(|l| l.points.len() >= 2) {
+                sidecars.insert(id.clone(), s);
+            }
         }
     }
     eprintln!("{} annotated photos; extracting features", sidecars.len());
@@ -75,7 +109,7 @@ pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Re
     let mut lines = Vec::new();
     for (a_id, a) in &sidecars {
         for (b_id, b) in &sidecars {
-            if a_id == b_id {
+            if a_id == b_id || !scored_pair(a, b, gold) {
                 continue;
             }
             let shared: Vec<_> = a
@@ -156,6 +190,7 @@ pub fn run(photos: &Path, annotations: &Path, out: &Path, params: &Params) -> Re
         }
     }
     let report = Report {
+        gold,
         photos: sidecars.len(),
         pairs,
         lines,
@@ -193,7 +228,11 @@ fn p90(v: &mut [f64]) -> Option<f64> {
 }
 
 pub fn markdown(r: &Report) -> String {
-    let mut s = String::from("# Line transfer: hold-one-out results\n\n");
+    let mut s = String::from(if r.gold {
+        "# Line transfer: gold test set (references onto held-out test photos)\n\n"
+    } else {
+        "# Line transfer: hold-one-out results\n\n"
+    });
     let same = r.pairs.iter().filter(|p| p.same_rock).count();
     s += &format!(
         "{} annotated photos, {} ordered pairs sharing a climb, {} matched as the same rock.\n\n",
@@ -326,5 +365,76 @@ fn thick_segment(
             r,
             color,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sidecar(role: Role, climbs: &[&str]) -> Sidecar {
+        let lines: Vec<serde_json::Value> = climbs
+            .iter()
+            .map(|c| serde_json::json!({"climb_uuid": c, "climb_name": c, "points": [[0.1, 0.9], [0.2, 0.1]]}))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "schema": "climbid-engine/topo@1",
+            "photo": {"id": "p", "width": 40, "height": 30,
+                      "role": if role == Role::Test { "test" } else { "reference" }},
+            "lines": lines,
+            "updated_at": "2026-12-08T20:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    fn origin(climb: &str, kind: &str, method: Option<&str>) -> Origin {
+        Origin {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            kind: kind.into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: method.map(String::from),
+        }
+    }
+
+    #[test]
+    fn gold_scores_references_onto_test_photos_only() {
+        let r = sidecar(Role::Reference, &["a"]);
+        let t = sidecar(Role::Test, &["a"]);
+        assert!(scored_pair(&r, &t, true));
+        assert!(!scored_pair(&t, &r, true), "a test photo is never a source");
+        assert!(!scored_pair(&r, &r, true));
+        assert!(!scored_pair(&t, &t, true));
+        // Without gold, everything (the old hold-one-out test).
+        for (a, b) in [(&r, &t), (&t, &r), (&r, &r), (&t, &t)] {
+            assert!(scored_pair(a, b, false));
+        }
+    }
+
+    #[test]
+    fn gold_lines_keep_only_what_a_person_drew() {
+        let t = sidecar(
+            Role::Test,
+            &["hand", "snapped", "old", "carried", "guess", "aligned"],
+        );
+        let origins = [
+            origin("hand", "drawn", Some("hand")),
+            origin("snapped", "drawn", Some("snapped")),
+            // "old" has no origin: drawn before origins were kept.
+            origin("carried", "redrawn", Some("carried")),
+            origin("guess", "identify", Some("guess")),
+            origin("aligned", "drawn", Some("manual_aligned")),
+        ];
+        let kept: Vec<String> = gold_lines(&t, &origins)
+            .lines
+            .into_iter()
+            .map(|l| l.climb_uuid)
+            .collect();
+        assert_eq!(kept, ["hand", "snapped", "old"]);
+        assert_eq!(gold_lines(&t, &[]).lines.len(), 6);
     }
 }

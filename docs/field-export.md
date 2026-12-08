@@ -63,10 +63,13 @@ intact (including the camera's own GPS tags and Orientation).
 | `accuracyMeters` | number or null | That fix's horizontal accuracy (68%) |
 | `fixAgeMillis` | integer or null | How old the fix was at capture. Treat fixes older than 20 s as suspect |
 | `headingDegrees` | number or null | Compass heading the phone faced, 0–360, clockwise from north (see `headingReference`) |
+| `pitchDegrees` | number or null | Optional (web capture since 2026-12-08). The phone's front-to-back tilt, DeviceOrientation `beta`, -180 to 180: 90 is upright and facing the horizon in portrait, more than 90 is looking up. Missing or null with no reading |
+| `rollDegrees` | number or null | Optional, as `pitchDegrees`. Side-to-side tilt, DeviceOrientation `gamma`, -90 to 90. In landscape this, not `pitchDegrees`, says how far up the camera points |
 | `shotType` | string or null | `wide`, `base`, `up` (looking up), or `test` (taken the way a climber would, kept for checking matching) |
 | `targets` | array | What the photo shows: `{uuid, type, name}` with `type` `area` or `climb` |
 
-Every field is always present. Photos taken before the app recorded location
+Every field is always present except `pitchDegrees` and `rollDegrees`, which
+were added later (a new optional field doesn't change `formatVersion`). Photos taken before the app recorded location
 (Room schema v6) have `null` for `lat` through `shotType`.
 
 `targets` are OpenBeta UUIDs from the pack's `area` and `climb` tables, in the
@@ -102,6 +105,10 @@ read `headingReference`.
 - The heading comes from the rotation sensor read once when the camera opens,
   relative to magnetic north. It is most reliable with the phone held flat;
   with the phone upright to take a photo it can be off. Treat it as a hint.
+- The web capture page reads heading, pitch and roll from the last reading
+  before the camera app covered the page, which is roughly when the shutter
+  was ready. Steep looking-up shots squash the tops of carried lines; the tilt
+  is kept so a later fix can correct for it.
 - Phone GPS under the East Bluff cliffs is often off by tens of meters, and
   sometimes by kilometers. Use `accuracyMeters` and `fixAgeMillis`, and don't
   rely on the location alone.

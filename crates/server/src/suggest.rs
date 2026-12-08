@@ -14,6 +14,12 @@
 //! folder (`<keep-dir>/suggestions/`); a server without one takes suggestions
 //! from editors only. A rejected suggestion's photo is deleted.
 //!
+//! Licence: lines a climber drew or changed come with a grant to ClimbID
+//! ([`LICENCE_TEXT`]), ticked on the page and sent as `licence=<LICENCE_VERSION>`.
+//! The server refuses drawn lines without it and records each grant (photo,
+//! person, version, time) in `licence_grants`. A new view with only
+//! Identify's own lines (`edited` empty) has no lines of the climber's, so no grant.
+//!
 //! Routes:
 //! - `GET /suggest/` (anyone signed in): the page. It reads the photo and the answer
 //!   from the phone's identify history, so nothing is uploaded until Send.
@@ -42,6 +48,7 @@ use climbid_engine_topo::validate::{self, Issue};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -124,6 +131,10 @@ pub struct Suggestion {
     /// own guesses, kept on the photo but never spread as canonical. None: a
     /// suggestion from before this was recorded, where every line counts.
     pub edited: Option<Vec<String>>,
+    /// How the climber made each line they drew, by climb uuid, when the page
+    /// said (see `store::CLIENT_LINE_METHODS`). Recorded on approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub methods: BTreeMap<String, String>,
     /// Why it was sent, when the page says: `new_view` is a photo Identify matched
     /// only just (a new angle or new light), offered as a reference photo with
     /// Identify's own lines on it.
@@ -143,8 +154,18 @@ struct Pending {
     capture: NewCapture,
     lines: Vec<Line>,
     edited: Option<Vec<String>>,
+    methods: BTreeMap<String, String>,
     suggester: String,
 }
+
+/// The licence a climber grants for lines they draw, as the page shows it.
+/// The pages carry this exact text (tests check), so change both together and
+/// bump [`LICENCE_VERSION`]: a grant is to the text of its version.
+pub const LICENCE_TEXT: &str = "ClimbID may use, change and share the lines I draw, free and forever, \
+     including in paid features and in open data such as OpenBeta. My photo stays inside ClimbID. \
+     I keep my own rights to my lines too.";
+/// Names [`LICENCE_TEXT`] in each grant. Earlier versions' texts stay in git.
+pub const LICENCE_VERSION: &str = "lines-v1";
 
 fn now_unix() -> i64 {
     SystemTime::now()
@@ -187,6 +208,24 @@ impl Suggestions {
         if !has_reason {
             conn.execute_batch("ALTER TABLE suggestions ADD COLUMN reason TEXT;")?;
         }
+        // Added later: how each line was made (JSON object), when the page said.
+        let has_methods = conn
+            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'methods'")?
+            .exists([])?;
+        if !has_methods {
+            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN methods TEXT;")?;
+        }
+        // Added later: each climber's licence for the lines they sent with a
+        // photo, kept after the suggestion is decided.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS licence_grants (
+               photo_id   TEXT NOT NULL,
+               email      TEXT NOT NULL,
+               licence    TEXT NOT NULL,
+               at_unix    INTEGER NOT NULL,
+               PRIMARY KEY (photo_id, email)
+             );",
+        )?;
         // A claim left behind by a restart mid-approval: waiting again. Applying
         // is safe to repeat (the photo is saved by content, the lines replaced).
         conn.execute(
@@ -242,8 +281,9 @@ impl Suggestions {
         std::fs::rename(&tmp, &path)?;
         conn.execute(
             "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
-                                      capture, width, height, lines, state, edited, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)",
+                                      capture, width, height, lines, state, edited, reason,
+                                      methods)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13)",
             params![
                 s.id,
                 s.created_unix,
@@ -257,6 +297,9 @@ impl Suggestions {
                 serde_json::to_string(&s.lines)?,
                 s.edited.as_ref().map(serde_json::to_string).transpose()?,
                 s.reason,
+                (!s.methods.is_empty())
+                    .then(|| serde_json::to_string(&s.methods))
+                    .transpose()?,
             ],
         )?;
         Ok(Added::New)
@@ -267,7 +310,7 @@ impl Suggestions {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
-                    lines, state, decided_unix, decided_by, capture, edited, reason
+                    lines, state, decided_unix, decided_by, capture, edited, reason, methods
              FROM suggestions WHERE ?1 OR state = 'pending'
              ORDER BY created_unix DESC, rowid DESC LIMIT 200",
         )?;
@@ -275,6 +318,7 @@ impl Suggestions {
             let lines: String = r.get(8)?;
             let capture: String = r.get(12)?;
             let edited: Option<String> = r.get(13)?;
+            let methods: Option<String> = r.get(15)?;
             let gps = serde_json::from_str::<NewCapture>(&capture)
                 .ok()
                 .and_then(|c| c.lat.zip(c.lng))
@@ -292,6 +336,9 @@ impl Suggestions {
                 height: r.get(7)?,
                 lines: serde_json::from_str(&lines).unwrap_or_default(),
                 edited: edited.and_then(|e| serde_json::from_str(&e).ok()),
+                methods: methods
+                    .and_then(|m| serde_json::from_str(&m).ok())
+                    .unwrap_or_default(),
                 reason: r.get(14)?,
                 state: r.get(9)?,
                 decided_unix: r.get(10)?,
@@ -304,22 +351,27 @@ impl Suggestions {
     /// A pending suggestion's capture details and lines (also while it's being
     /// approved, so a second decision gets a conflict rather than "not found").
     fn pending(&self, id: &str) -> Result<Option<Pending>> {
-        let row: Option<(String, String, Option<String>, String)> = self
+        type Row = (String, String, Option<String>, String, Option<String>);
+        let row: Option<Row> = self
             .conn()
             .query_row(
-                "SELECT capture, lines, edited, suggester FROM suggestions
+                "SELECT capture, lines, edited, suggester, methods FROM suggestions
                  WHERE id = ?1 AND state IN ('pending', 'applying')",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((capture, lines, edited, suggester)) = row else {
+        let Some((capture, lines, edited, suggester, methods)) = row else {
             return Ok(None);
         };
         Ok(Some(Pending {
             capture: serde_json::from_str(&capture)?,
             lines: serde_json::from_str(&lines)?,
             edited: edited.map(|e| serde_json::from_str(&e)).transpose()?,
+            methods: methods
+                .map(|m| serde_json::from_str(&m))
+                .transpose()?
+                .unwrap_or_default(),
             suggester,
         }))
     }
@@ -372,7 +424,42 @@ impl Suggestions {
             "UPDATE suggestions SET suggester = ?2 WHERE suggester = ?1",
             params![email, crate::auth::DELETED_ACCOUNT],
         )?;
+        // A grant for lines still in use stays (it was given for good); it
+        // just no longer names them. One for a deleted pending photo goes.
+        for id in &pending {
+            conn.execute(
+                "DELETE FROM licence_grants WHERE photo_id = ?1 AND email = ?2",
+                params![id, email],
+            )?;
+        }
+        conn.execute(
+            "UPDATE OR REPLACE licence_grants SET email = ?2 WHERE email = ?1",
+            params![email, crate::auth::DELETED_ACCOUNT],
+        )?;
         Ok(pending.len())
+    }
+
+    /// Records `email`'s grant of `licence` for the lines sent with photo `id`.
+    /// A retry of the same photo keeps the first grant's time.
+    pub fn grant(&self, id: &str, email: &str, licence: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO licence_grants (photo_id, email, licence, at_unix)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, email, licence, now_unix()],
+        )?;
+        Ok(())
+    }
+
+    /// The grants for photo `id`'s lines: (email, licence).
+    pub fn grants(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(
+            "SELECT email, licence FROM licence_grants WHERE photo_id = ?1 ORDER BY email",
+        )?;
+        let rows = q
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// Claims a pending suggestion for approval, so nobody else can approve or
@@ -407,7 +494,13 @@ impl Suggestions {
     /// Rejects a pending suggestion and deletes its photo. False when it isn't
     /// pending, including while someone is approving it.
     fn reject(&self, id: &str, by: &str) -> Result<bool> {
-        self.decide_from(id, by, "rejected", "pending")
+        let done = self.decide_from(id, by, "rejected", "pending")?;
+        if done {
+            // Its lines are never used, so the grant for them goes with the photo.
+            self.conn()
+                .execute("DELETE FROM licence_grants WHERE photo_id = ?1", [id])?;
+        }
+        Ok(done)
     }
 
     /// Records the decision and deletes the pending photo.
@@ -528,6 +621,10 @@ struct Form {
     lines: Option<Vec<Line>>,
     /// Climbs the climber drew or changed, comma separated. Absent: all of them.
     edited: Option<Vec<String>>,
+    /// How the climber made each line: `{"<climb uuid>": "snapped"}`.
+    methods: BTreeMap<String, String>,
+    /// The licence version the climber ticked for their lines.
+    licence: Option<String>,
     /// `new_view`: Identify matched the photo only just, and the page offered it
     /// as a reference photo with Identify's lines.
     reason: Option<String>,
@@ -601,6 +698,11 @@ async fn create(
                         .collect(),
                 );
             }
+            "licence" if !t.is_empty() => f.licence = Some(t.to_string()),
+            "methods" => {
+                f.methods = crate::desk::line_methods(t)
+                    .map_err(|e| ApiError::bad_request(format!("methods: {e}")))?;
+            }
             "lines" => {
                 f.lines = Some(
                     serde_json::from_str(t)
@@ -618,12 +720,27 @@ async fn create(
     }
     let photo = photo.ok_or_else(|| ApiError::bad_request("no photo part"))?;
     let lines = f.lines.take().unwrap_or_default();
+    // Only climbs that are on the photo can have a method.
+    let methods: BTreeMap<String, String> = std::mem::take(&mut f.methods)
+        .into_iter()
+        .filter(|(c, _)| lines.iter().any(|l| &l.climb_uuid == c))
+        .collect();
     // Only climbs that are on the photo count as edited.
     let edited: Option<Vec<String>> = f.edited.take().map(|e| {
         e.into_iter()
             .filter(|c| lines.iter().any(|l| &l.climb_uuid == c))
             .collect()
     });
+    // Lines the climber drew come with their licence. With no `edited` list
+    // (older pages) every line counts as theirs; a new view with only
+    // Identify's lines has none.
+    let theirs_drawn =
+        edited.as_ref().is_none_or(|e| !e.is_empty()) && lines.iter().any(|l| l.points.len() >= 2);
+    if theirs_drawn && f.licence.as_deref() != Some(LICENCE_VERSION) {
+        return Err(ApiError::bad_request(format!(
+            "lines you drew need the licence grant: tick it and send licence={LICENCE_VERSION}"
+        )));
+    }
     if lines.len() > MAX_LINES || lines.iter().any(|l| l.points.len() > MAX_POINTS) {
         return Err(ApiError::bad_request(format!(
             "at most {MAX_LINES} lines of {MAX_POINTS} points"
@@ -712,9 +829,19 @@ async fn create(
             "this server can't keep photos, so it takes lines from this crag's admins only",
         ));
     }
+    // Recorded once the photo and its lines are kept, not before.
+    let grant = |suggestions: &Suggestions| -> Result<(), ApiError> {
+        if theirs_drawn {
+            suggestions
+                .grant(&id, &who.email, LICENCE_VERSION)
+                .map_err(ApiError::internal)?;
+        }
+        Ok(())
+    };
     if theirs {
-        let record = origins(&id, &lines, edited.as_deref(), &who.email, None);
+        let record = origins(&id, &lines, edited.as_deref(), &methods, &who.email, None);
         let issues = apply(&st, f.capture, photo, lines).await?;
+        grant(suggestions)?;
         record_origins(&st, &record);
         spread_edited(&st, &id, edited);
         eprintln!(
@@ -747,6 +874,7 @@ async fn create(
         height: facts.height,
         lines,
         edited,
+        methods,
         reason: f.reason,
         state: "pending".into(),
         decided_unix: None,
@@ -764,6 +892,7 @@ async fn create(
             return Err(ApiError::too_many_pending(MAX_PENDING_PER_ACCOUNT));
         }
     };
+    grant(suggestions)?;
     eprintln!(
         "suggest {id}: pending review (new: {created}){}",
         if s.reason.is_some() {
@@ -835,6 +964,7 @@ fn origins(
     id: &str,
     lines: &[Line],
     edited: Option<&[String]>,
+    methods: &BTreeMap<String, String>,
     by: &str,
     approved_by: Option<&str>,
 ) -> Vec<Origin> {
@@ -842,20 +972,23 @@ fn origins(
     lines
         .iter()
         .filter(|l| l.points.len() >= 2)
-        .map(|l| Origin {
-            photo_id: id.to_string(),
-            climb_uuid: l.climb_uuid.clone(),
-            kind: if edited.is_none_or(|e| e.contains(&l.climb_uuid)) {
-                "suggested"
-            } else {
-                "identify"
+        .map(|l| {
+            let theirs = edited.is_none_or(|e| e.contains(&l.climb_uuid));
+            Origin {
+                photo_id: id.to_string(),
+                climb_uuid: l.climb_uuid.clone(),
+                kind: if theirs { "suggested" } else { "identify" }.into(),
+                from_photo: None,
+                by: Some(by.to_string()),
+                approved_by: approved_by.map(String::from),
+                at: at.clone(),
+                seq: 0,
+                method: Some(if theirs {
+                    crate::desk::method_of(methods, &l.climb_uuid)
+                } else {
+                    "guess".into()
+                }),
             }
-            .into(),
-            from_photo: None,
-            by: Some(by.to_string()),
-            approved_by: approved_by.map(String::from),
-            at: at.clone(),
-            seq: 0,
         })
         .collect()
 }
@@ -1033,6 +1166,8 @@ fn spread_now(
         approved_by: None,
         at: folder::now_rfc3339(),
         seq: 0,
+        // Only a line that moved has a new method; one that stayed keeps its own.
+        method: (kind == "redrawn").then(|| "carried".to_string()),
     };
     for (photo, carried) in plans {
         let mut here: Vec<Origin> = Vec::new();
@@ -1345,6 +1480,7 @@ async fn approve(
         &id,
         &pending.lines,
         pending.edited.as_deref(),
+        &pending.methods,
         &pending.suggester,
         Some(&by),
     );
@@ -1409,6 +1545,7 @@ mod tests {
             height: 48,
             lines: vec![],
             edited: Some(vec![]),
+            methods: BTreeMap::new(),
             reason: None,
             state: "pending".into(),
             decided_unix: None,
@@ -1802,5 +1939,99 @@ mod tests {
                 .state,
             "approved"
         );
+    }
+
+    #[test]
+    fn deleting_my_data_drops_grants_for_waiting_photos_and_unnames_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Suggestions::open(&dir.path().join("s.db"), Some(dir.path().join("p"))).unwrap();
+        for id in ["a", "b"] {
+            assert_eq!(
+                s.add(&suggestion(id), &capture(), b"\xFF\xD8\xFFa")
+                    .unwrap(),
+                Added::New
+            );
+            s.grant(id, "friend@example.com", LICENCE_VERSION).unwrap();
+        }
+        // A second grant for the same photo by the same person is the same grant.
+        s.grant("a", "friend@example.com", LICENCE_VERSION).unwrap();
+        // Someone else's grant on the same photo is theirs to keep.
+        s.grant("a", "other@example.com", LICENCE_VERSION).unwrap();
+        assert!(s.claim("b", "crag@example.com").unwrap());
+        assert!(s.approved("b", "crag@example.com").unwrap());
+
+        assert_eq!(s.forget("friend@example.com").unwrap(), 1);
+        let pair = |e: &str| (e.to_string(), LICENCE_VERSION.to_string());
+        assert_eq!(s.grants("a").unwrap(), vec![pair("other@example.com")]);
+        // The approved photo's lines are in use, so the grant stays, unnamed.
+        assert_eq!(
+            s.grants("b").unwrap(),
+            vec![pair(crate::auth::DELETED_ACCOUNT)]
+        );
+    }
+
+    #[test]
+    fn line_methods_wait_with_the_suggestion_and_old_rows_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let photos = dir.path().join("p");
+        // The table as it was before methods (edited and reason, no methods).
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE suggestions (
+                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
+                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
+                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
+                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
+                   decided_unix INTEGER, decided_by TEXT, edited TEXT, reason TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO suggestions VALUES ('old', 100, 'friend@example.com', 'r1',
+                 'match', NULL, ?1, 64, 48, '[]', 'pending', NULL, NULL, '[]', NULL)",
+                [serde_json::to_string(&capture()).unwrap()],
+            )
+            .unwrap();
+        }
+        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
+        let mut with = suggestion("with");
+        with.methods = [("local:left-crack".to_string(), "snapped".to_string())].into();
+        s.add(&with, &capture(), b"\xFF\xD8\xFFm").unwrap();
+        s.add(&suggestion("without"), &capture(), b"\xFF\xD8\xFFn")
+            .unwrap();
+        assert_eq!(s.pending("with").unwrap().unwrap().methods, with.methods);
+        assert!(s.pending("without").unwrap().unwrap().methods.is_empty());
+        assert!(s.pending("old").unwrap().unwrap().methods.is_empty());
+        let listed = serde_json::to_value(s.list(true).unwrap()).unwrap();
+        let by_id = |id: &str| {
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            by_id("with")["methods"],
+            serde_json::json!({"local:left-crack": "snapped"})
+        );
+        assert!(by_id("without").get("methods").is_none());
+        assert!(by_id("old").get("methods").is_none());
+        // Stored as NULL, not "{}", when there are none.
+        let raw: Option<String> = s
+            .conn()
+            .query_row(
+                "SELECT methods FROM suggestions WHERE id = 'without'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, None);
+        drop(s);
+        // Opening again doesn't add the column twice.
+        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        assert_eq!(s.pending("with").unwrap().unwrap().methods, with.methods);
     }
 }

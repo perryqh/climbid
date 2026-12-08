@@ -83,6 +83,33 @@ CREATE TABLE IF NOT EXISTS line_origins (
 CREATE INDEX IF NOT EXISTS line_origins_climb ON line_origins(climb_uuid);
 ";
 
+/// How each line was made (see [`LINE_METHODS`]). A column added to
+/// `line_origins` later still, again without a version bump: an older build
+/// names its columns, so it reads and writes the table as before and leaves
+/// this one alone (a line it saves keeps the method recorded before).
+const ORIGIN_METHOD: &str = "ALTER TABLE line_origins ADD COLUMN method TEXT";
+
+/// How a line was made, recorded beside its origin so it can be measured later
+/// which help saves time and which gets lines wrong:
+/// - `hand`: tapped point by point on the desk or the suggest page.
+/// - `snapped`: drawn by hand with at least one point snapped onto another line.
+/// - `named_by_order`: drawn by hand, its climb picked by left-to-right order.
+/// - `manual_aligned`: carried from another photo through points a person matched.
+/// - `carried`: carried from another photo by the matcher.
+/// - `guess`: Identify's guess, left as it was.
+pub const LINE_METHODS: &[&str] = &[
+    "hand",
+    "snapped",
+    "named_by_order",
+    "manual_aligned",
+    "carried",
+    "guess",
+];
+
+/// The methods a page may claim for a line it sends. `carried` and `guess` are
+/// only ever set by the server, from what it did itself.
+pub const CLIENT_LINE_METHODS: &[&str] = &["hand", "snapped", "named_by_order", "manual_aligned"];
+
 /// Notes about a photo, typed or spoken at the crag or on the desk, so it's
 /// clear later which rock it shows. Added after schema version 1 without a
 /// version bump, like `line_origins`. The voice clip is kept apart so listing
@@ -101,6 +128,72 @@ CREATE TABLE IF NOT EXISTS photo_voice (
     recorded_at TEXT NOT NULL
 );
 ";
+
+/// Lines someone confirmed standing at the base of the climb, as against lines
+/// drawn from memory or carried by the matcher. One row per photo and climb:
+/// the latest check. `line_hash` is the line as it was when checked, so a line
+/// changed since reads as no longer checked. Added after schema version 1
+/// without a version bump, like `line_origins`.
+const CHECKS: &str = "
+CREATE TABLE IF NOT EXISTS line_checks (
+    photo_id   TEXT NOT NULL,
+    climb_uuid TEXT NOT NULL,
+    checked_on TEXT NOT NULL,
+    by_email   TEXT,
+    line_hash  TEXT NOT NULL,
+    at         TEXT NOT NULL,
+    PRIMARY KEY (photo_id, climb_uuid)
+);
+";
+
+/// Climbs drawn as `local:<slug>` (missing from OpenBeta at the time) that have
+/// since appeared upstream, with the id OpenBeta gave them. Lines move over to
+/// the new id, and anything still sending the local id is mapped on save.
+/// Added after schema version 1 without a version bump, like `line_origins`.
+const ALIASES: &str = "
+CREATE TABLE IF NOT EXISTS climb_aliases (
+    local_uuid TEXT PRIMARY KEY,
+    climb_uuid TEXT NOT NULL,
+    by_email   TEXT,
+    at         TEXT NOT NULL
+);
+";
+
+/// A `local:` climb and the OpenBeta climb it turned out to be.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Alias {
+    /// `local:<slug>`.
+    pub local_uuid: String,
+    /// The OpenBeta climb UUID.
+    pub climb_uuid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at: String,
+}
+
+/// A line confirmed at the crag.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Check {
+    pub photo_id: String,
+    pub climb_uuid: String,
+    /// The day it was checked at the crag, `YYYY-MM-DD` in the checker's own time zone.
+    pub checked_on: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// [`line_hash`] of the line as it was when checked.
+    pub line_hash: String,
+    /// When it was recorded (RFC 3339, UTC).
+    pub at: String,
+}
+
+/// A short fingerprint of a line's shape: its points and hidden stretches.
+/// Names, notes and markers don't change it.
+pub fn line_hash(line: &crate::format::Line) -> String {
+    use sha2::{Digest, Sha256};
+    let shape = serde_json::json!({ "points": line.points, "hidden": line.hidden });
+    let digest = Sha256::digest(shape.to_string().as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// What is noted about one photo: a typed note, a voice clip, or both.
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -147,6 +240,33 @@ pub struct Origin {
     /// Order of recording: higher is later. Set by [`Store::set_origins`].
     #[serde(default)]
     pub seq: i64,
+    /// How the line now on the photo was made, one of [`LINE_METHODS`]. None
+    /// when not known: recorded before methods were, or a row that didn't move
+    /// the line (`own`, `kept`, `set_aside`), which keeps the method recorded
+    /// before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+}
+
+impl Origin {
+    /// Whether the line's shape is a person's own drawing: not carried from
+    /// another photo (by the matcher or by matched points), not a guess
+    /// (Identify's, or a pre-filled one), and not a guess a person confirmed
+    /// as it was. Gold test lines must be (docs/gold-set.md). A line with no
+    /// recorded origin was drawn on the desk before origins were kept: a
+    /// person's too.
+    pub fn by_a_person(&self) -> bool {
+        // `guess` (a pre-filled or hand-carried guess) and `confirmed` (one a
+        // person accepted as it was) have a shape the system made.
+        let carried_or_guessed = matches!(
+            self.kind.as_str(),
+            "redrawn" | "identify" | "guess" | "confirmed"
+        ) || matches!(
+            self.method.as_deref(),
+            Some("carried" | "guess" | "manual_aligned")
+        );
+        !carried_or_guessed
+    }
 }
 
 /// A deleted photo's record: when and by whom, and its sidecar as it was.
@@ -272,11 +392,18 @@ impl Store {
         if !has_origins && !read_only {
             conn.execute_batch(ORIGINS)?;
         }
+        if !read_only && !has_column(&conn, "line_origins", "method")? {
+            conn.execute_batch(ORIGIN_METHOD)?;
+        }
         let has_notes = conn
             .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_voice'")?
             .exists([])?;
         if !has_notes && !read_only {
             conn.execute_batch(NOTES)?;
+        }
+        if !read_only {
+            conn.execute_batch(CHECKS)?;
+            conn.execute_batch(ALIASES)?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -417,15 +544,21 @@ impl Store {
         let mut conn = self.writable()?;
         let tx = conn.transaction()?;
         for o in rows {
+            if let Some(m) = &o.method
+                && !LINE_METHODS.contains(&m.as_str())
+            {
+                bail!("{m:?} is not a line method; one of {LINE_METHODS:?}");
+            }
             tx.execute(
                 "INSERT INTO line_origins
-                   (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq)
+                   (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq, method)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM line_origins))
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM line_origins), ?8)
                  ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
                    kind = excluded.kind, from_photo = excluded.from_photo,
                    by_email = excluded.by_email, approved_by = excluded.approved_by,
-                   at = excluded.at, seq = excluded.seq",
+                   at = excluded.at, seq = excluded.seq,
+                   method = COALESCE(excluded.method, line_origins.method)",
                 params![
                     o.photo_id,
                     o.climb_uuid,
@@ -433,7 +566,8 @@ impl Store {
                     o.from_photo,
                     o.by,
                     o.approved_by,
-                    o.at
+                    o.at,
+                    o.method
                 ],
             )?;
         }
@@ -449,6 +583,166 @@ impl Store {
             "UPDATE line_origins SET by_email = NULL WHERE by_email = ?1",
             params![email],
         )?)
+    }
+
+    /// Takes `email` off every line check it made, for "Delete my data". The
+    /// checks stay. Returns how many changed.
+    pub fn forget_checker(&self, email: &str) -> Result<usize> {
+        let conn = self.writable()?;
+        Ok(conn.execute(
+            "UPDATE line_checks SET by_email = NULL WHERE by_email = ?1",
+            params![email],
+        )?)
+    }
+
+    // ---- Local climbs that appeared in OpenBeta ----
+
+    /// Records that `a.local_uuid` is OpenBeta's `a.climb_uuid`, replacing an
+    /// earlier alias for the same local climb. Lines and their records move
+    /// photo by photo ([`Store::move_climb_records`]), since a local slug can
+    /// repeat on another crag.
+    pub fn set_alias(&self, a: &Alias) -> Result<()> {
+        if !a.local_uuid.starts_with("local:") || a.climb_uuid.starts_with("local:") {
+            bail!("an alias maps a local: climb to an OpenBeta climb");
+        }
+        let conn = self.writable()?;
+        conn.execute(
+            "INSERT INTO climb_aliases (local_uuid, climb_uuid, by_email, at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(local_uuid) DO UPDATE SET
+               climb_uuid = excluded.climb_uuid, by_email = excluded.by_email, at = excluded.at",
+            params![a.local_uuid, a.climb_uuid, a.by, a.at],
+        )?;
+        Ok(())
+    }
+
+    /// Moves photo `id`'s line records (origin and check) for climb `from` to
+    /// climb `to`, when its line moved. Records already under `to` stay.
+    pub fn move_climb_records(&self, id: &str, from: &str, to: &str) -> Result<()> {
+        let mut conn = self.writable()?;
+        let tx = conn.transaction()?;
+        for table in ["line_origins", "line_checks"] {
+            tx.execute(
+                &format!(
+                    "UPDATE OR IGNORE {table} SET climb_uuid = ?3
+                     WHERE photo_id = ?1 AND climb_uuid = ?2"
+                ),
+                params![id, from, to],
+            )?;
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE photo_id = ?1 AND climb_uuid = ?2"),
+                params![id, from],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every alias, by local id.
+    pub fn aliases(&self) -> Result<BTreeMap<String, Alias>> {
+        let conn = self.conn();
+        let has = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'climb_aliases'")?
+            .exists([])?;
+        if !has {
+            return Ok(BTreeMap::new());
+        }
+        let mut q = conn.prepare(
+            "SELECT local_uuid, climb_uuid, by_email, at FROM climb_aliases ORDER BY local_uuid",
+        )?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(Alias {
+                    local_uuid: r.get(0)?,
+                    climb_uuid: r.get(1)?,
+                    by: r.get(2)?,
+                    at: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|a| (a.local_uuid.clone(), a))
+            .collect())
+    }
+
+    /// Forgets the alias for `local` (set by mistake). Lines already moved
+    /// stay where they are. Whether there was one.
+    pub fn remove_alias(&self, local: &str) -> Result<bool> {
+        let conn = self.writable()?;
+        Ok(conn.execute("DELETE FROM climb_aliases WHERE local_uuid = ?1", [local])? > 0)
+    }
+
+    /// Takes `email` off every alias it set, for "Delete my data".
+    pub fn forget_alias_author(&self, email: &str) -> Result<usize> {
+        let conn = self.writable()?;
+        Ok(conn.execute(
+            "UPDATE climb_aliases SET by_email = NULL WHERE by_email = ?1",
+            params![email],
+        )?)
+    }
+
+    // ---- Lines checked at the crag ----
+
+    /// Records a check, replacing any earlier one for the same photo and climb.
+    pub fn set_check(&self, c: &Check) -> Result<()> {
+        let conn = self.writable()?;
+        conn.execute(
+            "INSERT INTO line_checks (photo_id, climb_uuid, checked_on, by_email, line_hash, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
+               checked_on = excluded.checked_on, by_email = excluded.by_email,
+               line_hash = excluded.line_hash, at = excluded.at",
+            params![
+                c.photo_id,
+                c.climb_uuid,
+                c.checked_on,
+                c.by,
+                c.line_hash,
+                c.at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Takes the check off photo `id`'s line for `climb`. Whether there was one.
+    pub fn clear_check(&self, id: &str, climb: &str) -> Result<bool> {
+        let conn = self.writable()?;
+        Ok(conn.execute(
+            "DELETE FROM line_checks WHERE photo_id = ?1 AND climb_uuid = ?2",
+            params![id, climb],
+        )? > 0)
+    }
+
+    /// The checks on photo `id`'s lines, by climb.
+    pub fn checks_of_photo(&self, id: &str) -> Result<BTreeMap<String, Check>> {
+        let conn = self.conn();
+        let has = conn
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'line_checks'")?
+            .exists([])?;
+        if !has {
+            return Ok(BTreeMap::new());
+        }
+        let mut q = conn.prepare(
+            "SELECT photo_id, climb_uuid, checked_on, by_email, line_hash, at
+             FROM line_checks WHERE photo_id = ?1",
+        )?;
+        let rows = q
+            .query_map([id], |r| {
+                Ok(Check {
+                    photo_id: r.get(0)?,
+                    climb_uuid: r.get(1)?,
+                    checked_on: r.get(2)?,
+                    by: r.get(3)?,
+                    line_hash: r.get(4)?,
+                    at: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|c| (c.climb_uuid.clone(), c))
+            .collect())
     }
 
     /// What's recorded for photo `id`'s lines.
@@ -469,8 +763,14 @@ impl Store {
         if !has {
             return Ok(vec![]);
         }
+        // A file opened read-only may predate the method column.
+        let method = if has_column(&conn, "line_origins", "method")? {
+            "method"
+        } else {
+            "NULL"
+        };
         let mut q = conn.prepare(&format!(
-            "SELECT photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq
+            "SELECT photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq, {method}
              FROM line_origins {filter} ORDER BY seq DESC"
         ))?;
         let rows = q
@@ -484,6 +784,7 @@ impl Store {
                     approved_by: r.get(5)?,
                     at: r.get(6)?,
                     seq: r.get(7)?,
+                    method: r.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -984,6 +1285,15 @@ fn modified_rfc3339(p: &Path) -> String {
         .unwrap_or_else(crate::folder::now_rfc3339)
 }
 
+/// Whether `table` has a column called `column`.
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut q = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = q
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names.iter().any(|n| n == column))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1382,6 +1692,7 @@ mod tests {
             approved_by: Some("crag@x".into()),
             at: "2026-12-04T20:00:00Z".into(),
             seq: 0,
+            method: None,
         };
         s.set_origins(&[o("c1", "gone@x"), o("c2", "gone@x"), o("c3", "stays@x")])
             .unwrap();
@@ -1410,6 +1721,7 @@ mod tests {
             approved_by: None,
             at: "2026-12-04T20:00:00Z".into(),
             seq: 0,
+            method: None,
         };
         s.set_origins(&[o("p", "c1", "drawn", None), o("p", "c2", "drawn", None)])
             .unwrap();
@@ -1439,5 +1751,369 @@ mod tests {
         let s = Store::open(&old).unwrap();
         assert!(s.origins_of_climb("c1").unwrap().is_empty());
         s.set_origins(&[o("p", "c1", "drawn", None)]).unwrap();
+    }
+
+    #[test]
+    fn line_methods_are_kept_and_a_row_without_one_keeps_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let o = |climb: &str, kind: &str, method: Option<&str>| Origin {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            kind: kind.into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: method.map(String::from),
+        };
+        s.set_origins(&[
+            o("c1", "drawn", Some("snapped")),
+            o("c2", "identify", Some("guess")),
+            o("c3", "drawn", None),
+        ])
+        .unwrap();
+        let method = |climb: &str| {
+            s.origins_of_photo("p")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.climb_uuid == climb)
+                .unwrap()
+                .method
+        };
+        assert_eq!(method("c1").as_deref(), Some("snapped"));
+        assert_eq!(method("c2").as_deref(), Some("guess"));
+        assert_eq!(method("c3"), None);
+        // Carried: the line moved, so its method changes.
+        s.set_origins(&[o("c1", "redrawn", Some("carried"))])
+            .unwrap();
+        assert_eq!(method("c1").as_deref(), Some("carried"));
+        // Couldn't be carried: the line stays as it was, and so does its method.
+        s.set_origins(&[o("c1", "own", None)]).unwrap();
+        assert_eq!(method("c1").as_deref(), Some("carried"));
+        let rows = s.origins_of_photo("p").unwrap();
+        let c1 = rows.iter().find(|r| r.climb_uuid == "c1").unwrap();
+        assert_eq!(c1.kind, "own");
+        // Every method in the list is taken.
+        for (i, m) in LINE_METHODS.iter().enumerate() {
+            s.set_origins(&[o(&format!("m{i}"), "drawn", Some(m))])
+                .unwrap();
+            assert_eq!(method(&format!("m{i}")).as_deref(), Some(*m));
+        }
+        assert!(CLIENT_LINE_METHODS.iter().all(|m| LINE_METHODS.contains(m)));
+        assert!(
+            !CLIENT_LINE_METHODS.contains(&"carried") && !CLIENT_LINE_METHODS.contains(&"guess")
+        );
+    }
+
+    #[test]
+    fn an_unknown_line_method_is_refused_and_nothing_in_the_batch_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let o = |climb: &str, method: &str| Origin {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            kind: "drawn".into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: Some(method.into()),
+        };
+        let err = s
+            .set_origins(&[o("c1", "hand"), o("c2", "magic")])
+            .unwrap_err();
+        assert!(err.to_string().contains("magic"), "{err}");
+        assert!(s.origins_of_photo("p").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_database_from_before_line_methods_gets_the_column_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            // As PR 60 to 100 left it: line_origins without method, one row in it.
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute_batch(ORIGINS).unwrap();
+            c.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .unwrap();
+            c.execute(
+                "INSERT INTO line_origins (photo_id, climb_uuid, kind, at, seq)
+                 VALUES ('p', 'c1', 'drawn', '2026-12-04T20:00:00Z', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        // Read-only, it isn't changed, and the row reads with no method.
+        let ro = Store::init(Connection::open(&path).unwrap(), path.clone(), true).unwrap();
+        let rows = ro.origins_of_photo("p").unwrap();
+        assert_eq!((rows.len(), rows[0].method.clone()), (1, None));
+        drop(ro);
+        {
+            let c = Connection::open(&path).unwrap();
+            assert!(!has_column(&c, "line_origins", "method").unwrap());
+        }
+        // Opened for writing, it gains the column; the old row keeps no method.
+        let s = Store::open(&path).unwrap();
+        let rows = s.origins_of_photo("p").unwrap();
+        assert_eq!((rows.len(), rows[0].method.clone()), (1, None));
+        s.set_origins(&[Origin {
+            photo_id: "p".into(),
+            climb_uuid: "c2".into(),
+            kind: "drawn".into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: Some("hand".into()),
+        }])
+        .unwrap();
+        drop(s);
+        // An older build (rollback) writes the table the way it always did, naming
+        // its columns, and the method it doesn't know stays put.
+        let c = Connection::open(&path).unwrap();
+        c.execute(
+            "INSERT INTO line_origins
+               (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq)
+             VALUES ('p', 'c2', 'drawn', NULL, NULL, NULL, '2026-12-09T00:00:00Z', 9)
+             ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
+               kind = excluded.kind, at = excluded.at, seq = excluded.seq",
+            [],
+        )
+        .unwrap();
+        let m: Option<String> = c
+            .query_row(
+                "SELECT method FROM line_origins WHERE climb_uuid = 'c2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(m.as_deref(), Some("hand"));
+        // And reopening with this build changes nothing more.
+        drop(c);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.origins_of_photo("p").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn line_checks_replace_per_photo_and_climb_clear_and_forget_the_checker() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let c = |climb: &str, on: &str, by: &str| Check {
+            photo_id: "p".into(),
+            climb_uuid: climb.into(),
+            checked_on: on.into(),
+            by: Some(by.into()),
+            line_hash: "abc".into(),
+            at: "2026-12-08T20:00:00Z".into(),
+        };
+        assert!(s.checks_of_photo("p").unwrap().is_empty());
+        s.set_check(&c("c1", "2026-12-01", "a@x")).unwrap();
+        s.set_check(&c("c2", "2026-12-01", "b@x")).unwrap();
+        s.set_check(&c("c1", "2026-12-08", "a@x")).unwrap();
+        let got = s.checks_of_photo("p").unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["c1"].checked_on, "2026-12-08", "the latest check wins");
+        assert!(s.checks_of_photo("q").unwrap().is_empty());
+        assert!(s.clear_check("p", "c2").unwrap());
+        assert!(!s.clear_check("p", "c2").unwrap(), "nothing left to clear");
+        assert_eq!(s.forget_checker("a@x").unwrap(), 1);
+        let got = s.checks_of_photo("p").unwrap();
+        assert_eq!(got["c1"].by, None, "the check stays, without the name");
+        assert_eq!(got["c1"].checked_on, "2026-12-08");
+    }
+
+    #[test]
+    fn a_database_from_before_line_checks_gets_the_table_and_a_read_only_one_reads_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute_batch(ORIGINS).unwrap();
+            c.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .unwrap();
+        }
+        let ro = Store::init(Connection::open(&path).unwrap(), path.clone(), true).unwrap();
+        assert!(ro.checks_of_photo("p").unwrap().is_empty());
+        drop(ro);
+        let s = Store::open(&path).unwrap();
+        s.set_check(&Check {
+            photo_id: "p".into(),
+            climb_uuid: "c1".into(),
+            checked_on: "2026-12-08".into(),
+            by: None,
+            line_hash: "abc".into(),
+            at: "2026-12-08T20:00:00Z".into(),
+        })
+        .unwrap();
+        drop(s);
+        // Reopening keeps the row; the user_version is unchanged, so an older
+        // build still opens the file.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.checks_of_photo("p").unwrap().len(), 1);
+        let v: i64 = s
+            .conn()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn line_hash_follows_the_shape_only() {
+        use crate::format::Line;
+        let mut a: Line = serde_json::from_value(serde_json::json!({
+            "climb_uuid": "c1", "climb_name": "One", "points": [[0.1, 0.9], [0.2, 0.1]]
+        }))
+        .unwrap();
+        let h = line_hash(&a);
+        assert_eq!(h.len(), 16);
+        a.climb_name = "Renamed".into();
+        a.note = "a note".into();
+        assert_eq!(line_hash(&a), h, "name and note don't count");
+        a.points[1] = [0.2, 0.15];
+        assert_ne!(line_hash(&a), h, "a moved point does");
+        let moved = line_hash(&a);
+        a.hidden = vec![[0, 1]];
+        assert_ne!(line_hash(&a), moved, "so does a hidden stretch");
+    }
+
+    #[test]
+    fn a_line_is_a_persons_unless_carried_or_guessed() {
+        let o = |kind: &str, method: Option<&str>| Origin {
+            photo_id: "p".into(),
+            climb_uuid: "c".into(),
+            kind: kind.into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: method.map(String::from),
+        };
+        for (kind, method, theirs) in [
+            ("drawn", None, true),
+            ("drawn", Some("hand"), true),
+            ("drawn", Some("snapped"), true),
+            ("drawn", Some("named_by_order"), true),
+            ("suggested", Some("hand"), true),
+            ("suggested", None, true),
+            ("drawn", Some("manual_aligned"), false),
+            ("redrawn", None, false),
+            ("redrawn", Some("carried"), false),
+            ("identify", Some("guess"), false),
+            ("identify", None, false),
+            ("guess", None, false),
+            ("guess", Some("guess"), false),
+            ("confirmed", None, false),
+            ("confirmed", Some("manual_aligned"), false),
+            // A line that couldn't be carried kept its own shape; its method says how that was made.
+            ("own", Some("hand"), true),
+            ("own", Some("carried"), false),
+        ] {
+            assert_eq!(o(kind, method).by_a_person(), theirs, "{kind} {method:?}");
+        }
+    }
+
+    #[test]
+    fn aliases_and_moving_a_photos_records_to_the_openbeta_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("a.db")).unwrap();
+        let o = |photo: &str, climb: &str, kind: &str| Origin {
+            photo_id: photo.into(),
+            climb_uuid: climb.into(),
+            kind: kind.into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: Some("hand".into()),
+        };
+        // p has only the local climb; q has both; w is another crag's same slug.
+        s.set_origins(&[
+            o("p", "local:pedestal", "drawn"),
+            o("q", "local:pedestal", "drawn"),
+            o("q", "ob-1", "suggested"),
+            o("w", "local:pedestal", "drawn"),
+        ])
+        .unwrap();
+        s.set_check(&Check {
+            photo_id: "p".into(),
+            climb_uuid: "local:pedestal".into(),
+            checked_on: "2026-12-01".into(),
+            by: None,
+            line_hash: "h".into(),
+            at: "2026-12-08T20:00:00Z".into(),
+        })
+        .unwrap();
+        let alias = Alias {
+            local_uuid: "local:pedestal".into(),
+            climb_uuid: "ob-1".into(),
+            by: Some("crag@x".into()),
+            at: "2026-12-08T21:00:00Z".into(),
+        };
+        s.set_alias(&alias).unwrap();
+        assert_eq!(s.aliases().unwrap()["local:pedestal"], alias);
+        // Setting the alias alone moves nothing.
+        assert_eq!(s.origins_of_climb("local:pedestal").unwrap().len(), 3);
+        s.move_climb_records("p", "local:pedestal", "ob-1").unwrap();
+        s.move_climb_records("q", "local:pedestal", "ob-1").unwrap();
+        let ob = s.origins_of_climb("ob-1").unwrap();
+        assert_eq!(ob.len(), 2);
+        let q = ob.iter().find(|r| r.photo_id == "q").unwrap();
+        assert_eq!(
+            q.kind, "suggested",
+            "a record already under the new id stays"
+        );
+        assert!(s.checks_of_photo("p").unwrap().contains_key("ob-1"));
+        assert!(
+            !s.checks_of_photo("p")
+                .unwrap()
+                .contains_key("local:pedestal")
+        );
+        let left: Vec<String> = s
+            .origins_of_climb("local:pedestal")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.photo_id)
+            .collect();
+        assert_eq!(left, ["w"], "the other crag's photo is untouched");
+
+        // Pointed at another climb later: the alias follows.
+        s.set_alias(&Alias {
+            climb_uuid: "ob-2".into(),
+            ..alias.clone()
+        })
+        .unwrap();
+        assert_eq!(s.aliases().unwrap()["local:pedestal"].climb_uuid, "ob-2");
+        assert_eq!(s.forget_alias_author("crag@x").unwrap(), 1);
+        assert_eq!(s.aliases().unwrap()["local:pedestal"].by, None);
+        assert!(s.remove_alias("local:pedestal").unwrap());
+        assert!(!s.remove_alias("local:pedestal").unwrap());
+        assert!(s.aliases().unwrap().is_empty());
+        assert_eq!(
+            s.origins_of_climb("ob-1").unwrap().len(),
+            2,
+            "moved records stay"
+        );
+    }
+
+    #[test]
+    fn an_alias_must_map_local_to_openbeta() {
+        let s = Store::in_memory().unwrap();
+        let a = |local: &str, to: &str| Alias {
+            local_uuid: local.into(),
+            climb_uuid: to.into(),
+            by: None,
+            at: "2026-12-08T21:00:00Z".into(),
+        };
+        assert!(s.set_alias(&a("ob-1", "ob-2")).is_err());
+        assert!(s.set_alias(&a("local:x", "local:y")).is_err());
+        assert!(s.aliases().unwrap().is_empty());
     }
 }

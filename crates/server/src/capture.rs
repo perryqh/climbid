@@ -32,6 +32,12 @@ pub struct NewCapture {
     pub accuracy_m: Option<f64>,
     pub fix_age_ms: Option<i64>,
     pub heading_deg: Option<f64>,
+    /// The phone's front-to-back tilt (DeviceOrientation `beta`), -180 to 180.
+    /// 90 is upright facing the horizon in portrait; more is looking up.
+    pub pitch_deg: Option<f64>,
+    /// The phone's side-to-side tilt (DeviceOrientation `gamma`), -90 to 90.
+    /// In landscape this is the axis that says how far up the camera points.
+    pub roll_deg: Option<f64>,
     pub shot_type: Option<String>,
     pub targets: Vec<Target>,
 }
@@ -78,6 +84,8 @@ impl NewCapture {
         range("lng", self.lng, -180.0, 180.0)?;
         range("accuracy_m", self.accuracy_m, 0.0, 1e7)?;
         range("heading_deg", self.heading_deg, 0.0, 360.0)?;
+        range("pitch_deg", self.pitch_deg, -180.0, 180.0)?;
+        range("roll_deg", self.roll_deg, -90.0, 90.0)?;
         if self.fix_age_ms.is_some_and(|a| a < 0) {
             return Err("fix_age_ms must not be negative".into());
         }
@@ -213,6 +221,8 @@ impl Store {
             "accuracyMeters": c.accuracy_m,
             "fixAgeMillis": c.fix_age_ms,
             "headingDegrees": c.heading_deg,
+            "pitchDegrees": c.pitch_deg,
+            "rollDegrees": c.roll_deg,
             "shotType": c.shot_type,
             "targets": c.targets,
         }));
@@ -253,6 +263,8 @@ mod tests {
             accuracy_m: Some(12.0),
             fix_age_ms: Some(800),
             heading_deg: Some(245.5),
+            pitch_deg: Some(112.5),
+            roll_deg: Some(-3.0),
             shot_type: Some("base".into()),
             targets: vec![
                 Target {
@@ -333,6 +345,8 @@ mod tests {
         assert_eq!(cap.fix_age_ms, Some(800));
         assert_eq!(cap.heading_deg, Some(245.5));
         assert_eq!(cap.heading_reference, "magnetic");
+        assert_eq!(cap.pitch_deg, Some(112.5), "tilt is kept beside heading");
+        assert_eq!(cap.roll_deg, Some(-3.0));
         assert_eq!(cap.shot_type.as_deref(), Some("base"));
         assert_eq!(entry.captured_at.as_deref(), Some("2025-12-03T23:59:00Z"));
 
@@ -340,6 +354,8 @@ mod tests {
         assert_fits_contract(&inv);
         assert_eq!(inv["photos"][0]["localPath"], format!("photos/{id}.jpg"));
         assert_eq!(inv["photos"][0]["capturedAtMillis"], NOW - 60_000);
+        assert_eq!(inv["photos"][0]["pitchDegrees"], 112.5);
+        assert_eq!(inv["photos"][0]["rollDegrees"], -3.0);
         // No temporary files left behind.
         let names: Vec<String> = std::fs::read_dir(dir.path().join("photos"))
             .unwrap()
@@ -367,6 +383,9 @@ mod tests {
             (cap.lat, cap.heading_deg, cap.shot_type),
             (None, None, None)
         );
+        assert_eq!((cap.pitch_deg, cap.roll_deg), (None, None));
+        let inv = inventory(dir.path());
+        assert_eq!(inv["photos"][0]["pitchDegrees"], Value::Null);
     }
 
     #[test]
@@ -463,6 +482,12 @@ mod tests {
             ("lng range", |c| c.lng = Some(-181.0)),
             ("nan", |c| c.lat = Some(f64::NAN)),
             ("heading", |c| c.heading_deg = Some(361.0)),
+            ("pitch above", |c| c.pitch_deg = Some(180.5)),
+            ("pitch below", |c| c.pitch_deg = Some(-181.0)),
+            ("pitch nan", |c| c.pitch_deg = Some(f64::NAN)),
+            ("pitch infinite", |c| c.pitch_deg = Some(f64::INFINITY)),
+            ("roll above", |c| c.roll_deg = Some(90.5)),
+            ("roll below", |c| c.roll_deg = Some(-91.0)),
             ("accuracy", |c| c.accuracy_m = Some(-1.0)),
             ("fix age", |c| c.fix_age_ms = Some(-5)),
             ("shot type", |c| c.shot_type = Some("selfie".into())),
@@ -488,5 +513,26 @@ mod tests {
             ..capture()
         };
         assert_eq!(c.check(NOW), Ok(()));
+    }
+
+    #[test]
+    fn tilt_at_the_edges_of_its_range_is_fine() {
+        for (pitch, roll) in [(-180.0, -90.0), (180.0, 90.0), (0.0, 0.0), (90.0, 45.5)] {
+            let c = NewCapture {
+                pitch_deg: Some(pitch),
+                roll_deg: Some(roll),
+                ..capture()
+            };
+            assert_eq!(c.check(NOW), Ok(()), "{pitch} {roll}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let c = NewCapture {
+            pitch_deg: Some(-180.0),
+            roll_deg: Some(90.0),
+            ..capture()
+        };
+        store.save(&c, &jpeg(8, 8, None)).unwrap();
+        assert_fits_contract(&inventory(dir.path()));
     }
 }
