@@ -201,7 +201,7 @@ function originText(o) {
 function originEl(o) {
   const s = document.createElement('small');
   s.className = `origin ${o.status}`;
-  s.textContent = originText(o);
+  s.textContent = originText(o) + (o.check && o.check.current ? ` · checked at the crag ${o.check.checked_on}` : '');
   return s;
 }
 
@@ -1342,8 +1342,56 @@ function renderSide() {
   if (sel.line >= 0) {
     const l = lines()[sel.line];
     $('start').value = l.start || 'ground'; $('end').value = l.end || 'top'; $('note').value = l.note || '';
+    renderCheck(l);
   }
   renderClimbs();
+}
+
+// ---- Checked at the crag ----
+//
+// A line confirmed standing at the base of the climb, as against one drawn from
+// memory or carried by the matcher. Recorded by the server against the line as
+// saved, so a line changed since shows its check as out of date.
+
+/** Today on this phone, YYYY-MM-DD: the day the climber stands at the base. */
+function localDay(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function checkText(c) {
+  if (!c) return 'Not checked at the crag.';
+  const who = c.by ? ` by ${c.by}` : '';
+  return c.current
+    ? `Checked at the crag ${c.checked_on}${who}.`
+    : `Checked at the crag ${c.checked_on}${who}, but the line has changed since.`;
+}
+
+function renderCheck(l) {
+  const o = origins.get(l.climb_uuid), c = o && o.check;
+  const saved = lineState(l) === 'saved';
+  $('check-state').textContent = saved ? checkText(c) : 'Save this line before marking it checked.';
+  $('check-line').disabled = !saved || !!(c && c.current && c.checked_on === localDay());
+  $('uncheck-line').hidden = !c;
+}
+
+async function setCheck(l, on) {
+  const id = cur.id;
+  const uri = `api/photos/${encodeURIComponent(id)}/checks/${encodeURIComponent(l.climb_uuid)}`;
+  const r = on
+    ? await api('PUT', uri, JSON.stringify({ checked_on: localDay() }))
+    : await api('DELETE', uri);
+  if (!cur || cur.id !== id) return;
+  if (r.status !== 200 && r.status !== 204 && !(r.status === 404 && !on)) {
+    $('check-state').textContent = `Not checked: ${failText(r)}`;
+    return;
+  }
+  const o = origins.get(l.climb_uuid);
+  if (o) {
+    if (on) o.check = r.json; else delete o.check;
+  }
+  await loadOrigins();
+  if (cur && cur.id === id && sel.line >= 0) renderCheck(lines()[sel.line]);
 }
 
 function showIssues(issues, saved) {
@@ -1420,6 +1468,8 @@ function wire() {
   $('role-test').onchange = (e) => cur && edit(() => { cur.sidecar.photo.role = e.target.checked ? 'test' : 'reference'; });
   $('start').onchange = (e) => edit(() => { lines()[sel.line].start = e.target.value; });
   $('end').onchange = (e) => edit(() => { lines()[sel.line].end = e.target.value; });
+  $('check-line').onclick = () => { if (sel.line >= 0) setCheck(lines()[sel.line], true); };
+  $('uncheck-line').onclick = () => { if (sel.line >= 0) setCheck(lines()[sel.line], false); };
   $('note').onchange = (e) => edit(() => {
     const l = lines()[sel.line];
     if (e.target.value.trim()) l.note = e.target.value.trim(); else delete l.note;

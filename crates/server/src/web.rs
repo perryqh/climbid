@@ -591,6 +591,8 @@ pub struct Forgotten {
     pub report_photos: usize,
     /// Lines on reference photos that no longer name the account.
     pub lines: usize,
+    /// Lines checked at the crag that no longer name the account.
+    pub checks: usize,
     /// Sessions ended, on every device.
     pub sessions: usize,
 }
@@ -607,6 +609,7 @@ pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
     }
     if let Some(d) = &st.desk {
         f.lines = d.store().forget_author(email)?;
+        f.checks = d.store().forget_checker(email)?;
     }
     if let Some((_, accounts)) = &st.sign_in {
         f.sessions = accounts.forget(email)?;
@@ -632,8 +635,8 @@ async fn delete_me(
     // No address in the log: that's the point.
     eprintln!(
         "web: deleted an account's data ({} suggestion(s), {} report(s), {} report photo(s), \
-         {} line(s), {} session(s))",
-        f.suggestions, f.reports, f.report_photos, f.lines, f.sessions
+         {} line(s), {} check(s), {} session(s))",
+        f.suggestions, f.reports, f.report_photos, f.lines, f.checks, f.sessions
     );
     let mut r = Json(f).into_response();
     r.headers_mut().insert(header::SET_COOKIE, cookie(w, "", 0));
@@ -4388,7 +4391,7 @@ pub(crate) mod tests {
             json(&body),
             serde_json::json!({
                 "suggestions": 1, "reports": 1, "report_photos": 1,
-                "lines": origins().len(), "sessions": 2
+                "lines": origins().len(), "checks": 0, "sessions": 2
             })
         );
         assert!(
@@ -4446,7 +4449,8 @@ pub(crate) mod tests {
         assert_eq!(
             json(&body),
             serde_json::json!({
-                "suggestions": 0, "reports": 0, "report_photos": 0, "lines": 0, "sessions": 1
+                "suggestions": 0, "reports": 0, "report_photos": 0, "lines": 0, "checks": 0,
+                "sessions": 1
             })
         );
     }
@@ -5075,6 +5079,76 @@ pub(crate) mod tests {
         *req.uri_mut() = format!("/desk/api/photos/{id}/annotation").parse().unwrap();
         let (s, _, body) = send(&d.app, req).await;
         assert_eq!(s, StatusCode::OK, "{body}");
+    }
+
+    fn check_req(cookie: Option<&str>, origin: Option<&str>, method: &str) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri("/desk/api/photos/wall/checks/local:left-crack")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(r#"{"checked_on": "2026-12-01"}"#))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_editors_from_our_origin_check_lines_and_delete_my_data_drops_their_name() {
+        let (d, _) = suggest_server(true);
+        let crag = signed_in(&d.app, CRAG).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        draw(&d, &crag, "wall", &[("Left Crack", 0.3)]).await;
+        let store = || d.server.desk.as_ref().unwrap().store();
+        for (what, cookie, origin, want) in [
+            ("signed out", None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (
+                "a regular climber",
+                Some(friend.as_str()),
+                Some(ORIGIN),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no origin",
+                Some(crag.as_str()),
+                None,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "another origin",
+                Some(crag.as_str()),
+                Some(EVIL),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            for m in ["PUT", "DELETE"] {
+                let (s, _, body) = send(&d.app, check_req(cookie, origin, m)).await;
+                assert_eq!(s, want, "{what} {m}: {body}");
+            }
+        }
+        assert!(store().checks_of_photo("wall").unwrap().is_empty());
+
+        // A crag admin at the crag checks it: recorded with their address.
+        let (s, _, body) = send(&d.app, check_req(Some(&crag), Some(ORIGIN), "PUT")).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["by"], CRAG);
+        let (_, _, body) = send(&d.app, get("/desk/api/photos/wall/origins", Some(&crag))).await;
+        assert_eq!(json(&body)[0]["check"]["checked_on"], "2026-12-01");
+
+        // "Delete my data": the check stays, without their name.
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("DELETE", "/web/me", Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["checks"], 1);
+        let checks = store().checks_of_photo("wall").unwrap();
+        assert_eq!(checks["local:left-crack"].by, None);
+        assert_eq!(checks["local:left-crack"].checked_on, "2026-12-01");
     }
 
     fn saved_lines(d: &Desk, id: &str) -> Vec<(String, Vec<[f64; 2]>)> {

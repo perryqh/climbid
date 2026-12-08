@@ -129,6 +129,8 @@ jobs:
         run: node crates/server/web/tests/desk_save.cjs
       - name: Desk records how each line was made
         run: node crates/server/web/tests/desk_methods.cjs
+      - name: Desk lines checked at the crag
+        run: node crates/server/web/tests/desk_checks.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests

@@ -15,7 +15,9 @@ use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use climbid_engine_topo::photo::PhotoFacts;
-use climbid_engine_topo::store::{CLIENT_LINE_METHODS, Note, Origin, Store, Trashed, VoiceInfo};
+use climbid_engine_topo::store::{
+    CLIENT_LINE_METHODS, Check, Note, Origin, Store, Trashed, VoiceInfo, line_hash,
+};
 use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -503,6 +505,10 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/photos/{id}/name"), put(put_name))
         .route(&at("/api/photos/{id}/area"), put(put_area))
         .route(&at("/api/photos/{id}/note"), put(put_note))
+        .route(
+            &at("/api/photos/{id}/checks/{climb}"),
+            put(put_check).delete(delete_check),
+        )
         .route(
             &at("/api/photos/{id}/voice"),
             get(get_voice).put(put_voice).delete(delete_voice),
@@ -1993,11 +1999,36 @@ pub struct LineOrigin {
     pub status: &'static str,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub origin: Option<OriginOut>,
+    /// When the line was confirmed standing at the base of the climb, if it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckOut>,
     /// The photo with the climb's newest drawn line, when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newest_photo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newest_name: Option<String>,
+}
+
+/// A line's latest check at the crag.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct CheckOut {
+    /// `YYYY-MM-DD`, the checker's own day.
+    pub checked_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// False when the line has changed since (redrawn, carried, moved), so the
+    /// check was of an older line.
+    pub current: bool,
+}
+
+impl CheckOut {
+    fn of(c: &Check, line: &climbid_engine_topo::format::Line) -> Self {
+        Self {
+            checked_on: c.checked_on.clone(),
+            by: c.by.clone(),
+            current: c.line_hash == line_hash(line),
+        }
+    }
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -2104,6 +2135,7 @@ impl State {
             climb_uuid: climb,
             status,
             origin: own.map(|o| self.origin_out(o)),
+            check: None,
             newest_photo: newest.map(|n| n.photo_id.clone()),
             newest_name: newest.map(|n| self.display_name(&n.photo_id)),
         })
@@ -2114,6 +2146,7 @@ impl State {
         let Some(sidecar) = self.read_sidecar(id).ok().flatten() else {
             return vec![];
         };
+        let checks = self.store.checks_of_photo(id).unwrap_or_default();
         sidecar
             .lines
             .iter()
@@ -2125,6 +2158,7 @@ impl State {
                     .unwrap_or_default();
                 let mut o = self.line_origin(id, &rows, true)?;
                 o.climb_uuid = l.climb_uuid.clone();
+                o.check = checks.get(&l.climb_uuid).map(|c| CheckOut::of(c, l));
                 Some(o)
             })
             .collect()
@@ -2176,6 +2210,126 @@ async fn photo_origins(
     tokio::task::spawn_blocking(move || Json(st2.photo_origins(&id)))
         .await
         .map_err(ApiError::internal)
+}
+
+// ---- Lines checked at the crag ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckIn {
+    /// `YYYY-MM-DD`: the day, on the checker's own phone, they stood at the base.
+    checked_on: String,
+}
+
+/// Whether `d` is a real `YYYY-MM-DD` day from 2020 on.
+fn is_day(d: &str) -> bool {
+    let b = d.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let t = &d[r];
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let (Some(y), Some(m), Some(day)) = (num(0..4), num(5..7), num(8..10)) else {
+        return false;
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    y >= 2020 && (1..=days).contains(&day)
+}
+
+/// Checks a `checked_on` day: real, from 2020, and no later than tomorrow in
+/// UTC (a phone east of UTC is already a day ahead).
+pub fn check_day(d: &str, now_secs: i64) -> Result<(), String> {
+    if !is_day(d) {
+        return Err("checked_on must be a real day, YYYY-MM-DD, from 2020 on".into());
+    }
+    let tomorrow = folder::rfc3339(now_secs + 86_400);
+    if d > &tomorrow[..10] {
+        return Err("checked_on can't be in the future".into());
+    }
+    Ok(())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Marks photo `id`'s saved line for `climb` as checked standing at the crag on
+/// `checked_on`, replacing an earlier check. The line must be saved with two
+/// points or more; the check is of the line as it is now.
+async fn put_check(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    actor: Option<Extension<Actor>>,
+    UrlPath((id, climb)): UrlPath<(String, String)>,
+    body: String,
+) -> Result<Json<CheckOut>, ApiError> {
+    let input: CheckIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    check_day(&input.checked_on, now_secs()).map_err(ApiError::unprocessable)?;
+    st.entry_in(&id, &crags(scope))?;
+    let by = actor.map(|Extension(Actor(who))| who);
+    let st2 = st.clone();
+    tokio::task::spawn_blocking(move || {
+        // No save can change the line between reading it and recording the check.
+        let _edit = st2.lock_edits();
+        let sidecar = st2.read_sidecar(&id).map_err(ApiError::internal)?;
+        let line = sidecar
+            .as_ref()
+            .and_then(|s| {
+                s.lines
+                    .iter()
+                    .find(|l| l.climb_uuid == climb && l.points.len() >= 2)
+            })
+            .ok_or_else(|| {
+                ApiError::not_found(format!("{id} has no saved line for {climb}; save it first"))
+            })?;
+        let check = Check {
+            photo_id: id.clone(),
+            climb_uuid: climb.clone(),
+            checked_on: input.checked_on,
+            by,
+            line_hash: line_hash(line),
+            at: folder::now_rfc3339(),
+        };
+        st2.store.set_check(&check).map_err(ApiError::internal)?;
+        Ok(Json(CheckOut::of(&check, line)))
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+/// Takes the check off photo `id`'s line for `climb` (checked by mistake).
+async fn delete_check(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath((id, climb)): UrlPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    st.entry_in(&id, &crags(scope))?;
+    let st2 = st.clone();
+    let had = tokio::task::spawn_blocking(move || st2.store.clear_check(&id, &climb))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    Ok(if had {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    })
 }
 
 /// How many earlier versions the desk's history panel lists.
@@ -4135,6 +4289,195 @@ mod tests {
         let uri = format!("/api/photos/{id}/annotation");
         let (s, out) = call(&desk, "PUT", &uri, Some(sc.to_string())).await;
         assert_eq!(s, StatusCode::OK, "{id}: {out}");
+    }
+
+    #[tokio::test]
+    async fn a_line_checked_at_the_crag_shows_until_it_changes_and_can_be_cleared() {
+        let c = crag();
+        draw(
+            &c,
+            "flat_1",
+            &[
+                (pk::BIG_FLAT_IRON, "Big Flat Iron"),
+                (pk::THE_FLATIRON, "The Flatiron"),
+            ],
+        )
+        .await;
+        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor("crag@x".into())));
+        let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
+        let today = &folder::now_rfc3339()[..10];
+        let (s, out) = call(
+            &east,
+            "PUT",
+            &uri,
+            Some(format!(r#"{{"checked_on": "{today}"}}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            out,
+            serde_json::json!({"checked_on": today, "by": "crag@x", "current": true})
+        );
+        let check_of = |list: &serde_json::Value, climb: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["climb_uuid"] == climb)
+                .unwrap()
+                .get("check")
+                .cloned()
+        };
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(check_of(&list, pk::BIG_FLAT_IRON).unwrap()["current"], true);
+        assert_eq!(
+            check_of(&list, pk::THE_FLATIRON),
+            None,
+            "only the one checked"
+        );
+
+        // Checked again on another day: the newer check replaces it.
+        let (s, _) = call(
+            &east,
+            "PUT",
+            &uri,
+            Some(r#"{"checked_on": "2026-11-30"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(
+            check_of(&list, pk::BIG_FLAT_IRON).unwrap()["checked_on"],
+            "2026-11-30"
+        );
+
+        // Redrawn from memory: the check was of the old line.
+        draw(
+            &c,
+            "flat_1",
+            &[
+                (pk::THE_FLATIRON, "The Flatiron"),
+                (pk::BIG_FLAT_IRON, "Big Flat Iron"),
+            ],
+        )
+        .await;
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        let check = check_of(&list, pk::BIG_FLAT_IRON).unwrap();
+        assert_eq!(check["current"], false);
+        assert_eq!(check["checked_on"], "2026-11-30", "still says when");
+
+        // Cleared (checked by mistake): gone, and clearing again finds nothing.
+        let (s, _) = call(&east, "DELETE", &uri, None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(check_of(&list, pk::BIG_FLAT_IRON), None);
+        let (s, _) = call(&east, "DELETE", &uri, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_check_needs_a_real_day_a_saved_line_and_a_photo_in_your_crags() {
+        let c = crag();
+        draw(&c, "flat_1", &[(pk::BIG_FLAT_IRON, "Big Flat Iron")]).await;
+        draw(&c, "west_1", &[(pk::WEST_CLIMB, "Other Side")]).await;
+        let east = as_crag_admin(&c, &[pk::PARK]);
+        let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
+        let future = &folder::rfc3339(now_secs() + 3 * 86_400)[..10];
+        for (what, body) in [
+            ("not json", "today".to_string()),
+            ("no day", "{}".to_string()),
+            (
+                "unknown field",
+                r#"{"checked_on": "2026-12-01", "x": 1}"#.to_string(),
+            ),
+            ("not a date", r#"{"checked_on": "yesterday"}"#.to_string()),
+            ("slashes", r#"{"checked_on": "2026/12/01"}"#.to_string()),
+            (
+                "time too",
+                r#"{"checked_on": "2026-12-01T10:00:00Z"}"#.to_string(),
+            ),
+            ("month 13", r#"{"checked_on": "2026-13-01"}"#.to_string()),
+            ("31 November", r#"{"checked_on": "2026-11-31"}"#.to_string()),
+            (
+                "29 Feb, no leap",
+                r#"{"checked_on": "2026-02-29"}"#.to_string(),
+            ),
+            ("before 2020", r#"{"checked_on": "2019-12-31"}"#.to_string()),
+            ("future", format!(r#"{{"checked_on": "{future}"}}"#)),
+            ("a number", r#"{"checked_on": 20261201}"#.to_string()),
+        ] {
+            let (s, out) = call(&east, "PUT", &uri, Some(body)).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {out}");
+        }
+        // No line for that climb on the photo, or no saved lines at all.
+        let (s, out) = call(
+            &east,
+            "PUT",
+            &format!("/api/photos/flat_1/checks/{}", pk::THE_FLATIRON),
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{out}");
+        let (s, _) = call(
+            &east,
+            "PUT",
+            "/api/photos/ped_1/checks/local:anything",
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // Another crag's photo: refused, to check and to clear.
+        let west = format!("/api/photos/west_1/checks/{}", pk::WEST_CLIMB);
+        let (s, _) = call(
+            &east,
+            "PUT",
+            &west,
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&east, "DELETE", &west, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        // A photo that isn't there.
+        let (s, _) = call(
+            &east,
+            "PUT",
+            "/api/photos/nope/checks/x",
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // Nothing was recorded by any of it.
+        for id in ["flat_1", "ped_1", "west_1"] {
+            assert!(c.st.store.checks_of_photo(id).unwrap().is_empty(), "{id}");
+        }
+        // Leap day and a 29 February that exists are fine; so is tomorrow (UTC+).
+        let tomorrow = &folder::rfc3339(now_secs() + 86_400)[..10];
+        for day in ["2024-02-29", "2020-01-01", tomorrow] {
+            let (s, out) = call(
+                &east,
+                "PUT",
+                &uri,
+                Some(format!(r#"{{"checked_on": "{day}"}}"#)),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{day}: {out}");
+        }
+    }
+
+    #[test]
+    fn check_day_accepts_real_days_up_to_tomorrow() {
+        // 2026-12-08T20:00:00Z
+        let now = 1_796_760_000;
+        assert_eq!(&folder::rfc3339(now)[..10], "2026-12-08");
+        assert!(check_day("2026-12-08", now).is_ok());
+        assert!(check_day("2026-12-09", now).is_ok());
+        assert!(check_day("2026-12-10", now).is_err());
+        assert!(check_day("2100-02-29", now).is_err(), "not a leap year");
+        assert!(check_day("2000-02-29", now).is_err(), "before 2020");
+        assert!(check_day("2024-02-29", now).is_ok());
+        assert!(check_day("2026-1-08", now).is_err());
+        assert!(check_day("2026-+1-08", now).is_err());
+        assert!(check_day("", now).is_err());
     }
 
     #[tokio::test]

@@ -73,6 +73,11 @@
         <option value="lower_off">lower off</option><option value="continues">continues</option>
       </select></label>
       <label>Note <input id="note" type="text"></label>
+      <div id="line-check" class="row desk-only">
+        <small id="check-state"></small>
+        <button id="check-line" type="button" title="You're at the base and this line is right">Checked at the crag today</button>
+        <button id="uncheck-line" type="button" class="link" hidden>Clear check</button>
+      </div>
       <button id="delete-line" class="danger">Delete line</button>
     </div>
     <label class="row desk-only"><input id="role-test" type="checkbox"> Test photo (held out, its lines score the matcher)</label>
