@@ -6,7 +6,7 @@ use crate::matcher::{Extracted, prescreen};
 use crate::transfer::{PairGeometry, Params, Projected, Tier, project_line};
 use anyhow::{Context, Result};
 use climbid_engine_topo::folder::Folder;
-use climbid_engine_topo::format::{Role, Sidecar};
+use climbid_engine_topo::format::{Line, Role, Sidecar};
 use climbid_engine_topo::pack::metres;
 use climbid_engine_topo::photo::PhotoFacts;
 use climbid_engine_topo::store::Store;
@@ -300,6 +300,21 @@ pub fn identify(
     radius_m: f64,
     p: &Params,
 ) -> Identification {
+    identify_with(index, query, gps, exclude, radius_m, p, &|_, _| true)
+}
+
+/// As [`identify`], carrying over only the reference lines `use_line` accepts
+/// (the verdict still weighs every reference). Pre-filling a new reference photo
+/// skips lines that are themselves unchecked guesses.
+pub fn identify_with(
+    index: &Index,
+    query: &Extracted,
+    gps: Option<[f64; 2]>,
+    exclude: &[&str],
+    radius_m: f64,
+    p: &Params,
+    use_line: &dyn Fn(&Reference, &Line) -> bool,
+) -> Identification {
     let compare = |r: &'_ Reference, distance_m: Option<f64>| {
         let g = PairGeometry::new(&r.features, query, p);
         (
@@ -360,7 +375,12 @@ pub fn identify(
         },
     );
     for (c, r, g) in sources {
-        for l in r.sidecar.lines.iter().filter(|l| l.points.len() >= 2) {
+        for l in r
+            .sidecar
+            .lines
+            .iter()
+            .filter(|l| l.points.len() >= 2 && use_line(r, l))
+        {
             let Some(proj) = project_line(l, g, p) else {
                 continue;
             };

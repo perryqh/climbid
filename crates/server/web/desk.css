@@ -87,6 +87,9 @@ nav#photos .photo.has-unsaved { box-shadow: inset 3px 0 0 var(--warn); }
 .origin { display: block; color: var(--quiet); font-size: 12px; margin-left: 16px; }
 .origin.newest, .origin.in_sync { color: var(--good); }
 .origin.kept, .origin.set_aside, .origin.behind { color: var(--warn); }
+.origin.guess { color: var(--warn); }
+.confirm-guess { margin-left: 16px; font-size: 12px; }
+#confirm-guesses { margin: 4px 0; }
 #find-photos { list-style: none; padding: 0; margin: 0; }
 #find-photos li { padding: 4px; border-radius: 4px; cursor: pointer; }
 #find-photos li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }

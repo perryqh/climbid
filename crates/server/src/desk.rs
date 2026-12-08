@@ -521,6 +521,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/climbs"), get(search_climbs))
         .route(&at("/api/climbs/all"), get(all_climbs))
         .route(&at("/api/photos/{id}/origins"), get(photo_origins))
+        .route(&at("/api/photos/{id}/confirm"), post(confirm_guesses))
         .route(&at("/api/photos/{id}/history"), get(photo_history))
         .route(&at("/api/lines"), get(find_lines))
         .route(&at("/api/gold"), get(gold_set))
@@ -1139,6 +1140,34 @@ impl State {
         self.folder().photos.get(id).map(|e| e.path.clone())
     }
 
+    /// Photo `id`'s hash and its details as the desk has them (the saved
+    /// sidecar's, else its template's: where it was taken, its role), while
+    /// it's on the desk.
+    pub fn photo_hash_and_details(
+        &self,
+        id: &str,
+    ) -> Option<(String, climbid_engine_topo::format::Photo)> {
+        let entry = self.entry(id).ok()?;
+        let facts = self.facts(&entry).ok()?;
+        let photo = match self.read_sidecar(id).ok().flatten() {
+            Some(s) => s.photo,
+            None => folder::template(&entry, &facts).photo,
+        };
+        Some((facts.sha256, photo))
+    }
+
+    /// The climbs whose line on photo `id` is still an unchecked guess: carried
+    /// from another photo when it was added, or left as Identify drew it.
+    pub fn guessed_climbs(&self, id: &str) -> std::collections::HashSet<String> {
+        self.store
+            .origins_of_photo(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|o| GUESSES.contains(&o.kind.as_str()))
+            .map(|o| o.climb_uuid)
+            .collect()
+    }
+
     /// Checks `lines` as a sidecar for a photo that isn't on the desk yet.
     pub fn check_lines(
         &self,
@@ -1463,6 +1492,96 @@ async fn put_starts(
             }),
         )),
     }
+}
+
+#[derive(Deserialize)]
+struct ConfirmIn {
+    climbs: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ConfirmOut {
+    confirmed: Vec<String>,
+}
+
+/// At most this many climbs in one confirm.
+const MAX_CONFIRM: usize = 200;
+
+/// Marks guessed lines on a photo as right, as they are: from now on they count
+/// like lines drawn here, so they spread to the wall's other photos (as a desk
+/// save of a moved line does). Every climb must have a guessed line on the
+/// photo; otherwise nothing is confirmed.
+async fn confirm_guesses(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    actor: Option<Extension<Actor>>,
+    UrlPath(id): UrlPath<String>,
+    body: String,
+) -> Result<Json<ConfirmOut>, ApiError> {
+    let input: ConfirmIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    let mut climbs = input.climbs;
+    climbs.sort();
+    climbs.dedup();
+    if climbs.is_empty() || climbs.len() > MAX_CONFIRM {
+        return Err(ApiError::unprocessable(format!(
+            "climbs: give 1 to {MAX_CONFIRM} climbs"
+        )));
+    }
+    st.entry_in(&id, &crags(scope))?;
+    let by = actor.map(|Extension(Actor(who))| who);
+    let (st2, id2) = (st.clone(), id.clone());
+    let confirmed = tokio::task::spawn_blocking(move || {
+        // No save can slip in between checking the guesses and confirming them.
+        let _edit = st2.lock_edits();
+        let sidecar = st2.read_sidecar(&id2).map_err(ApiError::internal)?;
+        let guessed = st2.guessed_climbs(&id2);
+        for c in &climbs {
+            let drawn = sidecar.as_ref().is_some_and(|s| {
+                s.lines
+                    .iter()
+                    .any(|l| &l.climb_uuid == c && l.points.len() >= 2)
+            });
+            if !drawn {
+                return Err(ApiError::not_found(format!(
+                    "{id2} has no saved line for {c}"
+                )));
+            }
+            if !guessed.contains(c) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    format!("{c} on {id2} isn't a guess; it counts already"),
+                ));
+            }
+        }
+        let at = folder::now_rfc3339();
+        // Unlike a save's origins, this is the whole change: a failure is an error.
+        st2.store
+            .set_origins(
+                &climbs
+                    .iter()
+                    .map(|c| Origin {
+                        photo_id: id2.clone(),
+                        climb_uuid: c.clone(),
+                        kind: "confirmed".into(),
+                        from_photo: None,
+                        by: by.clone(),
+                        approved_by: None,
+                        at: at.clone(),
+                        seq: 0,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(ApiError::internal)?;
+        Ok(climbs)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    let hook = st.on_edit.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(hook) = hook {
+        hook(id, confirmed.clone());
+    }
+    Ok(Json(ConfirmOut { confirmed }))
 }
 
 #[derive(Deserialize)]
@@ -2127,7 +2246,12 @@ async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
 
 /// Kinds of origin that are a line someone drew themselves: the newest of these
 /// is the climb's current line, which the other photos follow.
-const SOURCES: [&str; 2] = ["drawn", "suggested"];
+const SOURCES: [&str; 3] = ["drawn", "suggested", "confirmed"];
+
+/// Origin kinds of a line nobody has checked yet: `guess` (carried onto a new
+/// photo from a matching one) and `identify` (Identify's guess on a suggested
+/// photo). They never spread, and are never carried onto another new photo.
+pub const GUESSES: [&str; 2] = ["guess", "identify"];
 
 /// One photo's line for a climb, and where it came from.
 #[derive(Serialize, Debug, Clone)]
@@ -2268,7 +2392,7 @@ impl State {
                 },
                 "own" => "own_line",
                 "kept" => "kept",
-                "identify" => "guess",
+                "identify" | "guess" => "guess",
                 _ => "older",
             },
         };
