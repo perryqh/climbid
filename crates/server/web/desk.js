@@ -551,6 +551,18 @@ function heldNote(held) {
   return ` Not saved yet: ${names} (needs at least 2 points; draw it or delete it).`;
 }
 
+/**
+ * The server's warning that two lines' starts run the other way round from
+ * OpenBeta's left-to-right order (names swapped?), for the header: on a phone
+ * the Check list is below the fold. A warning only; the save went through.
+ */
+function swappedNote(issues) {
+  const sw = (issues || []).filter((i) => i.level === 'warning' && / look swapped: /.test(i.message));
+  if (!sw.length) return '';
+  const first = sw[0].message.split(': ')[0];
+  return ` Check the names: ${first}${sw.length > 1 ? ` (and ${sw.length - 1} more under Check)` : ''}.`;
+}
+
 /** Saves the open photo. Gives 'saved', 'held' (saved but for unfinished lines) or 'failed'. */
 async function save() {
   if (!cur) return 'failed';
@@ -592,7 +604,8 @@ async function save() {
     lastErrors = new Map();
     if (sel.line >= lines().length) sel = { line: -1, point: -1, mask: -1 };
     touched();
-    saveStatus(`Saved at ${clock()}.${heldNote(held)}`, held.length ? 'bad' : 'ok');
+    const swapped = swappedNote(r.json.issues);
+    saveStatus(`Saved at ${clock()}.${heldNote(held)}${swapped}`, held.length ? 'bad' : swapped ? 'warn' : 'ok');
     showIssues(r.json.issues, true);
     render(); renderSide();
     await loadPhotos();

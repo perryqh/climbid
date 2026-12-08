@@ -3062,6 +3062,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn swapped_names_save_with_a_warning_that_load_repeats() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sidecar = a["sidecar"].clone();
+        // OpenBeta: The Flatiron (1) is left of Big Flat Iron (2). Drawn the other way round.
+        sidecar["lines"] = serde_json::json!([
+            {"climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": [[0.2, 0.9], [0.25, 0.3]]},
+            {"climb_uuid": pk::THE_FLATIRON, "climb_name": "The Flatiron", "points": [[0.6, 0.9], [0.65, 0.3]]}
+        ]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sidecar.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "a warning, not a refusal: {out}");
+        assert_eq!(out["saved"], true);
+        let issues = out["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{out}");
+        assert_eq!(issues[0]["level"], "warning");
+        assert_eq!(issues[0]["at"], "lines[1].points[0]");
+        assert!(
+            issues[0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("\"The Flatiron\" and \"Big Flat Iron\" look swapped: ")
+        );
+        assert!(testdb::text(&f.annotations, "flat_1").contains("The Flatiron"));
+        let (_, again) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        assert_eq!(again["issues"], out["issues"]);
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["status"], "warnings");
+
+        // Put right, the warning goes.
+        let mut fixed = out["sidecar"].clone();
+        fixed["lines"][0]["points"] = serde_json::json!([[0.7, 0.9], [0.75, 0.3]]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(fixed.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["issues"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
     async fn invalid_save_is_refused_and_nothing_written() {
         let f = fixture();
         let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;

@@ -19,6 +19,18 @@ pub struct Climb {
     pub left_right_index: Option<i64>,
 }
 
+/// OpenBeta's `left_right_index` when it doesn't know where a climb sits.
+pub const UNKNOWN_LEFT_RIGHT: i64 = 999_999;
+
+impl Climb {
+    /// Where the climb sits left to right among its area's climbs, when OpenBeta
+    /// knows: `None` for a missing index, a negative one, or [`UNKNOWN_LEFT_RIGHT`].
+    pub fn known_left_right(&self) -> Option<i64> {
+        self.left_right_index
+            .filter(|i| (0..UNKNOWN_LEFT_RIGHT).contains(i))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Area {
     pub uuid: String,
