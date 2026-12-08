@@ -673,7 +673,13 @@ async fn capture(
         return not_found();
     };
     match save_capture(&st, &headers, mp, store, desk).await {
-        Ok((status, out)) => (status, Json(out)).into_response(),
+        Ok((status, out)) => {
+            // Another angle of a wall with lines opens on the desk with them guessed.
+            if out.created {
+                tokio::spawn(crate::prefill::prefill(st.clone(), out.id.clone()));
+            }
+            (status, Json(out)).into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -5986,6 +5992,425 @@ pub(crate) mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         panic!("timed out waiting for {what}");
+    }
+
+    /// Photo `id`'s saved lines (name, points), or None with no sidecar yet.
+    fn lines_if_any(d: &Desk, id: &str) -> Option<Vec<(String, Vec<[f64; 2]>)>> {
+        crate::desk::testdb::has(&d.annotations, id).then(|| saved_lines(d, id))
+    }
+
+    /// Where each line on photo `id` came from, as the desk shows it: climb name
+    /// -> (status, kind, from_photo).
+    async fn origins_of(
+        d: &Desk,
+        cookie: &str,
+        id: &str,
+    ) -> std::collections::BTreeMap<String, (String, String, String)> {
+        let (s, _, body) = send(
+            &d.app,
+            get(&format!("/desk/api/photos/{id}/origins"), Some(cookie)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                let t = |k: &str| o[k].as_str().unwrap_or_default().to_string();
+                (t("climb_uuid"), (t("status"), t("kind"), t("from_photo")))
+            })
+            .collect()
+    }
+
+    fn confirm_req(
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        id: &str,
+        body: &str,
+    ) -> Request<Body> {
+        let mut b = Request::post(format!("/desk/api/photos/{id}/confirm"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::from(body.to_string())).unwrap()
+    }
+
+    fn guessed(d: &Desk, photo: &str, climbs: &[&str]) {
+        d.server.desk.as_ref().unwrap().record_origins(
+            &climbs
+                .iter()
+                .map(|c| climbid_engine_topo::store::Origin {
+                    photo_id: photo.into(),
+                    climb_uuid: (*c).into(),
+                    kind: "guess".into(),
+                    from_photo: Some("somewhere".into()),
+                    by: None,
+                    approved_by: None,
+                    at: climbid_engine_topo::folder::now_rfc3339(),
+                    seq: 0,
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_capture_of_an_annotated_wall_opens_with_its_lines_guessed() {
+        // "wall" shows the capture's rock; "other" doesn't.
+        let d = desk_server_photos(true, true, &[("wall", 7), ("other", 99)]);
+        let c = signed_in(&d.app, PERRY).await;
+        let refs = |d: &Desk| d.server.index.read().unwrap().references.len();
+        draw(&d, &c, "wall", &[("Left Crack", 0.3), ("Right Face", 0.6)]).await;
+        draw(&d, &c, "other", &[("Pine", 0.5)]).await;
+        wait_until("both photos in the index", || refs(&d) == 2).await;
+
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&jpeg(7)),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        wait_until("the capture's guessed lines", || {
+            lines_if_any(&d, &id).is_some_and(|l| l.len() == 2)
+        })
+        .await;
+        // The wall's two climbs, where the wall has them, simplified like any
+        // carried line; nothing from the other rock.
+        let got = saved_lines(&d, &id);
+        assert_eq!(
+            got.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(),
+            ["Left Crack", "Right Face"]
+        );
+        for ((_, pts), x) in got.iter().zip([0.3, 0.6]) {
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            assert!(
+                (a[0] - x).abs() < 0.02 && (a[1] - 0.9).abs() < 0.02,
+                "{got:?}"
+            );
+            assert!(
+                (b[0] - x - 0.1).abs() < 0.02 && (b[1] - 0.1).abs() < 0.02,
+                "{got:?}"
+            );
+        }
+        // Marked as guesses from "wall", and the capture is a reference photo now.
+        let o = origins_of(&d, &c, &id).await;
+        let guess = |from: &str| ("guess".to_string(), "guess".to_string(), from.to_string());
+        assert_eq!(o["local:left-crack"], guess("wall"));
+        assert_eq!(o["local:right-face"], guess("wall"));
+        wait_until("the capture in the index", || refs(&d) == 3).await;
+
+        // Moving Right Face on the capture spreads that line only: the untouched
+        // guess stays a guess and doesn't overwrite the wall's own Left Crack.
+        let wall_left = saved_lines(&d, "wall")[0].1.clone();
+        assert_eq!(wall_left.len(), 3, "the wall's line as drawn");
+        let mut sc: climbid_engine_topo::format::Sidecar =
+            climbid_engine_topo::format::Sidecar::from_json(&crate::desk::testdb::text(
+                &d.annotations,
+                &id,
+            ))
+            .unwrap();
+        sc.lines[1].points = vec![[0.62, 0.9], [0.66, 0.5], [0.7, 0.1]];
+        let mut req = desk_put(Some(&c), Some(ORIGIN), serde_json::to_string(&sc).unwrap());
+        *req.uri_mut() = format!("/desk/api/photos/{id}/annotation").parse().unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        wait_until("the wall's Right Face to follow", || {
+            saved_lines(&d, "wall")[1].1[0][0] > 0.61
+        })
+        .await;
+        assert_eq!(
+            saved_lines(&d, "wall")[0].1,
+            wall_left,
+            "Left Crack untouched"
+        );
+        let o = origins_of(&d, &c, &id).await;
+        assert_eq!(o["local:left-crack"], guess("wall"));
+        assert_eq!(o["local:right-face"].0, "newest");
+
+        // Confirming the guess makes it count: it's the newest line and the wall follows it.
+        let (s, _, body) = send(
+            &d.app,
+            confirm_req(
+                Some(&c),
+                Some(ORIGIN),
+                &id,
+                r#"{"climbs": ["local:left-crack"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body)["confirmed"],
+            serde_json::json!(["local:left-crack"])
+        );
+        let o = origins_of(&d, &c, &id).await;
+        assert_eq!(
+            (
+                o["local:left-crack"].0.as_str(),
+                o["local:left-crack"].1.as_str()
+            ),
+            ("newest", "confirmed")
+        );
+        wait_until("the wall's Left Crack redrawn from the capture", || {
+            saved_lines(&d, "wall")[0].1.len() == 2
+        })
+        .await;
+        // The other rock was never touched.
+        assert_eq!(saved_lines(&d, "other")[0].1.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_new_photo_gets_no_guesses_without_a_match_or_once_it_has_lines() {
+        use crate::prefill::prefill;
+        // "twin" and "late" show "wall"'s rock; "lonely" shows nothing on the desk.
+        let d = desk_server_photos(
+            true,
+            false,
+            &[
+                ("wall", 7),
+                ("twin", 7),
+                ("late", 7),
+                ("lonely", 55),
+                ("gone", 7),
+                ("gold", 7),
+            ],
+        );
+        let c = signed_in(&d.app, PERRY).await;
+        let refs = |d: &Desk| d.server.index.read().unwrap().references.len();
+        draw(&d, &c, "wall", &[("Left Crack", 0.3)]).await;
+        wait_until("wall in the index", || refs(&d) == 1).await;
+        let st = d.server.clone();
+
+        // A held-out test photo (the gold set) of the same rock: never touched.
+        let (_, _, body) = send(&d.app, get("/desk/api/photos/gold/annotation", Some(&c))).await;
+        let mut sc = json(&body)["sidecar"].clone();
+        sc["photo"]["role"] = "test".into();
+        let mut req = desk_put(Some(&c), Some(ORIGIN), sc.to_string());
+        *req.uri_mut() = "/desk/api/photos/gold/annotation".parse().unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(prefill(st.clone(), "gold".into()).await.is_empty());
+        assert!(saved_lines(&d, "gold").is_empty());
+
+        // No reference of its rock: nothing written, not even an empty sidecar.
+        assert!(prefill(st.clone(), "lonely".into()).await.is_empty());
+        assert!(lines_if_any(&d, "lonely").is_none());
+
+        // A line that is itself a guess isn't carried on (a guess of a guess) ...
+        guessed(&d, "wall", &["local:left-crack"]);
+        assert!(prefill(st.clone(), "twin".into()).await.is_empty());
+        assert!(lines_if_any(&d, "twin").is_none());
+        // ... until someone checks it.
+        let (s, _, body) = send(
+            &d.app,
+            confirm_req(
+                Some(&c),
+                Some(ORIGIN),
+                "wall",
+                r#"{"climbs": ["local:left-crack"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let got = prefill(st.clone(), "twin".into()).await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from, "wall");
+        assert_eq!(saved_lines(&d, "twin")[0].0, "Left Crack");
+        // Running again (a retried upload) changes nothing: it has lines now.
+        assert!(prefill(st.clone(), "twin".into()).await.is_empty());
+
+        // Lines drawn on the desk first are left exactly as they are.
+        draw(&d, &c, "late", &[("Pine", 0.7)]).await;
+        assert!(prefill(st.clone(), "late".into()).await.is_empty());
+        assert_eq!(
+            saved_lines(&d, "late"),
+            vec![(
+                "Pine".to_string(),
+                vec![[0.7, 0.9], [0.7 + 0.05, 0.5], [0.7 + 0.1, 0.1]]
+            )]
+        );
+
+        // A photo deleted on the desk gets nothing.
+        let del = Request::delete("/desk/api/photos/gone")
+            .header(header::COOKIE, &c)
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::empty())
+            .unwrap();
+        let (s, _, body) = send(&d.app, del).await;
+        assert!(s.is_success(), "{s}: {body}");
+        assert!(prefill(st.clone(), "gone".into()).await.is_empty());
+        assert!(lines_if_any(&d, "gone").is_none());
+    }
+
+    #[tokio::test]
+    async fn confirming_needs_an_editor_our_origin_and_a_guessed_line() {
+        let d = desk_server_photos(true, false, &[("wall", 7)]);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        draw(
+            &d,
+            &perry,
+            "wall",
+            &[("Left Crack", 0.3), ("Right Face", 0.6)],
+        )
+        .await;
+        guessed(&d, "wall", &["local:left-crack"]);
+        let one = r#"{"climbs": ["local:left-crack"]}"#;
+        let status = |r: (StatusCode, HeaderMap, String)| r.0;
+
+        // Not signed in, a climber who doesn't edit, or another site: refused.
+        assert_eq!(
+            status(send(&d.app, confirm_req(None, Some(ORIGIN), "wall", one)).await),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status(
+                send(
+                    &d.app,
+                    confirm_req(Some(&friend), Some(ORIGIN), "wall", one)
+                )
+                .await
+            ),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(send(&d.app, confirm_req(Some(&perry), None, "wall", one)).await),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(
+                send(
+                    &d.app,
+                    confirm_req(Some(&perry), Some("https://evil.example"), "wall", one)
+                )
+                .await
+            ),
+            StatusCode::FORBIDDEN
+        );
+        // Bad bodies, no such photo, no such line, or a line that already counts.
+        for body in [
+            "",
+            "{}",
+            r#"{"climbs": []}"#,
+            r#"{"climbs": "local:left-crack"}"#,
+        ] {
+            let (s, _, b) = send(
+                &d.app,
+                confirm_req(Some(&perry), Some(ORIGIN), "wall", body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {b}");
+        }
+        let many = serde_json::json!({"climbs": (0..201).map(|i| format!("local:c{i}")).collect::<Vec<_>>()});
+        let (s, _, _) = send(
+            &d.app,
+            confirm_req(Some(&perry), Some(ORIGIN), "wall", &many.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let (s, _, _) = send(&d.app, confirm_req(Some(&perry), Some(ORIGIN), "nope", one)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _, b) = send(
+            &d.app,
+            confirm_req(
+                Some(&perry),
+                Some(ORIGIN),
+                "wall",
+                r#"{"climbs": ["local:pine"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+        // One climb that isn't a guess refuses the lot: Left Crack stays a guess.
+        let (s, _, b) = send(
+            &d.app,
+            confirm_req(
+                Some(&perry),
+                Some(ORIGIN),
+                "wall",
+                r#"{"climbs": ["local:left-crack", "local:right-face"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{b}");
+        assert!(b.contains("isn't a guess"), "{b}");
+        let o = origins_of(&d, &perry, "wall").await;
+        assert_eq!(o["local:left-crack"].0, "guess");
+
+        // An editor from our origin: confirmed (a repeat is just the one climb).
+        let (s, _, b) = send(
+            &d.app,
+            confirm_req(
+                Some(&perry),
+                Some(ORIGIN),
+                "wall",
+                r#"{"climbs": ["local:left-crack", "local:left-crack"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(
+            json(&b)["confirmed"],
+            serde_json::json!(["local:left-crack"])
+        );
+        let o = origins_of(&d, &perry, "wall").await;
+        assert_eq!(
+            (
+                o["local:left-crack"].0.as_str(),
+                o["local:left-crack"].1.as_str()
+            ),
+            ("newest", "confirmed")
+        );
+        // The lines themselves are unchanged.
+        assert_eq!(
+            saved_lines(&d, "wall")[0].1,
+            vec![[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]
+        );
+        // Twice is refused: it counts already.
+        let (s, _, _) = send(&d.app, confirm_req(Some(&perry), Some(ORIGIN), "wall", one)).await;
+        assert_eq!(s, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_guess_that_cant_follow_a_new_line_stays_a_guess() {
+        // "lonely" doesn't show "other"'s rock, so a new Left Crack on "other" can't
+        // be carried there. Its guess stays a guess, not "its own line".
+        let d = desk_server_photos(true, false, &[("other", 99), ("lonely", 55), ("mine", 33)]);
+        let c = signed_in(&d.app, PERRY).await;
+        let refs = |d: &Desk| d.server.index.read().unwrap().references.len();
+        draw(&d, &c, "lonely", &[("Left Crack", 0.4)]).await;
+        draw(&d, &c, "mine", &[("Left Crack", 0.5)]).await;
+        guessed(&d, "lonely", &["local:left-crack"]);
+        wait_until("both in the index", || refs(&d) == 2).await;
+        draw(&d, &c, "other", &[("Left Crack", 0.2)]).await;
+        let spread = crate::suggest::spread(
+            d.server.clone(),
+            "other".into(),
+            Some(vec!["local:left-crack".into()]),
+            false,
+        )
+        .await;
+        assert!(spread.is_empty(), "{spread:?}");
+        let o = origins_of(&d, &c, "lonely").await;
+        assert_eq!(o["local:left-crack"].0, "guess");
+        // A drawn line in the same spot becomes its own line, as before.
+        let o = origins_of(&d, &c, "mine").await;
+        assert_eq!(o["local:left-crack"].0, "own_line");
+        assert_eq!(
+            saved_lines(&d, "lonely")[0].1,
+            vec![[0.4, 0.9], [0.4 + 0.05, 0.5], [0.4 + 0.1, 0.1]]
+        );
     }
 
     #[tokio::test]

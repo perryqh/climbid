@@ -1170,6 +1170,8 @@ fn spread_now(
         method: (kind == "redrawn").then(|| "carried".to_string()),
     };
     for (photo, carried) in plans {
+        // An unchecked guess that can't follow stays a guess, not the photo's own line.
+        let guessed = desk.guessed_climbs(&photo);
         let mut here: Vec<Origin> = Vec::new();
         let mut mine: Vec<Spread> = Vec::new();
         let drawn = |l: &Line| l.points.len() >= 2;
@@ -1197,7 +1199,9 @@ fn spread_now(
                     // Photos of one wall from far apart often don't match each other,
                     // and drawing on one shouldn't strip the others.
                     Some((_, Carried::Unplaced)) if !set_aside => {
-                        here.push(origin(&photo, &l.climb_uuid, "own"));
+                        if !guessed.contains(&l.climb_uuid) {
+                            here.push(origin(&photo, &l.climb_uuid, "own"));
+                        }
                         lines.push(l);
                     }
                     Some((_, Carried::Redrawn(new))) => {
