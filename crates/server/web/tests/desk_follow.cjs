@@ -81,6 +81,11 @@ async function fakeServer(page, { onTrace } = {}) {
     if (p === '/api/photos/p1/annotation' && req.method() === 'GET') {
       return json({ sidecar: { photo: { width: W, height: H, role: 'reference' }, lines: [] }, saved: false, issues: [] });
     }
+    if (p === '/api/photos/p1/annotation' && req.method() === 'PUT') {
+      const sidecar = JSON.parse(req.postData());
+      traces.saves = (traces.saves || []).concat([{ sidecar, methods: req.headers()['x-line-methods'] }]);
+      return json({ saved: true, sidecar, issues: [], version: 'v' + traces.saves.length });
+    }
     if (p === '/api/photos/p1/trace' && req.method() === 'POST') {
       const body = JSON.parse(req.postData());
       traces.push(body);
@@ -173,6 +178,10 @@ const tests = {
     await page.click('#redo');
     await page.click('#redo');
     assert.equal((await points(page)).length, 4, 'redo brings the bends back');
+    await page.click('#save');
+    await waitFor(page, async () => (traces.saves || []).length === 1, 'the save');
+    assert.equal(traces.saves[0].sidecar.lines[0].points.length, 4);
+    assert.deepEqual(JSON.parse(traces.saves[0].methods || '{}'), { c1: 'traced' }, 'the save says the line was traced');
     assert.deepEqual(errors, []);
     await ctx.close();
   },

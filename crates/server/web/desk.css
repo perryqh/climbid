@@ -20,6 +20,7 @@ header .spacer { flex: 1; }
 #save-status.ok { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
 #save-status.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); font-weight: 600; }
 #save-status.busy { color: var(--quiet); }
+#save-status.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); font-weight: 600; }
 button:disabled { opacity: .55; cursor: default; }
 #mode { color: var(--accent); font-weight: 600; }
 button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
@@ -86,6 +87,9 @@ nav#photos .photo.has-unsaved { box-shadow: inset 3px 0 0 var(--warn); }
 .origin { display: block; color: var(--quiet); font-size: 12px; margin-left: 16px; }
 .origin.newest, .origin.in_sync { color: var(--good); }
 .origin.kept, .origin.set_aside, .origin.behind { color: var(--warn); }
+.origin.guess { color: var(--warn); }
+.confirm-guess { margin-left: 16px; font-size: 12px; }
+#confirm-guesses { margin: 4px 0; }
 #find-photos { list-style: none; padding: 0; margin: 0; }
 #find-photos li { padding: 4px; border-radius: 4px; cursor: pointer; }
 #find-photos li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }

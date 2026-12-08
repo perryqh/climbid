@@ -15,7 +15,9 @@ use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use climbid_engine_topo::photo::PhotoFacts;
-use climbid_engine_topo::store::{Note, Origin, Store, Trashed, VoiceInfo};
+use climbid_engine_topo::store::{
+    Alias, CLIENT_LINE_METHODS, Check, Note, Origin, Store, Trashed, VoiceInfo, line_hash,
+};
 use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -112,7 +114,7 @@ pub struct State {
     /// Each photo's row status on the photo list (from validating its sidecar) and
     /// line count, so listing doesn't read and check every sidecar each time.
     /// Forgotten whenever that photo's sidecar is saved, deleted or restored.
-    statuses: Mutex<HashMap<String, (&'static str, usize)>>,
+    statuses: Mutex<HashMap<String, ListStatus>>,
 }
 
 impl State {
@@ -507,6 +509,11 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/photos/{id}/name"), put(put_name))
         .route(&at("/api/photos/{id}/area"), put(put_area))
         .route(&at("/api/photos/{id}/note"), put(put_note))
+        .route(&at("/api/photos/{id}/starts"), put(put_starts))
+        .route(
+            &at("/api/photos/{id}/checks/{climb}"),
+            put(put_check).delete(delete_check),
+        )
         .route(
             &at("/api/photos/{id}/voice"),
             get(get_voice).put(put_voice).delete(delete_voice),
@@ -518,8 +525,15 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/climbs"), get(search_climbs))
         .route(&at("/api/climbs/all"), get(all_climbs))
         .route(&at("/api/photos/{id}/origins"), get(photo_origins))
+        .route(&at("/api/photos/{id}/confirm"), post(confirm_guesses))
         .route(&at("/api/photos/{id}/history"), get(photo_history))
         .route(&at("/api/lines"), get(find_lines))
+        .route(&at("/api/gold"), get(gold_set))
+        .route(&at("/api/aliases"), get(list_aliases))
+        .route(
+            &at("/api/aliases/{local}"),
+            put(put_alias).delete(delete_alias),
+        )
         .route(&at("/api/lines/{climb}"), get(climb_lines))
         .with_state(state)
 }
@@ -532,6 +546,9 @@ impl ApiError {
     }
     fn forbidden(m: String) -> Self {
         Self(StatusCode::FORBIDDEN, m)
+    }
+    fn bad_request(m: String) -> Self {
+        Self(StatusCode::BAD_REQUEST, m)
     }
     pub(crate) fn unprocessable(m: impl Into<String>) -> Self {
         Self(StatusCode::UNPROCESSABLE_ENTITY, m.into())
@@ -549,6 +566,10 @@ impl IntoResponse for ApiError {
 
 type Shared = AxState<Arc<State>>;
 
+/// A photo's list status ("none", "ok", "warnings" or "invalid"), its drawn
+/// lines and its start-only lines.
+type ListStatus = (&'static str, usize, usize);
+
 #[derive(Serialize)]
 struct PhotoRow {
     #[serde(flatten)]
@@ -563,7 +584,10 @@ struct PhotoRow {
     area_from: Option<AreaFrom>,
     /// "none" (no sidecar), "ok", "warnings" or "invalid".
     status: &'static str,
+    /// Lines drawn (2 points or more).
     lines: usize,
+    /// Start-only lines (one point, tapped at the crag): climbs still to draw up from.
+    starts: usize,
 }
 
 /// The photos in the editor's crags.
@@ -588,7 +612,7 @@ impl State {
         newest_first(photos)
             .into_iter()
             .map(|entry| {
-                let (status, lines) = self.status(&entry.id);
+                let (status, lines, starts) = self.status(&entry.id);
                 let Note { text, voice } = self.note(&entry.id);
                 PhotoRow {
                     name: self.name(&entry.id),
@@ -598,19 +622,21 @@ impl State {
                     entry,
                     status,
                     lines,
+                    starts,
                 }
             })
             .collect()
     }
 
-    /// Photo `id`'s list status and line count, from the cache or its sidecar.
-    fn status(&self, id: &str) -> (&'static str, usize) {
+    /// Photo `id`'s list status, drawn line count and start-only count, from
+    /// the cache or its sidecar.
+    fn status(&self, id: &str) -> ListStatus {
         if let Some(&s) = self.statuses().get(id) {
             return s;
         }
         let s = match self.read_sidecar(id) {
-            Ok(None) => ("none", 0),
-            Err(_) => ("invalid", 0),
+            Ok(None) => ("none", 0, 0),
+            Err(_) => ("invalid", 0, 0),
             Ok(Some(s)) => {
                 let ctx = validate::Context {
                     file_stem: Some(id),
@@ -625,7 +651,8 @@ impl State {
                 } else {
                     "warnings"
                 };
-                (status, s.lines.len())
+                let starts = s.lines.iter().filter(|l| l.is_start_only()).count();
+                (status, s.lines.len() - starts, starts)
             }
         };
         self.statuses().insert(id.to_string(), s);
@@ -637,7 +664,7 @@ impl State {
         self.statuses().remove(id);
     }
 
-    fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, (&'static str, usize)>> {
+    fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListStatus>> {
         self.statuses.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -812,6 +839,14 @@ async fn put_annotation(
 ) -> Result<(StatusCode, Json<SaveOut>), ApiError> {
     st.entry_in(&id, &crags(scope))?;
     let base = Base::from_headers(&headers);
+    let methods = match headers.get(LINE_METHODS_HEADER) {
+        None => BTreeMap::new(),
+        Some(v) => v
+            .to_str()
+            .map_err(|_| "not text".to_string())
+            .and_then(line_methods)
+            .map_err(|e| ApiError::bad_request(format!("{LINE_METHODS_HEADER}: {e}")))?,
+    };
     let sidecar = match Sidecar::from_json(&body) {
         Ok(s) => s,
         Err(e) => {
@@ -905,6 +940,7 @@ async fn put_annotation(
                         approved_by: None,
                         at: folder::now_rfc3339(),
                         seq: 0,
+                        method: Some(method_of(&methods, c)),
                     })
                     .collect::<Vec<_>>(),
             );
@@ -937,6 +973,40 @@ async fn put_annotation(
         )),
         Err(e) => Err(e),
     }
+}
+
+/// The request header in which the desk says how it made each line it sends:
+/// a JSON object from climb uuid to one of [`CLIENT_LINE_METHODS`].
+pub const LINE_METHODS_HEADER: &str = "x-line-methods";
+/// Most climbs one save can name a method for.
+const MAX_LINE_METHODS: usize = 200;
+
+/// Reads a page's claims of how it made each line: `{"<climb uuid>": "snapped"}`.
+/// Only the methods a person's own drawing can have; `carried` and `guess` are
+/// the server's to set.
+pub fn line_methods(text: &str) -> Result<BTreeMap<String, String>, String> {
+    if text.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let map: BTreeMap<String, String> =
+        serde_json::from_str(text).map_err(|e| format!("not a JSON object of strings: {e}"))?;
+    if map.len() > MAX_LINE_METHODS {
+        return Err(format!("at most {MAX_LINE_METHODS} climbs"));
+    }
+    for (climb, m) in &map {
+        if climb.is_empty() || climb.len() > 200 {
+            return Err("each climb uuid is 1 to 200 characters".into());
+        }
+        if !CLIENT_LINE_METHODS.contains(&m.as_str()) {
+            return Err(format!("{m:?} is not one of {CLIENT_LINE_METHODS:?}"));
+        }
+    }
+    Ok(map)
+}
+
+/// How the line for `climb` was made, by the page's word; `hand` when it didn't say.
+pub fn method_of(methods: &BTreeMap<String, String>, climb: &str) -> String {
+    methods.get(climb).cloned().unwrap_or_else(|| "hand".into())
 }
 
 /// Climbs drawn (two points or more) in `after` whose line is new or moved since
@@ -975,6 +1045,8 @@ impl State {
         if let Some(a) = &entry.area {
             sidecar.photo.area_uuid = Some(a.uuid.clone());
         }
+        // A local climb OpenBeta has since listed is saved under its new id.
+        self.resolve_aliases(entry, &mut sidecar.lines);
         let ctx = validate::Context {
             file_stem: Some(id),
             photo: Some(&facts),
@@ -1070,6 +1142,34 @@ impl State {
     /// The file of photo `id`, while it's on the desk.
     pub fn photo_path(&self, id: &str) -> Option<PathBuf> {
         self.folder().photos.get(id).map(|e| e.path.clone())
+    }
+
+    /// Photo `id`'s hash and its details as the desk has them (the saved
+    /// sidecar's, else its template's: where it was taken, its role), while
+    /// it's on the desk.
+    pub fn photo_hash_and_details(
+        &self,
+        id: &str,
+    ) -> Option<(String, climbid_engine_topo::format::Photo)> {
+        let entry = self.entry(id).ok()?;
+        let facts = self.facts(&entry).ok()?;
+        let photo = match self.read_sidecar(id).ok().flatten() {
+            Some(s) => s.photo,
+            None => folder::template(&entry, &facts).photo,
+        };
+        Some((facts.sha256, photo))
+    }
+
+    /// The climbs whose line on photo `id` is still an unchecked guess: carried
+    /// from another photo when it was added, or left as Identify drew it.
+    pub fn guessed_climbs(&self, id: &str) -> std::collections::HashSet<String> {
+        self.store
+            .origins_of_photo(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|o| GUESSES.contains(&o.kind.as_str()))
+            .map(|o| o.climb_uuid)
+            .collect()
     }
 
     /// Checks `lines` as a sidecar for a photo that isn't on the desk yet.
@@ -1268,6 +1368,224 @@ async fn put_note(
         notes.remove(&id);
     }
     Ok(Json(NoteOut { id, note, voice }))
+}
+
+/// The most climb starts one photo takes in one request: as many climbs as
+/// a capture may tag.
+pub const MAX_STARTS: usize = crate::capture::MAX_TARGETS;
+/// A climb name's length limit, as for capture tags.
+pub const MAX_START_NAME: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartsIn {
+    starts: Vec<StartIn>,
+}
+
+/// Where one climb starts on the photo, tapped on the capture page.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartIn {
+    climb_uuid: String,
+    climb_name: String,
+    /// `[x, y]` as fractions of the upright photo, like every line point.
+    at: [f64; 2],
+}
+
+#[derive(Serialize, Debug)]
+struct StartsOut {
+    id: String,
+    /// True when this wrote a new version; false when the photo already had
+    /// exactly these starts (a retry).
+    saved: bool,
+    /// Climbs whose start is now on the photo.
+    placed: Vec<String>,
+    /// Climbs already drawn on the photo: their line is kept as it is.
+    kept: Vec<String>,
+    /// Why the server refused, or its warnings.
+    issues: Vec<Issue>,
+}
+
+/// Puts where climbs start on a photo, tapped on the capture page right after
+/// the shot, as start-only lines (one point each, `docs/annotation-format.md`).
+/// A climb with no line gets a start; a start-only line moves to the new
+/// point; a drawn line is never touched. Other lines stay as they are, and
+/// sending the same starts again changes nothing. Starts don't spread to other
+/// photos and aren't matched: only drawn lines are.
+async fn put_starts(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath(id): UrlPath<String>,
+    body: String,
+) -> Result<(StatusCode, Json<StartsOut>), ApiError> {
+    let input: StartsIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    let mut starts = input.starts;
+    if starts.len() > MAX_STARTS {
+        return Err(ApiError::unprocessable(format!(
+            "at most {MAX_STARTS} starts per photo"
+        )));
+    }
+    let mut seen = HashSet::new();
+    for s in &mut starts {
+        s.climb_name = s
+            .climb_name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if s.climb_name.is_empty() || s.climb_name.chars().count() > MAX_START_NAME {
+            return Err(ApiError::unprocessable(format!(
+                "each start needs a climb name of 1 to {MAX_START_NAME} characters"
+            )));
+        }
+        if !seen.insert(s.climb_uuid.clone()) {
+            return Err(ApiError::unprocessable(format!(
+                "{} has two starts; a climb starts in one place",
+                s.climb_name
+            )));
+        }
+    }
+    st.entry_in(&id, &crags(scope))?;
+    let st2 = st.clone();
+    let id2 = id.clone();
+    let (placed, kept, saved) = tokio::task::spawn_blocking(move || {
+        let mut placed = Vec::new();
+        let mut kept = Vec::new();
+        let saved = st2.update_lines(&id2, |current| {
+            let before = current.map(|s| s.lines.clone()).unwrap_or_default();
+            let mut lines = before.clone();
+            for s in &starts {
+                match lines.iter_mut().find(|l| l.climb_uuid == s.climb_uuid) {
+                    Some(l) if l.is_drawn() => kept.push(s.climb_uuid.clone()),
+                    Some(l) => {
+                        l.points = vec![s.at];
+                        placed.push(s.climb_uuid.clone());
+                    }
+                    None => {
+                        lines.push(climbid_engine_topo::format::Line::start_only(
+                            &s.climb_uuid,
+                            &s.climb_name,
+                            s.at,
+                        ));
+                        placed.push(s.climb_uuid.clone());
+                    }
+                }
+            }
+            (lines != before).then_some(lines)
+        });
+        (placed, kept, saved)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    let out = |saved, issues| StartsOut {
+        id: id.clone(),
+        saved,
+        placed: placed.clone(),
+        kept: kept.clone(),
+        issues,
+    };
+    match saved.map_err(ApiError::internal)? {
+        None => Ok((StatusCode::OK, Json(out(false, vec![])))),
+        Some(Ok(issues)) => Ok((StatusCode::OK, Json(out(true, issues)))),
+        Some(Err(issues)) => Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(StartsOut {
+                placed: vec![],
+                kept: vec![],
+                ..out(false, issues)
+            }),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConfirmIn {
+    climbs: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ConfirmOut {
+    confirmed: Vec<String>,
+}
+
+/// At most this many climbs in one confirm.
+const MAX_CONFIRM: usize = 200;
+
+/// Marks guessed lines on a photo as right, as they are: from now on they count
+/// like lines drawn here, so they spread to the wall's other photos (as a desk
+/// save of a moved line does). Every climb must have a guessed line on the
+/// photo; otherwise nothing is confirmed.
+async fn confirm_guesses(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    actor: Option<Extension<Actor>>,
+    UrlPath(id): UrlPath<String>,
+    body: String,
+) -> Result<Json<ConfirmOut>, ApiError> {
+    let input: ConfirmIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    let mut climbs = input.climbs;
+    climbs.sort();
+    climbs.dedup();
+    if climbs.is_empty() || climbs.len() > MAX_CONFIRM {
+        return Err(ApiError::unprocessable(format!(
+            "climbs: give 1 to {MAX_CONFIRM} climbs"
+        )));
+    }
+    st.entry_in(&id, &crags(scope))?;
+    let by = actor.map(|Extension(Actor(who))| who);
+    let (st2, id2) = (st.clone(), id.clone());
+    let confirmed = tokio::task::spawn_blocking(move || {
+        // No save can slip in between checking the guesses and confirming them.
+        let _edit = st2.lock_edits();
+        let sidecar = st2.read_sidecar(&id2).map_err(ApiError::internal)?;
+        let guessed = st2.guessed_climbs(&id2);
+        for c in &climbs {
+            let drawn = sidecar.as_ref().is_some_and(|s| {
+                s.lines
+                    .iter()
+                    .any(|l| &l.climb_uuid == c && l.points.len() >= 2)
+            });
+            if !drawn {
+                return Err(ApiError::not_found(format!(
+                    "{id2} has no saved line for {c}"
+                )));
+            }
+            if !guessed.contains(c) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    format!("{c} on {id2} isn't a guess; it counts already"),
+                ));
+            }
+        }
+        let at = folder::now_rfc3339();
+        // Unlike a save's origins, this is the whole change: a failure is an error.
+        st2.store
+            .set_origins(
+                &climbs
+                    .iter()
+                    .map(|c| Origin {
+                        photo_id: id2.clone(),
+                        climb_uuid: c.clone(),
+                        kind: "confirmed".into(),
+                        from_photo: None,
+                        by: by.clone(),
+                        approved_by: None,
+                        at: at.clone(),
+                        seq: 0,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(ApiError::internal)?;
+        Ok(climbs)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    let hook = st.on_edit.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(hook) = hook {
+        hook(id, confirmed.clone());
+    }
+    Ok(Json(ConfirmOut { confirmed }))
 }
 
 #[derive(Deserialize)]
@@ -1932,7 +2250,12 @@ async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
 
 /// Kinds of origin that are a line someone drew themselves: the newest of these
 /// is the climb's current line, which the other photos follow.
-const SOURCES: [&str; 2] = ["drawn", "suggested"];
+const SOURCES: [&str; 3] = ["drawn", "suggested", "confirmed"];
+
+/// Origin kinds of a line nobody has checked yet: `guess` (carried onto a new
+/// photo from a matching one) and `identify` (Identify's guess on a suggested
+/// photo). They never spread, and are never carried onto another new photo.
+pub const GUESSES: [&str; 2] = ["guess", "identify"];
 
 /// One photo's line for a climb, and where it came from.
 #[derive(Serialize, Debug, Clone)]
@@ -1951,6 +2274,9 @@ pub struct LineOrigin {
     pub status: &'static str,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub origin: Option<OriginOut>,
+    /// When the line was confirmed standing at the base of the climb, if it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckOut>,
     /// The photo with the climb's newest drawn line, when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newest_photo: Option<String>,
@@ -1958,9 +2284,34 @@ pub struct LineOrigin {
     pub newest_name: Option<String>,
 }
 
+/// A line's latest check at the crag.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct CheckOut {
+    /// `YYYY-MM-DD`, the checker's own day.
+    pub checked_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// False when the line has changed since (redrawn, carried, moved), so the
+    /// check was of an older line.
+    pub current: bool,
+}
+
+impl CheckOut {
+    fn of(c: &Check, line: &climbid_engine_topo::format::Line) -> Self {
+        Self {
+            checked_on: c.checked_on.clone(),
+            by: c.by.clone(),
+            current: c.line_hash == line_hash(line),
+        }
+    }
+}
+
 #[derive(Serialize, Debug, Clone)]
 pub struct OriginOut {
     pub kind: String,
+    /// How the line was made (see `store::LINE_METHODS`), when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_photo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2016,6 +2367,7 @@ impl State {
     fn origin_out(&self, o: &Origin) -> OriginOut {
         OriginOut {
             kind: o.kind.clone(),
+            method: o.method.clone(),
             from_photo: o.from_photo.clone(),
             from_name: o.from_photo.as_deref().map(|p| self.display_name(p)),
             by: o.by.clone(),
@@ -2044,7 +2396,7 @@ impl State {
                 },
                 "own" => "own_line",
                 "kept" => "kept",
-                "identify" => "guess",
+                "identify" | "guess" => "guess",
                 _ => "older",
             },
         };
@@ -2058,6 +2410,7 @@ impl State {
             climb_uuid: climb,
             status,
             origin: own.map(|o| self.origin_out(o)),
+            check: None,
             newest_photo: newest.map(|n| n.photo_id.clone()),
             newest_name: newest.map(|n| self.display_name(&n.photo_id)),
         })
@@ -2068,6 +2421,7 @@ impl State {
         let Some(sidecar) = self.read_sidecar(id).ok().flatten() else {
             return vec![];
         };
+        let checks = self.store.checks_of_photo(id).unwrap_or_default();
         sidecar
             .lines
             .iter()
@@ -2079,6 +2433,7 @@ impl State {
                     .unwrap_or_default();
                 let mut o = self.line_origin(id, &rows, true)?;
                 o.climb_uuid = l.climb_uuid.clone();
+                o.check = checks.get(&l.climb_uuid).map(|c| CheckOut::of(c, l));
                 Some(o)
             })
             .collect()
@@ -2130,6 +2485,538 @@ async fn photo_origins(
     tokio::task::spawn_blocking(move || Json(st2.photo_origins(&id)))
         .await
         .map_err(ApiError::internal)
+}
+
+// ---- The gold test set ----
+
+/// One formation's part of the gold test set: held-out test photos whose lines
+/// a person drew, the only honest way to score lines the system makes.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct GoldArea {
+    /// None: photos with no area yet.
+    pub area_uuid: Option<String>,
+    pub area_name: Option<String>,
+    /// Reference photos with lines (what Identify matches against).
+    pub references: usize,
+    /// Test photos, with lines or not yet.
+    pub test_photos: usize,
+    /// Test photos with at least one line a person drew.
+    pub gold_photos: usize,
+    /// Lines on test photos that a person drew.
+    pub gold_lines: usize,
+    /// Lines on test photos that weren't (carried or guessed), so don't score anything.
+    pub not_gold_lines: usize,
+}
+
+/// How many gold photos a formation should have: from two visits, so one
+/// day's light isn't the whole test.
+pub const GOLD_PER_AREA: usize = 2;
+
+#[derive(Serialize, Debug)]
+pub struct GoldOut {
+    pub per_area: usize,
+    /// Formations short of [`GOLD_PER_AREA`] gold photos first, then by name.
+    pub areas: Vec<GoldArea>,
+}
+
+impl State {
+    /// The gold test set in `crags`, by formation.
+    pub fn gold_set(&self, crags: &Crags) -> GoldOut {
+        let mut by_area: BTreeMap<Option<String>, GoldArea> = BTreeMap::new();
+        let photos: Vec<PhotoEntry> = self
+            .folder()
+            .photos
+            .values()
+            .filter(|e| self.check_area(e, crags).is_ok())
+            .cloned()
+            .collect();
+        for e in photos {
+            let Some(sc) = self.read_sidecar(&e.id).ok().flatten() else {
+                continue;
+            };
+            let key = e.area.as_ref().map(|a| a.uuid.clone());
+            let row = by_area.entry(key.clone()).or_insert_with(|| GoldArea {
+                area_uuid: key,
+                area_name: e.area.as_ref().map(|a| a.name.clone()),
+                references: 0,
+                test_photos: 0,
+                gold_photos: 0,
+                gold_lines: 0,
+                not_gold_lines: 0,
+            });
+            let drawn: Vec<_> = sc.lines.iter().filter(|l| l.points.len() >= 2).collect();
+            match sc.photo.role {
+                climbid_engine_topo::format::Role::Reference => {
+                    if !drawn.is_empty() {
+                        row.references += 1;
+                    }
+                }
+                climbid_engine_topo::format::Role::Test => {
+                    row.test_photos += 1;
+                    let origins: HashMap<String, Origin> = self
+                        .store
+                        .origins_of_photo(&e.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|o| (o.climb_uuid.clone(), o))
+                        .collect();
+                    let gold = drawn
+                        .iter()
+                        .filter(|l| origins.get(&l.climb_uuid).is_none_or(Origin::by_a_person))
+                        .count();
+                    row.gold_lines += gold;
+                    row.not_gold_lines += drawn.len() - gold;
+                    if gold > 0 {
+                        row.gold_photos += 1;
+                    }
+                }
+            }
+        }
+        let mut areas: Vec<GoldArea> = by_area.into_values().collect();
+        areas.sort_by(|a, b| {
+            (a.gold_photos >= GOLD_PER_AREA, &a.area_name, &a.area_uuid).cmp(&(
+                b.gold_photos >= GOLD_PER_AREA,
+                &b.area_name,
+                &b.area_uuid,
+            ))
+        });
+        GoldOut {
+            per_area: GOLD_PER_AREA,
+            areas,
+        }
+    }
+}
+
+async fn gold_set(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+) -> Result<Json<GoldOut>, ApiError> {
+    let crags = crags(scope);
+    tokio::task::spawn_blocking(move || Json(st.gold_set(&crags)))
+        .await
+        .map_err(ApiError::internal)
+}
+
+// ---- Local climbs that appeared in OpenBeta ----
+
+/// The area an alias to `climb` reaches: the parent of the climb's own area
+/// (its formation's crag), so a `local:` slug that happens to repeat on another
+/// crag is left alone there.
+fn alias_reach(pack: &Pack, climb: &Climb) -> String {
+    pack.areas
+        .get(&climb.area_uuid)
+        .and_then(|a| a.parent_uuid.clone())
+        .unwrap_or_else(|| climb.area_uuid.clone())
+}
+
+impl State {
+    /// The OpenBeta climb a `local:` climb on photo `entry` now is, if an alias
+    /// says so and the photo is on that climb's crag.
+    fn alias_for<'a>(
+        &'a self,
+        aliases: &BTreeMap<String, Alias>,
+        entry: &PhotoEntry,
+        local: &str,
+    ) -> Option<&'a Climb> {
+        let pack = self.pack.as_ref()?;
+        let climb = pack.climbs.get(&aliases.get(local)?.climb_uuid)?;
+        let area = entry.area.as_ref()?;
+        pack.area_within(&area.uuid, &alias_reach(pack, climb))
+            .then_some(climb)
+    }
+
+    /// Renames lines for `local:` climbs that have an alias to their OpenBeta
+    /// id and name. A line whose new id is already on the photo stays as it is.
+    fn resolve_aliases(&self, entry: &PhotoEntry, lines: &mut [climbid_engine_topo::format::Line]) {
+        if !lines.iter().any(|l| l.climb_uuid.starts_with("local:")) {
+            return;
+        }
+        let Ok(aliases) = self.store.aliases() else {
+            return;
+        };
+        for i in 0..lines.len() {
+            let Some(climb) = self.alias_for(&aliases, entry, &lines[i].climb_uuid) else {
+                continue;
+            };
+            if lines.iter().any(|l| l.climb_uuid == climb.uuid) {
+                continue;
+            }
+            lines[i].climb_uuid = climb.uuid.clone();
+            lines[i].climb_name = climb.name.clone();
+        }
+    }
+}
+
+/// A `local:` climb drawn on photos, and OpenBeta climbs it might now be.
+#[derive(Serialize, Debug)]
+struct LocalClimb {
+    local_uuid: String,
+    name: String,
+    /// Photos in the editor's crags with a line for it.
+    photos: usize,
+    /// Pack climbs of the same name on the same crag.
+    candidates: Vec<CandidateOut>,
+}
+
+#[derive(Serialize, Debug)]
+struct CandidateOut {
+    climb_uuid: String,
+    name: String,
+    area_name: Option<String>,
+    grade: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+struct AliasesOut {
+    aliases: Vec<Alias>,
+    /// Local climbs still drawn on photos, with likely OpenBeta matches.
+    local: Vec<LocalClimb>,
+}
+
+/// Letters and digits only, lower case: "Pedestal  Crack!" and "pedestal crack" match.
+fn same_name(a: &str, b: &str) -> bool {
+    let k = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    !k(a).is_empty() && k(a) == k(b)
+}
+
+async fn list_aliases(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+) -> Result<Json<AliasesOut>, ApiError> {
+    let crags = crags(scope);
+    tokio::task::spawn_blocking(move || {
+        let aliases = st.store.aliases().map_err(ApiError::internal)?;
+        let mut local: BTreeMap<String, LocalClimb> = BTreeMap::new();
+        let mut areas_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let photos: Vec<PhotoEntry> = st
+            .folder()
+            .photos
+            .values()
+            .filter(|e| st.check_area(e, &crags).is_ok())
+            .cloned()
+            .collect();
+        for e in photos {
+            let Some(sc) = st.read_sidecar(&e.id).ok().flatten() else {
+                continue;
+            };
+            for l in sc
+                .lines
+                .iter()
+                .filter(|l| l.climb_uuid.starts_with("local:"))
+            {
+                let row = local
+                    .entry(l.climb_uuid.clone())
+                    .or_insert_with(|| LocalClimb {
+                        local_uuid: l.climb_uuid.clone(),
+                        name: l.climb_name.clone(),
+                        photos: 0,
+                        candidates: vec![],
+                    });
+                row.photos += 1;
+                if let Some(a) = &e.area {
+                    areas_of
+                        .entry(l.climb_uuid.clone())
+                        .or_default()
+                        .push(a.uuid.clone());
+                }
+            }
+        }
+        if let Some(pack) = &st.pack {
+            for row in local.values_mut() {
+                let areas = areas_of.get(&row.local_uuid).cloned().unwrap_or_default();
+                let mut c: Vec<CandidateOut> = pack
+                    .climbs
+                    .values()
+                    .filter(|c| same_name(&c.name, &row.name))
+                    .filter(|c| {
+                        let reach = alias_reach(pack, c);
+                        areas.iter().any(|a| pack.area_within(a, &reach))
+                    })
+                    .filter(|c| crags.allows(Some(pack), Some(&c.area_uuid)))
+                    .map(|c| CandidateOut {
+                        climb_uuid: c.uuid.clone(),
+                        name: c.name.clone(),
+                        area_name: pack.areas.get(&c.area_uuid).map(|a| a.name.clone()),
+                        grade: c.grade.clone(),
+                    })
+                    .collect();
+                c.sort_by(|a, b| a.climb_uuid.cmp(&b.climb_uuid));
+                row.candidates = c;
+            }
+        }
+        // Only aliases this editor could have set: to climbs on their crags.
+        let aliases = aliases
+            .into_values()
+            .filter(|a| {
+                st.pack
+                    .as_ref()
+                    .and_then(|p| p.climbs.get(&a.climb_uuid))
+                    .is_some_and(|c| crags.allows(st.pack.as_ref(), Some(&c.area_uuid)))
+            })
+            .collect();
+        Ok(Json(AliasesOut {
+            aliases,
+            local: local.into_values().collect(),
+        }))
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AliasIn {
+    /// The OpenBeta climb UUID the local climb turned out to be.
+    climb_uuid: String,
+}
+
+#[derive(Serialize, Debug)]
+struct AliasSet {
+    alias: Alias,
+    /// Photos whose lines moved to the OpenBeta id.
+    moved: Vec<String>,
+    /// Photos that already had a line under the OpenBeta id, so kept the local one.
+    both: Vec<String>,
+}
+
+/// Records that `local` is OpenBeta's `climb_uuid` and moves its lines on that
+/// climb's crag over to the new id (each a normal save, kept in history).
+async fn put_alias(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    actor: Option<Extension<Actor>>,
+    UrlPath(local): UrlPath<String>,
+    body: String,
+) -> Result<Json<AliasSet>, ApiError> {
+    let input: AliasIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    if !local.starts_with("local:") || local.len() <= "local:".len() || local.len() > 200 {
+        return Err(ApiError::unprocessable(
+            "only a local: climb can have an alias",
+        ));
+    }
+    let pack = st
+        .pack
+        .as_ref()
+        .ok_or_else(|| ApiError::unprocessable("this desk has no pack to check climbs against"))?;
+    let climb = pack.climbs.get(&input.climb_uuid).cloned().ok_or_else(|| {
+        ApiError::unprocessable(format!("{} is not a climb in the pack", input.climb_uuid))
+    })?;
+    let crags = crags(scope);
+    if !crags.allows(Some(pack), Some(&climb.area_uuid)) {
+        return Err(ApiError::forbidden(format!(
+            "{} isn't on one of your crags",
+            climb.name
+        )));
+    }
+    let alias = Alias {
+        local_uuid: local,
+        climb_uuid: climb.uuid.clone(),
+        by: actor.map(|Extension(Actor(who))| who),
+        at: folder::now_rfc3339(),
+    };
+    let st2 = st.clone();
+    tokio::task::spawn_blocking(move || {
+        st2.store.set_alias(&alias).map_err(ApiError::internal)?;
+        let photos: Vec<PhotoEntry> = st2.folder().photos.values().cloned().collect();
+        let (mut moved, mut both) = (vec![], vec![]);
+        for e in photos {
+            let Some(sc) = st2.read_sidecar(&e.id).ok().flatten() else {
+                continue;
+            };
+            if !sc.lines.iter().any(|l| l.climb_uuid == alias.local_uuid) {
+                continue;
+            }
+            let aliases = st2.store.aliases().map_err(ApiError::internal)?;
+            if st2.alias_for(&aliases, &e, &alias.local_uuid).is_none() {
+                continue; // another crag's climb of the same slug
+            }
+            if sc.lines.iter().any(|l| l.climb_uuid == alias.climb_uuid) {
+                both.push(e.id.clone());
+                continue;
+            }
+            // The save maps the local line to the new id (resolve_aliases).
+            match st2.update_lines(&e.id, |cur| cur.map(|s| s.lines.clone())) {
+                Ok(Some(Ok(_))) => {
+                    st2.store
+                        .move_climb_records(&e.id, &alias.local_uuid, &alias.climb_uuid)
+                        .map_err(ApiError::internal)?;
+                    moved.push(e.id.clone());
+                }
+                Ok(Some(Err(issues))) => {
+                    eprintln!("alias {}: {} refused: {issues:?}", alias.local_uuid, e.id)
+                }
+                Ok(None) => {}
+                Err(err) => eprintln!("alias {}: {}: {err}", alias.local_uuid, e.id),
+            }
+        }
+        eprintln!(
+            "alias {} -> {}: {} photo(s) moved, {} had both",
+            alias.local_uuid,
+            alias.climb_uuid,
+            moved.len(),
+            both.len()
+        );
+        Ok(Json(AliasSet { alias, moved, both }))
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+/// Forgets an alias set by mistake. Lines already moved stay; draw or rename
+/// them on the desk to undo.
+async fn delete_alias(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath(local): UrlPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let crags = crags(scope);
+    let st2 = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let aliases = st2.store.aliases().map_err(ApiError::internal)?;
+        let Some(a) = aliases.get(&local) else {
+            return Ok(StatusCode::NOT_FOUND);
+        };
+        let theirs = st2
+            .pack
+            .as_ref()
+            .and_then(|p| p.climbs.get(&a.climb_uuid))
+            .is_some_and(|c| crags.allows(st2.pack.as_ref(), Some(&c.area_uuid)));
+        if !theirs {
+            return Err(ApiError::forbidden(format!(
+                "{local}'s climb isn't on one of your crags"
+            )));
+        }
+        st2.store.remove_alias(&local).map_err(ApiError::internal)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+// ---- Lines checked at the crag ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckIn {
+    /// `YYYY-MM-DD`: the day, on the checker's own phone, they stood at the base.
+    checked_on: String,
+}
+
+/// Whether `d` is a real `YYYY-MM-DD` day from 2020 on.
+fn is_day(d: &str) -> bool {
+    let b = d.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let t = &d[r];
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    let (Some(y), Some(m), Some(day)) = (num(0..4), num(5..7), num(8..10)) else {
+        return false;
+    };
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    y >= 2020 && (1..=days).contains(&day)
+}
+
+/// Checks a `checked_on` day: real, from 2020, and no later than tomorrow in
+/// UTC (a phone east of UTC is already a day ahead).
+pub fn check_day(d: &str, now_secs: i64) -> Result<(), String> {
+    if !is_day(d) {
+        return Err("checked_on must be a real day, YYYY-MM-DD, from 2020 on".into());
+    }
+    let tomorrow = folder::rfc3339(now_secs + 86_400);
+    if d > &tomorrow[..10] {
+        return Err("checked_on can't be in the future".into());
+    }
+    Ok(())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Marks photo `id`'s saved line for `climb` as checked standing at the crag on
+/// `checked_on`, replacing an earlier check. The line must be saved with two
+/// points or more; the check is of the line as it is now.
+async fn put_check(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    actor: Option<Extension<Actor>>,
+    UrlPath((id, climb)): UrlPath<(String, String)>,
+    body: String,
+) -> Result<Json<CheckOut>, ApiError> {
+    let input: CheckIn =
+        serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
+    check_day(&input.checked_on, now_secs()).map_err(ApiError::unprocessable)?;
+    st.entry_in(&id, &crags(scope))?;
+    let by = actor.map(|Extension(Actor(who))| who);
+    let st2 = st.clone();
+    tokio::task::spawn_blocking(move || {
+        // No save can change the line between reading it and recording the check.
+        let _edit = st2.lock_edits();
+        let sidecar = st2.read_sidecar(&id).map_err(ApiError::internal)?;
+        let line = sidecar
+            .as_ref()
+            .and_then(|s| {
+                s.lines
+                    .iter()
+                    .find(|l| l.climb_uuid == climb && l.points.len() >= 2)
+            })
+            .ok_or_else(|| {
+                ApiError::not_found(format!("{id} has no saved line for {climb}; save it first"))
+            })?;
+        let check = Check {
+            photo_id: id.clone(),
+            climb_uuid: climb.clone(),
+            checked_on: input.checked_on,
+            by,
+            line_hash: line_hash(line),
+            at: folder::now_rfc3339(),
+        };
+        st2.store.set_check(&check).map_err(ApiError::internal)?;
+        Ok(Json(CheckOut::of(&check, line)))
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+/// Takes the check off photo `id`'s line for `climb` (checked by mistake).
+async fn delete_check(
+    AxState(st): Shared,
+    scope: Option<Extension<Scope>>,
+    UrlPath((id, climb)): UrlPath<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    st.entry_in(&id, &crags(scope))?;
+    let st2 = st.clone();
+    let had = tokio::task::spawn_blocking(move || st2.store.clear_check(&id, &climb))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    Ok(if had {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    })
 }
 
 /// How many earlier versions the desk's history panel lists.
@@ -2439,6 +3326,55 @@ mod tests {
             (list[0]["status"].as_str(), list[0]["lines"].as_u64()),
             (Some("ok"), Some(1))
         );
+    }
+
+    #[tokio::test]
+    async fn swapped_names_save_with_a_warning_that_load_repeats() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sidecar = a["sidecar"].clone();
+        // OpenBeta: The Flatiron (1) is left of Big Flat Iron (2). Drawn the other way round.
+        sidecar["lines"] = serde_json::json!([
+            {"climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": [[0.2, 0.9], [0.25, 0.3]]},
+            {"climb_uuid": pk::THE_FLATIRON, "climb_name": "The Flatiron", "points": [[0.6, 0.9], [0.65, 0.3]]}
+        ]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sidecar.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "a warning, not a refusal: {out}");
+        assert_eq!(out["saved"], true);
+        let issues = out["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{out}");
+        assert_eq!(issues[0]["level"], "warning");
+        assert_eq!(issues[0]["at"], "lines[1].points[0]");
+        assert!(
+            issues[0]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("\"The Flatiron\" and \"Big Flat Iron\" look swapped: ")
+        );
+        assert!(testdb::text(&f.annotations, "flat_1").contains("The Flatiron"));
+        let (_, again) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        assert_eq!(again["issues"], out["issues"]);
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(list[0]["status"], "warnings");
+
+        // Put right, the warning goes.
+        let mut fixed = out["sidecar"].clone();
+        fixed["lines"][0]["points"] = serde_json::json!([[0.7, 0.9], [0.75, 0.3]]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(fixed.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["issues"], serde_json::json!([]));
     }
 
     #[tokio::test]
@@ -2836,6 +3772,168 @@ mod tests {
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The method recorded for photo `flat_1`'s line for `climb`.
+    fn method_on_flat(f: &Fixture, climb: &str) -> Option<String> {
+        f.state
+            .store
+            .origins_of_photo("flat_1")
+            .unwrap()
+            .into_iter()
+            .find(|o| o.climb_uuid == climb)
+            .and_then(|o| o.method)
+    }
+
+    fn two_lines(sidecar: &serde_json::Value, x: f64) -> serde_json::Value {
+        let mut s = sidecar.clone();
+        s["lines"] = serde_json::json!([
+            {"climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron",
+             "points": [[x, 0.9], [x + 0.05, 0.3]]},
+            {"climb_uuid": pk::THE_FLATIRON, "climb_name": "The Flatiron",
+             "points": [[x + 0.2, 0.9], [x + 0.25, 0.3]]}
+        ]);
+        s
+    }
+
+    #[tokio::test]
+    async fn a_desk_save_records_how_each_changed_line_was_made() {
+        let f = fixture();
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let sc = a["sidecar"].clone();
+        // No header: drawn by hand.
+        let (s, out) = put_with(&f, &two_lines(&sc, 0.1), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            method_on_flat(&f, pk::BIG_FLAT_IRON).as_deref(),
+            Some("hand")
+        );
+        assert_eq!(
+            method_on_flat(&f, pk::THE_FLATIRON).as_deref(),
+            Some("hand")
+        );
+
+        // The page says one was snapped and names a third climb that isn't
+        // drawn: only the line that moved takes the claim.
+        let (a, v) = get_annotation_with_etag(&f).await;
+        let mut moved = a["sidecar"].clone();
+        moved["lines"][0]["points"] = serde_json::json!([[0.3, 0.9], [0.32, 0.3]]);
+        let header = serde_json::json!({
+            pk::BIG_FLAT_IRON: "snapped",
+            pk::THE_FLATIRON: "named_by_order",
+            "local:not-drawn": "manual_aligned",
+        })
+        .to_string();
+        let tag = v.unwrap();
+        let (s, out) = put_with(
+            &f,
+            &moved,
+            &[(LINE_METHODS_HEADER, &header), ("if-match", &tag)],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            method_on_flat(&f, pk::BIG_FLAT_IRON).as_deref(),
+            Some("snapped")
+        );
+        assert_eq!(
+            method_on_flat(&f, pk::THE_FLATIRON).as_deref(),
+            Some("hand"),
+            "unchanged, so its record stays as it was"
+        );
+        assert!(
+            f.state
+                .store
+                .origins_of_photo("flat_1")
+                .unwrap()
+                .iter()
+                .all(|o| o.climb_uuid != "local:not-drawn")
+        );
+
+        // The origins API shows it.
+        let (s, list) = call(&f.app, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let big = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["climb_uuid"] == pk::BIG_FLAT_IRON)
+            .unwrap();
+        assert_eq!(big["method"], "snapped");
+        assert_eq!(big["kind"], "drawn");
+    }
+
+    #[tokio::test]
+    async fn a_desk_save_with_a_bad_line_methods_header_is_refused_and_saves_nothing() {
+        let f = fixture();
+        let (a, _) = get_annotation_with_etag(&f).await;
+        let sc = with_line(&a["sidecar"], "Big Flat Iron", 0.1);
+        let many: serde_json::Map<String, serde_json::Value> = (0..=MAX_LINE_METHODS)
+            .map(|i| (format!("local:c{i}"), serde_json::json!("hand")))
+            .collect();
+        let many = serde_json::Value::Object(many).to_string();
+        let cases = [
+            ("not json", "snapped".to_string()),
+            ("a list", r#"["snapped"]"#.to_string()),
+            ("not a string", format!(r#"{{"{}": 3}}"#, pk::BIG_FLAT_IRON)),
+            (
+                "unknown",
+                format!(r#"{{"{}": "magic"}}"#, pk::BIG_FLAT_IRON),
+            ),
+            (
+                "carried is the server's",
+                format!(r#"{{"{}": "carried"}}"#, pk::BIG_FLAT_IRON),
+            ),
+            (
+                "guess is the server's",
+                format!(r#"{{"{}": "guess"}}"#, pk::BIG_FLAT_IRON),
+            ),
+            ("empty climb", r#"{"": "hand"}"#.to_string()),
+            ("too many", many),
+        ];
+        for (what, header) in cases {
+            let (s, out) = put_with(&f, &sc, &[(LINE_METHODS_HEADER, &header)]).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {out}");
+            assert!(
+                out["error"].as_str().unwrap().contains(LINE_METHODS_HEADER),
+                "{what}: {out}"
+            );
+            assert!(!testdb::has(&f.annotations, "flat_1"), "{what}");
+            assert!(f.state.store.origins_of_photo("flat_1").unwrap().is_empty());
+        }
+        // An empty header is the same as none.
+        let (s, out) = put_with(&f, &sc, &[(LINE_METHODS_HEADER, " ")]).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            method_on_flat(&f, pk::BIG_FLAT_IRON).as_deref(),
+            Some("hand")
+        );
+    }
+
+    #[test]
+    fn line_methods_reads_only_what_a_person_can_claim() {
+        let m = line_methods(
+            r#"{"a": "hand", "b": "snapped", "c": "named_by_order", "d": "manual_aligned", "e": "traced"}"#,
+        )
+        .unwrap();
+        assert_eq!(m.len(), 5);
+        assert_eq!(method_of(&m, "e"), "traced");
+        assert_eq!(method_of(&m, "b"), "snapped");
+        assert_eq!(method_of(&m, "zzz"), "hand");
+        assert!(line_methods("").unwrap().is_empty());
+        assert!(line_methods("{}").unwrap().is_empty());
+        for bad in [
+            "[]",
+            "null",
+            r#"{"a": "carried"}"#,
+            r#"{"a": "guess"}"#,
+            r#"{"a": "HAND"}"#,
+            r#"{"a": null}"#,
+        ] {
+            assert!(line_methods(bad).is_err(), "{bad}");
+        }
+        let long = format!(r#"{{"{}": "hand"}}"#, "x".repeat(201));
+        assert!(line_methods(&long).is_err());
     }
 
     fn with_line(sidecar: &serde_json::Value, name: &str, x: f64) -> serde_json::Value {
@@ -3452,6 +4550,250 @@ mod tests {
         assert!(f.state.notes.read().unwrap().is_empty());
     }
 
+    fn starts_body(starts: &[(&str, &str, [f64; 2])]) -> Option<String> {
+        let starts: Vec<_> = starts
+            .iter()
+            .map(|(u, n, at)| serde_json::json!({"climb_uuid": u, "climb_name": n, "at": at}))
+            .collect();
+        Some(serde_json::json!({ "starts": starts }).to_string())
+    }
+
+    #[tokio::test]
+    async fn capture_starts_become_start_only_lines_and_a_retry_changes_nothing() {
+        let saved = Arc::new(Mutex::new(Vec::<String>::new()));
+        let s2 = saved.clone();
+        let f = fixture_with(move |s| {
+            s.with_on_save(Arc::new(move |id, _, _| s2.lock().unwrap().push(id)))
+        });
+        let edited = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let e2 = edited.clone();
+        f.state
+            .set_on_edit(Arc::new(move |_, climbs| e2.lock().unwrap().push(climbs)));
+        let body = starts_body(&[
+            (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.3, 0.9]),
+            (pk::THE_FLATIRON, "  The   Flatiron ", [0.7, 0.85]),
+        ]);
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body.clone()).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["saved"], true);
+        assert_eq!(
+            out["placed"],
+            serde_json::json!([pk::BIG_FLAT_IRON, pk::THE_FLATIRON])
+        );
+        assert_eq!(out["kept"], serde_json::json!([]));
+
+        // On the photo's template: upright size, its area, one point per climb.
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        assert_eq!(a["saved"], true);
+        assert_eq!(a["issues"], serde_json::json!([]));
+        let sc = &a["sidecar"];
+        assert_eq!(
+            (
+                sc["photo"]["width"].as_u64(),
+                sc["photo"]["height"].as_u64()
+            ),
+            (Some(30), Some(40))
+        );
+        assert_eq!(sc["photo"]["area_uuid"], pk::FLATIRON);
+        assert_eq!(sc["lines"][0]["points"], serde_json::json!([[0.3, 0.9]]));
+        assert_eq!(sc["lines"][1]["climb_name"], "The Flatiron", "name tidied");
+        assert_eq!(sc["lines"][1]["points"], serde_json::json!([[0.7, 0.85]]));
+        assert_eq!(sc["lines"][1]["start"], "ground");
+
+        // The desk list counts them as starts, not lines.
+        let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+        assert_eq!(
+            (
+                list[0]["status"].as_str(),
+                list[0]["lines"].as_u64(),
+                list[0]["starts"].as_u64()
+            ),
+            (Some("ok"), Some(0), Some(2))
+        );
+
+        // The live index hears about the save, but nothing spreads and no
+        // line origin is recorded: a start isn't a line yet.
+        assert_eq!(*saved.lock().unwrap(), ["flat_1"]);
+        assert!(edited.lock().unwrap().is_empty());
+        assert!(f.state.photo_origins("flat_1").is_empty());
+
+        // The same starts again (an upload retried): nothing written.
+        let text = testdb::text(&f.annotations, "flat_1");
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(out["saved"], false);
+        assert_eq!(out["placed"].as_array().unwrap().len(), 2);
+        assert_eq!(testdb::text(&f.annotations, "flat_1"), text);
+        assert_eq!(saved.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_moves_a_start_but_never_a_drawn_line() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        let drawn = serde_json::json!([[0.4, 0.9], [0.45, 0.3]]);
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": drawn
+        }]);
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/starts",
+            starts_body(&[
+                (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.1, 0.1]),
+                (pk::THE_FLATIRON, "The Flatiron", [0.7, 0.85]),
+            ]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["placed"], serde_json::json!([pk::THE_FLATIRON]));
+        assert_eq!(out["kept"], serde_json::json!([pk::BIG_FLAT_IRON]));
+        let sc = f.state.sidecar("flat_1").unwrap();
+        assert_eq!(
+            serde_json::json!(sc.lines[0].points),
+            drawn,
+            "drawn line untouched"
+        );
+        assert_eq!(sc.lines[1].points, vec![[0.7, 0.85]]);
+
+        // Tapped again somewhere else: the start moves, nothing else does.
+        let (_, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/starts",
+            starts_body(&[(pk::THE_FLATIRON, "The Flatiron", [0.6, 0.8])]),
+        )
+        .await;
+        assert_eq!(out["saved"], true);
+        let sc = f.state.sidecar("flat_1").unwrap();
+        assert_eq!(sc.lines.len(), 2);
+        assert_eq!(serde_json::json!(sc.lines[0].points), drawn);
+        assert_eq!(sc.lines[1].points, vec![[0.6, 0.8]]);
+
+        // None sent: nothing to do.
+        let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", starts_body(&[])).await;
+        assert_eq!((s, out["saved"].as_bool()), (StatusCode::OK, Some(false)));
+    }
+
+    #[tokio::test]
+    async fn bad_starts_are_refused_and_nothing_is_written() {
+        let f = fixture();
+        let too_many: Vec<(String, [f64; 2])> = (0..=MAX_STARTS)
+            .map(|i| (format!("local:climb-{i}"), [0.5, 0.5]))
+            .collect();
+        let too_many: Vec<(&str, &str, [f64; 2])> = too_many
+            .iter()
+            .map(|(u, at)| (u.as_str(), "X", *at))
+            .collect();
+        let long = "x".repeat(MAX_START_NAME + 1);
+        for (body, why) in [
+            (Some("{not json".to_string()), "not JSON"),
+            (Some(r#"{"starts": [{"climb_uuid": "local:a", "climb_name": "A", "at": [0.5]}]}"#.into()), "one coordinate"),
+            (Some(r#"{"starts": [], "extra": 1}"#.into()), "unknown field"),
+            (Some(r#"{"starts": [{"climb_uuid": "local:a", "climb_name": "A", "at": [0.5, 0.5], "end": "top"}]}"#.into()), "unknown start field"),
+            (starts_body(&too_many), "too many"),
+            (starts_body(&[("local:a", "A", [0.1, 0.1]), ("local:a", "A", [0.2, 0.2])]), "two starts for a climb"),
+            (starts_body(&[("local:a", "   ", [0.1, 0.1])]), "no name"),
+            (starts_body(&[("local:a", &long, [0.1, 0.1])]), "long name"),
+        ] {
+            let (s, _) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+        }
+        // Checked like any line: off the photo, a malformed climb id, a climb
+        // the pack doesn't have.
+        for (body, at) in [
+            (
+                starts_body(&[(pk::BIG_FLAT_IRON, "Big Flat Iron", [1.2, 0.5])]),
+                "lines[0].points[0]",
+            ),
+            (
+                starts_body(&[("Not A Uuid", "X", [0.5, 0.5])]),
+                "lines[0].climb_uuid",
+            ),
+            (
+                starts_body(&[("11111111-2222-4333-8444-555555555555", "Gone", [0.5, 0.5])]),
+                "lines[0].climb_uuid",
+            ),
+        ] {
+            let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+            assert_eq!(out["saved"], false);
+            assert_eq!(out["issues"][0]["at"], at, "{out}");
+            assert_eq!(out["placed"], serde_json::json!([]));
+        }
+        assert!(!testdb::has(&f.annotations, "flat_1"), "nothing written");
+        let (s, _) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/nope/starts",
+            starts_body(&[(pk::BIG_FLAT_IRON, "Big Flat Iron", [0.5, 0.5])]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_crag_admin_puts_starts_only_on_photos_in_their_crags() {
+        let c = crag();
+        let admin = as_crag_admin(&c, &[pk::PEDESTAL]);
+        let (s, out) = call(
+            &admin,
+            "PUT",
+            "/api/photos/ped_1/starts",
+            starts_body(&[(pk::PEDESTAL_CLIMB, "Pedestal Route", [0.5, 0.9])]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let (s, _) = call(
+            &admin,
+            "PUT",
+            "/api/photos/west_1/starts",
+            starts_body(&[(pk::WEST_CLIMB, "Other Side", [0.5, 0.9])]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(c.st.sidecar("west_1").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_desk_saves_a_start_only_line_but_not_an_empty_one() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": [[0.4, 0.9]]
+        }]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(sc.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        let mut empty = out["sidecar"].clone();
+        empty["lines"][0]["points"] = serde_json::json!([]);
+        let (s, out) = call(
+            &f.app,
+            "PUT",
+            "/api/photos/flat_1/annotation",
+            Some(empty.to_string()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(out["issues"][0]["at"], "lines[0].points");
+    }
+
     #[tokio::test]
     async fn a_crag_admin_notes_only_photos_in_their_crags() {
         let c = crag();
@@ -3928,6 +5270,490 @@ mod tests {
         let uri = format!("/api/photos/{id}/annotation");
         let (s, out) = call(&desk, "PUT", &uri, Some(sc.to_string())).await;
         assert_eq!(s, StatusCode::OK, "{id}: {out}");
+    }
+
+    #[tokio::test]
+    async fn a_line_checked_at_the_crag_shows_until_it_changes_and_can_be_cleared() {
+        let c = crag();
+        draw(
+            &c,
+            "flat_1",
+            &[
+                (pk::BIG_FLAT_IRON, "Big Flat Iron"),
+                (pk::THE_FLATIRON, "The Flatiron"),
+            ],
+        )
+        .await;
+        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor("crag@x".into())));
+        let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
+        let today = &folder::now_rfc3339()[..10];
+        let (s, out) = call(
+            &east,
+            "PUT",
+            &uri,
+            Some(format!(r#"{{"checked_on": "{today}"}}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(
+            out,
+            serde_json::json!({"checked_on": today, "by": "crag@x", "current": true})
+        );
+        let check_of = |list: &serde_json::Value, climb: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["climb_uuid"] == climb)
+                .unwrap()
+                .get("check")
+                .cloned()
+        };
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(check_of(&list, pk::BIG_FLAT_IRON).unwrap()["current"], true);
+        assert_eq!(
+            check_of(&list, pk::THE_FLATIRON),
+            None,
+            "only the one checked"
+        );
+
+        // Checked again on another day: the newer check replaces it.
+        let (s, _) = call(
+            &east,
+            "PUT",
+            &uri,
+            Some(r#"{"checked_on": "2026-11-30"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(
+            check_of(&list, pk::BIG_FLAT_IRON).unwrap()["checked_on"],
+            "2026-11-30"
+        );
+
+        // Redrawn from memory: the check was of the old line.
+        draw(
+            &c,
+            "flat_1",
+            &[
+                (pk::THE_FLATIRON, "The Flatiron"),
+                (pk::BIG_FLAT_IRON, "Big Flat Iron"),
+            ],
+        )
+        .await;
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        let check = check_of(&list, pk::BIG_FLAT_IRON).unwrap();
+        assert_eq!(check["current"], false);
+        assert_eq!(check["checked_on"], "2026-11-30", "still says when");
+
+        // Cleared (checked by mistake): gone, and clearing again finds nothing.
+        let (s, _) = call(&east, "DELETE", &uri, None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (_, list) = call(&east, "GET", "/api/photos/flat_1/origins", None).await;
+        assert_eq!(check_of(&list, pk::BIG_FLAT_IRON), None);
+        let (s, _) = call(&east, "DELETE", &uri, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_check_needs_a_real_day_a_saved_line_and_a_photo_in_your_crags() {
+        let c = crag();
+        draw(&c, "flat_1", &[(pk::BIG_FLAT_IRON, "Big Flat Iron")]).await;
+        draw(&c, "west_1", &[(pk::WEST_CLIMB, "Other Side")]).await;
+        let east = as_crag_admin(&c, &[pk::PARK]);
+        let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
+        let future = &folder::rfc3339(now_secs() + 3 * 86_400)[..10];
+        for (what, body) in [
+            ("not json", "today".to_string()),
+            ("no day", "{}".to_string()),
+            (
+                "unknown field",
+                r#"{"checked_on": "2026-12-01", "x": 1}"#.to_string(),
+            ),
+            ("not a date", r#"{"checked_on": "yesterday"}"#.to_string()),
+            ("slashes", r#"{"checked_on": "2026/12/01"}"#.to_string()),
+            (
+                "time too",
+                r#"{"checked_on": "2026-12-01T10:00:00Z"}"#.to_string(),
+            ),
+            ("month 13", r#"{"checked_on": "2026-13-01"}"#.to_string()),
+            ("31 November", r#"{"checked_on": "2026-11-31"}"#.to_string()),
+            (
+                "29 Feb, no leap",
+                r#"{"checked_on": "2026-02-29"}"#.to_string(),
+            ),
+            ("before 2020", r#"{"checked_on": "2019-12-31"}"#.to_string()),
+            ("future", format!(r#"{{"checked_on": "{future}"}}"#)),
+            ("a number", r#"{"checked_on": 20261201}"#.to_string()),
+        ] {
+            let (s, out) = call(&east, "PUT", &uri, Some(body)).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {out}");
+        }
+        // No line for that climb on the photo, or no saved lines at all.
+        let (s, out) = call(
+            &east,
+            "PUT",
+            &format!("/api/photos/flat_1/checks/{}", pk::THE_FLATIRON),
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{out}");
+        let (s, _) = call(
+            &east,
+            "PUT",
+            "/api/photos/ped_1/checks/local:anything",
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // Another crag's photo: refused, to check and to clear.
+        let west = format!("/api/photos/west_1/checks/{}", pk::WEST_CLIMB);
+        let (s, _) = call(
+            &east,
+            "PUT",
+            &west,
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(&east, "DELETE", &west, None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        // A photo that isn't there.
+        let (s, _) = call(
+            &east,
+            "PUT",
+            "/api/photos/nope/checks/x",
+            Some(r#"{"checked_on": "2026-12-01"}"#.into()),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // Nothing was recorded by any of it.
+        for id in ["flat_1", "ped_1", "west_1"] {
+            assert!(c.st.store.checks_of_photo(id).unwrap().is_empty(), "{id}");
+        }
+        // Leap day and a 29 February that exists are fine; so is tomorrow (UTC+).
+        let tomorrow = &folder::rfc3339(now_secs() + 86_400)[..10];
+        for day in ["2024-02-29", "2020-01-01", tomorrow] {
+            let (s, out) = call(
+                &east,
+                "PUT",
+                &uri,
+                Some(format!(r#"{{"checked_on": "{day}"}}"#)),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{day}: {out}");
+        }
+    }
+
+    /// Marks photo `id` as a test photo with these hand-drawn lines.
+    async fn draw_test(c: &Crag, id: &str, lines: &[(&str, &str)]) {
+        draw(c, id, lines).await;
+        let desk = app(c.st.clone());
+        let uri = format!("/api/photos/{id}/annotation");
+        let (_, a) = call(&desk, "GET", &uri, None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["photo"]["role"] = "test".into();
+        let (s, out) = call(&desk, "PUT", &uri, Some(sc.to_string())).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_gold_set_counts_test_photos_with_lines_a_person_drew_per_formation() {
+        let c = crag();
+        draw(&c, "flat_1", &[(pk::BIG_FLAT_IRON, "Big Flat Iron")]).await;
+        // ped_1 is a test photo: one line drawn by hand, one carried onto it
+        // by hand-editing its origin (as an old carry would have left it).
+        draw_test(
+            &c,
+            "ped_1",
+            &[("local:ped-a", "Ped A"), ("local:ped-b", "Ped B")],
+        )
+        .await;
+        c.st.record_origins(&[Origin {
+            photo_id: "ped_1".into(),
+            climb_uuid: "local:ped-b".into(),
+            kind: "redrawn".into(),
+            from_photo: Some("flat_1".into()),
+            by: None,
+            approved_by: None,
+            at: folder::now_rfc3339(),
+            seq: 0,
+            method: Some("carried".into()),
+        }]);
+        draw_test(&c, "west_1", &[(pk::WEST_CLIMB, "Other Side")]).await;
+
+        let everyone = app(c.st.clone());
+        let (s, out) = call(&everyone, "GET", "/api/gold", None).await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["per_area"], GOLD_PER_AREA);
+        let row = |out: &serde_json::Value, photo_area: &str| {
+            out["areas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["area_uuid"] == photo_area)
+                .cloned()
+        };
+        let area_of = |id: &str| c.st.entry(id).ok().unwrap().area.unwrap().uuid;
+        let ped = row(&out, &area_of("ped_1")).unwrap();
+        assert_eq!(ped["test_photos"], 1);
+        assert_eq!(ped["gold_photos"], 1);
+        assert_eq!(ped["gold_lines"], 1, "the carried line isn't gold");
+        assert_eq!(ped["not_gold_lines"], 1);
+        let flat = row(&out, &area_of("flat_1")).unwrap();
+        assert_eq!(
+            (flat["references"].as_u64(), flat["test_photos"].as_u64()),
+            (Some(1), Some(0))
+        );
+        assert!(row(&out, &area_of("west_1")).is_some());
+        // Short formations (fewer than two gold photos) come first: all of them here.
+        assert!(
+            out["areas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a["gold_photos"].as_u64().unwrap() < GOLD_PER_AREA as u64)
+        );
+
+        // A crag admin sees their own crags only.
+        let east = as_crag_admin(&c, &[pk::PARK]);
+        let (_, mine) = call(&east, "GET", "/api/gold", None).await;
+        assert!(row(&mine, &area_of("west_1")).is_none());
+        assert!(row(&mine, &area_of("ped_1")).is_some());
+        let none = as_crag_admin(&c, &[]);
+        let (s, nothing) = call(&none, "GET", "/api/gold", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(nothing["areas"], serde_json::json!([]));
+    }
+
+    const LOCAL: &str = "local:pedestal-route";
+
+    fn line_ids(c: &Crag, id: &str) -> Vec<(String, String)> {
+        c.st.read_sidecar(id)
+            .unwrap()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| (l.climb_uuid, l.climb_name))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_alias_moves_a_local_climbs_lines_on_its_crag_and_maps_later_saves() {
+        let c = crag();
+        // Drawn before OpenBeta listed it: on ped_1 alone, on flat_1 beside a
+        // line already under the OpenBeta id, and a same-named local climb on
+        // West Bluff, another crag.
+        draw(&c, "ped_1", &[(LOCAL, "Pedestal Route")]).await;
+        draw(
+            &c,
+            "flat_1",
+            &[
+                (LOCAL, "Pedestal Route"),
+                (pk::PEDESTAL_CLIMB, "Pedestal Route"),
+            ],
+        )
+        .await;
+        draw(&c, "west_1", &[(LOCAL, "Pedestal Route")]).await;
+        let today = &folder::now_rfc3339()[..10];
+        let check_uri = format!("/api/photos/ped_1/checks/{LOCAL}");
+        let everyone = app(c.st.clone()).layer(Extension(Actor("perry@x".into())));
+        let (s, _) = call(
+            &everyone,
+            "PUT",
+            &check_uri,
+            Some(format!(r#"{{"checked_on": "{today}"}}"#)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        // The list shows the local climb and the OpenBeta climb of the same name.
+        let (s, list) = call(&everyone, "GET", "/api/aliases", None).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        assert_eq!(list["aliases"], serde_json::json!([]));
+        let local = &list["local"][0];
+        assert_eq!(local["local_uuid"], LOCAL);
+        assert_eq!(local["photos"], 3);
+        assert_eq!(local["candidates"][0]["climb_uuid"], pk::PEDESTAL_CLIMB);
+        assert_eq!(local["candidates"].as_array().unwrap().len(), 1);
+
+        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor("crag@x".into())));
+        let uri = format!("/api/aliases/{LOCAL}");
+        let (s, out) = call(
+            &east,
+            "PUT",
+            &uri,
+            Some(format!(r#"{{"climb_uuid": "{}"}}"#, pk::PEDESTAL_CLIMB)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{out}");
+        assert_eq!(out["moved"], serde_json::json!(["ped_1"]));
+        assert_eq!(out["both"], serde_json::json!(["flat_1"]));
+        assert_eq!(out["alias"]["by"], "crag@x");
+        // Moved, with the pack's name, the old version kept; its check and
+        // origin moved too.
+        assert_eq!(
+            line_ids(&c, "ped_1"),
+            [(pk::PEDESTAL_CLIMB.to_string(), "Pedestal Route".to_string())]
+        );
+        assert!(!testdb::history(&c.annotations, "ped_1").is_empty());
+        let checks = c.st.store.checks_of_photo("ped_1").unwrap();
+        assert!(checks.contains_key(pk::PEDESTAL_CLIMB) && !checks.contains_key(LOCAL));
+        assert_eq!(
+            c.st.store.origins_of_photo("ped_1").unwrap()[0].climb_uuid,
+            pk::PEDESTAL_CLIMB
+        );
+        // A photo with both lines keeps both; the other crag's photo is untouched.
+        assert_eq!(line_ids(&c, "flat_1").len(), 2);
+        assert_eq!(line_ids(&c, "west_1")[0].0, LOCAL);
+
+        // Later saves that still send the local id (an old draft, say) land
+        // under the OpenBeta id on that crag, and stay local elsewhere.
+        draw(&c, "flat_1", &[(LOCAL, "Pedestal Route")]).await;
+        assert_eq!(line_ids(&c, "flat_1")[0].0, pk::PEDESTAL_CLIMB);
+        draw(&c, "west_1", &[(LOCAL, "Pedestal Route")]).await;
+        assert_eq!(line_ids(&c, "west_1")[0].0, LOCAL);
+
+        // Listed for the crag admin; removing it keeps the moved lines.
+        let (_, list) = call(&east, "GET", "/api/aliases", None).await;
+        assert_eq!(list["aliases"][0]["climb_uuid"], pk::PEDESTAL_CLIMB);
+        let (s, _) = call(&east, "DELETE", &uri, None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _) = call(&east, "DELETE", &uri, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(line_ids(&c, "ped_1")[0].0, pk::PEDESTAL_CLIMB);
+    }
+
+    #[tokio::test]
+    async fn an_alias_needs_a_local_climb_a_pack_climb_and_your_crag() {
+        let c = crag();
+        draw(&c, "west_1", &[("local:other-side", "Other Side")]).await;
+        let east = as_crag_admin(&c, &[pk::PARK]);
+        let put = |local: &str, body: &str| {
+            let east = east.clone();
+            let uri = format!("/api/aliases/{local}");
+            let body = body.to_string();
+            async move { call(&east, "PUT", &uri, Some(body)).await }
+        };
+        let ok_body = format!(r#"{{"climb_uuid": "{}"}}"#, pk::PEDESTAL_CLIMB);
+        for (what, local, body, want) in [
+            (
+                "not local",
+                pk::BIG_FLAT_IRON.to_string(),
+                ok_body.clone(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "bare local:",
+                "local:".to_string(),
+                ok_body.clone(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "too long",
+                format!("local:{}", "x".repeat(200)),
+                ok_body.clone(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "not json",
+                LOCAL.to_string(),
+                "x".to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "unknown field",
+                LOCAL.to_string(),
+                format!(r#"{{"climb_uuid": "{}", "x": 1}}"#, pk::PEDESTAL_CLIMB),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "not in the pack",
+                LOCAL.to_string(),
+                r#"{"climb_uuid": "nope"}"#.to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "to another local",
+                LOCAL.to_string(),
+                r#"{"climb_uuid": "local:x"}"#.to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "another crag's climb",
+                "local:other-side".to_string(),
+                format!(r#"{{"climb_uuid": "{}"}}"#, pk::WEST_CLIMB),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let (s, out) = put(&local, &body).await;
+            assert_eq!(s, want, "{what}: {out}");
+        }
+        assert!(c.st.store.aliases().unwrap().is_empty(), "nothing recorded");
+        assert_eq!(line_ids(&c, "west_1")[0].0, "local:other-side");
+        // A super admin sets the West Bluff one; the East Bluff admin can't
+        // see or remove it.
+        let everyone = app(c.st.clone());
+        let (s, _) = call(
+            &everyone,
+            "PUT",
+            "/api/aliases/local:other-side",
+            Some(format!(r#"{{"climb_uuid": "{}"}}"#, pk::WEST_CLIMB)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(line_ids(&c, "west_1")[0].0, pk::WEST_CLIMB);
+        let (_, list) = call(&east, "GET", "/api/aliases", None).await;
+        assert_eq!(list["aliases"], serde_json::json!([]));
+        assert_eq!(list["local"], serde_json::json!([]), "west_1 isn't theirs");
+        let (s, _) = call(&east, "DELETE", "/api/aliases/local:other-side", None).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert_eq!(c.st.store.aliases().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_pack_no_alias_can_be_set() {
+        let f = fixture_with(|s| s);
+        let no_pack = State::load(
+            &f.state.folder().root.clone(),
+            &f.annotations.with_file_name("other.db"),
+            None,
+        )
+        .unwrap();
+        let app = app(Arc::new(no_pack));
+        let (s, out) = call(
+            &app,
+            "PUT",
+            "/api/aliases/local:x",
+            Some(format!(r#"{{"climb_uuid": "{}"}}"#, pk::PEDESTAL_CLIMB)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+    }
+
+    #[test]
+    fn same_name_ignores_case_spaces_and_punctuation() {
+        assert!(same_name("Pedestal Route", "pedestal  route"));
+        assert!(same_name("Bill's Crack!", "bills crack"));
+        assert!(!same_name("Pedestal Route", "Pedestal Route Direct"));
+        assert!(!same_name("", ""));
+        assert!(!same_name("!!", "??"));
+    }
+
+    #[test]
+    fn check_day_accepts_real_days_up_to_tomorrow() {
+        // 2026-12-08T20:00:00Z
+        let now = 1_796_760_000;
+        assert_eq!(&folder::rfc3339(now)[..10], "2026-12-08");
+        assert!(check_day("2026-12-08", now).is_ok());
+        assert!(check_day("2026-12-09", now).is_ok());
+        assert!(check_day("2026-12-10", now).is_err());
+        assert!(check_day("2100-02-29", now).is_err(), "not a leap year");
+        assert!(check_day("2000-02-29", now).is_err(), "before 2020");
+        assert!(check_day("2024-02-29", now).is_ok());
+        assert!(check_day("2026-1-08", now).is_err());
+        assert!(check_day("2026-+1-08", now).is_err());
+        assert!(check_day("", now).is_err());
     }
 
     #[tokio::test]
