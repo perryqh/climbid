@@ -333,9 +333,98 @@ pub fn rfc3339(secs: i64) -> String {
     )
 }
 
+/// Milliseconds since the epoch for an RFC 3339 time such as
+/// `2026-12-02T16:19:23.614Z` or `2026-12-02T10:19:23-06:00`. None when it
+/// isn't one, so callers can put unreadable times last.
+pub fn parse_rfc3339_millis(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = s.get(r)?;
+        (!part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    if b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (y, m, d) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
+    let (hh, mm, ss) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let mut i = 19;
+    let mut millis = 0;
+    if b[i] == b'.' {
+        let start = i + 1;
+        i = start;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        // Only the first three digits matter for milliseconds.
+        let frac = &s[start..i.min(start + 3)];
+        millis = frac.parse::<i64>().ok()? * 10_i64.pow(3 - frac.len() as u32);
+    }
+    let offset_secs = match s.get(i..)? {
+        "Z" | "z" => 0,
+        o if o.len() == 6 && matches!(o.as_bytes()[0], b'+' | b'-') && o.as_bytes()[3] == b':' => {
+            let secs = digits(i + 1..i + 3)? * 3600 + digits(i + 4..i + 6)? * 60;
+            if o.starts_with('-') { -secs } else { secs }
+        }
+        _ => return None,
+    };
+    // Days since 1970-01-01 from a civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hh * 3600 + mm * 60 + ss - offset_secs;
+    Some(secs * 1000 + millis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_times() {
+        let p = parse_rfc3339_millis;
+        assert_eq!(p("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(p("2026-12-02T16:19:23Z"), Some(1_796_228_363_000));
+        assert_eq!(p("2026-12-02T16:19:23.614Z"), Some(1_796_228_363_614));
+        assert_eq!(p("2026-12-02T16:19:23.6Z"), Some(1_796_228_363_600));
+        assert_eq!(p("2026-12-02T16:19:23.614999Z"), Some(1_796_228_363_614));
+        // The same instant written in Chicago time.
+        assert_eq!(p("2026-12-02T10:19:23-06:00"), Some(1_796_228_363_000));
+        assert_eq!(p("2026-12-02T21:49:23+05:30"), Some(1_796_228_363_000));
+        // Leap day, and the inverse of rfc3339 across many dates.
+        assert_eq!(p("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
+        for secs in (0..4_000_000_000_i64).step_by(86_400 * 37 + 3_601) {
+            assert_eq!(p(&rfc3339(secs)), Some(secs * 1000), "{secs}");
+        }
+        for bad in [
+            "",
+            "2026-12-02",
+            "2026-12-02T16:19:23",
+            "2026-13-02T16:19:23Z",
+            "2026-12-02T24:00:00Z",
+            "2026-12-02T16:19:23.Z",
+            "2026-12-02T16:19:23+0600",
+            "2026-12-02T16:19:23Zjunk",
+            "yyyy-12-02T16:19:23Z",
+            "2026-12-02T16:1x:23Z",
+        ] {
+            assert_eq!(p(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn formats_times() {

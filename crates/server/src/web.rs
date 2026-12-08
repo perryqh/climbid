@@ -3161,10 +3161,11 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::CREATED, "{body}");
         assert_eq!(json(&body), serde_json::json!({"id": id, "created": true}));
 
-        // On the desk straight away, with its image.
+        // On the desk straight away, with its image, at the top: newest first,
+        // and the fixture photo has no time so it goes last.
         assert_eq!(
             desk_photo_ids(&d, &c).await,
-            ["wall".to_string(), id.clone()]
+            [id.clone(), "wall".to_string()]
         );
         let (s, _, img) = send(
             &d.app,
@@ -3190,7 +3191,7 @@ pub(crate) mod tests {
         assert_eq!(json(&body), serde_json::json!({"id": id, "created": false}));
         assert_eq!(
             desk_photo_ids(&d, &c).await,
-            ["wall".to_string(), id.clone()]
+            [id.clone(), "wall".to_string()]
         );
         assert_eq!(captured(&d), [id]);
     }

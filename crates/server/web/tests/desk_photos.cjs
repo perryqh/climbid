@@ -92,12 +92,14 @@ async function fakeServer(page) {
   return s;
 }
 
-async function open(browser, viewport = { width: 1440, height: 900 }) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+async function open(browser, viewport = { width: 1440, height: 900 }, opts = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: opts.timezoneId });
   const page = await ctx.newPage();
+  if (opts.now) await page.clock.setFixedTime(opts.now);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const server = await fakeServer(page);
+  if (opts.photos) server.photos = opts.photos;
   await page.goto('http://desk.test/');
   await page.waitForFunction(() => document.querySelector('nav#photos .photo.current'));
   return { ctx, page, server, errors };
@@ -108,7 +110,59 @@ const listNames = (page) => page.$$eval('nav#photos > .photo', (bs) => bs.map((b
 const opened = (page, name) => page.waitForFunction(
   (n) => document.querySelector('nav#photos .photo.current')?.firstChild.textContent === n, name);
 
+const listWhen = (page) => page.$$eval('nav#photos > .photo .when', (ws) => ws.map((w) => w.textContent));
+const row = (id, captured_at) => ({ id, rel: `${id}.jpg`, area: null, name: null, status: 'none', lines: 0, captured_at });
+
 const tests = {
+  async 'each photo shows its date and time in the viewer\'s time zone'(browser) {
+    const { ctx, page, errors } = await open(browser, undefined, {
+      timezoneId: 'America/Chicago',
+      now: new Date('2026-12-08T19:00:00Z'), // 1 PM in Chicago
+      photos: [
+        row('today', '2026-12-08T18:42:10.123Z'),
+        row('late-yesterday', '2026-12-08T05:30:00Z'), // 11:30 PM on Dec 7 in Chicago
+        row('last-week', '2026-12-01T16:05:00Z'),
+        row('last-year', '2025-11-30T15:00:00Z'),
+        row('no-time', null),
+        row('junk-time', 'not a time'),
+      ],
+    });
+    assert.deepEqual(await listWhen(page), [
+      ' · Today 12:42 PM',
+      ' · Yesterday 11:30 PM',
+      ' · Tue, Dec 1, 10:05 AM',
+      ' · Sun, Nov 30, 2025, 9:00 AM',
+      '',
+      '',
+    ]);
+    // The full date and time is in the tooltip.
+    assert.match(await page.getAttribute('nav#photos > .photo .when', 'title'), /12\/8\/2026.*12:42:10 PM/);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'the list keeps the server\'s newest-first order and opens the newest'(browser) {
+    const { ctx, page, errors } = await open(browser, undefined, {
+      photos: [row('web_new', '2026-12-08T18:00:00Z'), row('PXL_old', '2026-12-01T16:00:00Z')],
+    });
+    assert.deepEqual(await listNames(page), ['web_new.jpg', 'PXL_old.jpg']);
+    await opened(page, 'web_new.jpg');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'coming back to the desk tab shows photos captured meanwhile, and keeps the open one'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    await opened(page, 'Pine Wall');
+    server.photos.unshift(row('web_1796760000000_aaaaaaaa', '2026-12-08T18:00:00Z'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 3);
+    assert.deepEqual(await listNames(page), ['web_1796760000000_aaaaaaaa.jpg', 'Pine Wall', 'p2.jpg']);
+    await opened(page, 'Pine Wall');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
   async 'a name shows in the list and the header, and clearing it goes back to the area'(browser) {
     const { ctx, page, server, errors } = await open(browser);
     assert.deepEqual(await listNames(page), ['Pine Wall', 'p2.jpg']);
