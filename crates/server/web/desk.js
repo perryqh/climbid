@@ -202,7 +202,7 @@ function originText(o) {
     case 'older': return `Drawn here${who}${when} · older${newest}`;
     case 'guess':
       return o.kind === 'guess'
-        ? `Guess from ${from}${when}, not checked yet: move it, or tap Looks right`
+        ? `Guess from ${from}${o.by ? `, lined up by ${o.by}` : ''}${when}, not checked yet: move it, or tap Looks right`
         : `Identify's guess, not changed${when}${newest}`;
     case 'kept': return `Couldn't be redrawn from ${from}${when}; kept as this photo's only line (flagged)`;
     case 'set_aside': return `Set aside: couldn't be redrawn from ${from}${when}`;
@@ -228,6 +228,125 @@ async function confirmGuesses(uuids) {
   }
   hint(uuids.length === 1 ? 'Guess confirmed.' : `${uuids.length} guesses confirmed.`);
   await loadOrigins();
+}
+
+// ---- Carrying lines by matching spots, when the matcher can't pair two photos ----
+
+const MIN_PICKS = 4, MAX_PICKS = 12;
+let carry = null;  // { from, picks: [{from, to}], waiting: [x, y] | null }
+
+function openCarry() {
+  if (!cur || SUGGEST) return;
+  if (dirty) { hint('Save or discard this photo\'s changes first, then carry lines onto it.'); return; }
+  const here = currentRow();
+  const sources = photos.filter((p) => p.id !== cur.id && p.status !== 'none')
+    .sort((a, b) => (b.area?.uuid === here?.area?.uuid) - (a.area?.uuid === here?.area?.uuid));
+  if (!sources.length) { hint('No other photo has lines to carry yet.'); return; }
+  const sel = $('carry-from');
+  sel.replaceChildren(...sources.map((p) => {
+    const o = document.createElement('option');
+    o.value = p.id; o.textContent = photoName(p);
+    return o;
+  }));
+  $('carry-dst').querySelector('img').src = `api/photos/${encodeURIComponent(cur.id)}/image`;
+  setCarrySource(sources[0].id);
+  $('carry').hidden = false;
+}
+
+function setCarrySource(id) {
+  carry = { from: id, picks: [], waiting: null };
+  $('carry-from').value = id;
+  $('carry-src').querySelector('img').src = `api/photos/${encodeURIComponent(id)}/image`;
+  renderCarry();
+}
+
+function closeCarry() { $('carry').hidden = true; carry = null; }
+
+/** Where a tap landed on a picture, as fractions of it. */
+function pickAt(e, img) {
+  const r = img.getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+}
+
+function tapCarry(side, e) {
+  if (!carry) return;
+  const at = pickAt(e, e.currentTarget);
+  if (side === 'src') {
+    if (carry.picks.length >= MAX_PICKS) { carryStatus(`That's ${MAX_PICKS} spots, the most there can be.`, true); return; }
+    carry.waiting = at;  // tapping again moves it
+  } else if (!carry.waiting) {
+    carryStatus('Tap the spot on the left photo first, then the same spot here.', true);
+    return;
+  } else {
+    carry.picks.push({ from: carry.waiting, to: at });
+    carry.waiting = null;
+  }
+  renderCarry();
+}
+
+function undoCarry() {
+  if (!carry) return;
+  if (carry.waiting) carry.waiting = null; else carry.picks.pop();
+  renderCarry();
+}
+
+function carryStatus(text, bad) {
+  const s = $('carry-status');
+  s.textContent = text; s.className = bad ? 'bad' : '';
+}
+
+function renderCarry() {
+  if (!carry) return;
+  for (const [side, key] of [['carry-src', 'from'], ['carry-dst', 'to']]) {
+    const wrap = $(side);
+    wrap.querySelectorAll('.spot').forEach((x) => x.remove());
+    const spots = carry.picks.map((p) => p[key]);
+    if (key === 'from' && carry.waiting) spots.push(carry.waiting);
+    spots.forEach((p, i) => {
+      const d = document.createElement('span');
+      d.className = 'spot' + (key === 'from' && carry.waiting && i === spots.length - 1 ? ' waiting' : '');
+      d.style.left = `${p[0] * 100}%`; d.style.top = `${p[1] * 100}%`;
+      d.textContent = String(i + 1);
+      wrap.appendChild(d);
+    });
+  }
+  const n = carry.picks.length;
+  $('carry-go').disabled = n < MIN_PICKS || !!carry.waiting;
+  $('carry-undo').disabled = !n && !carry.waiting;
+  if (carry.waiting) carryStatus(`Now tap spot ${n + 1} on this photo.`);
+  else if (n < MIN_PICKS) carryStatus(`${n} of ${MIN_PICKS} spots. Tap spot ${n + 1} on the left photo.`);
+  else carryStatus(`${n} spots. Add more for a better fit, or carry the lines.`);
+}
+
+async function goCarry() {
+  if (!carry || !cur) return;
+  const id = cur.id, from = carry.from;
+  $('carry-go').disabled = true;
+  carryStatus('Carrying…');
+  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/carry`, JSON.stringify({ from, picks: carry.picks }));
+  if (!carry || !cur || cur.id !== id) return;
+  if (r.status !== 200) {
+    carryStatus(`Not carried: ${r.json?.error || failText(r)}`, true);
+    renderCarryButtons();
+    return;
+  }
+  const { carried = [], unplaced = [], skipped = [] } = r.json || {};
+  const more = [];
+  if (unplaced.length) more.push(`${unplaced.length} would land off this photo`);
+  if (skipped.length) more.push(`${skipped.length} ${skipped.length === 1 ? 'is' : 'are'} on this photo already`);
+  const tail = more.length ? ` (${more.join('; ')})` : '';
+  if (!carried.length) {
+    carryStatus(`No lines carried${tail}.`, true);
+    renderCarryButtons();
+    return;
+  }
+  closeCarry();
+  await openPhoto(id);
+  hint(`Carried ${carried.length} line${carried.length === 1 ? '' : 's'} as guesses${tail}. Check each one: move it, or tap Looks right.`);
+}
+
+function renderCarryButtons() {
+  if (carry) $('carry-go').disabled = carry.picks.length < MIN_PICKS || !!carry.waiting;
 }
 
 function originEl(o) {
@@ -1171,6 +1290,8 @@ function movePinch() {
 
 function onKey(e) {
   if (!cur || e.target.matches('input, select, textarea')) return;
+  // The carry dialog has the keyboard while it's open: Escape closes it, nothing reaches the stage.
+  if (carry) { if (e.key === 'Escape') closeCarry(); return; }
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   if (mod && k === 's') { e.preventDefault(); save(); return; }
   if (mod && k === 'z') { e.preventDefault(); undo(!e.shiftKey); return; }
@@ -1709,6 +1830,13 @@ function wire() {
     if (e.key === 'Escape') { e.target.value = currentRow()?.name || ''; e.target.blur(); }
   };
   $('delete-photo').onclick = deletePhoto;
+  $('carry-open').onclick = openCarry;
+  $('carry-from').onchange = (e) => setCarrySource(e.target.value);
+  $('carry-src').querySelector('img').onclick = (e) => tapCarry('src', e);
+  $('carry-dst').querySelector('img').onclick = (e) => tapCarry('dst', e);
+  $('carry-undo').onclick = undoCarry;
+  $('carry-cancel').onclick = closeCarry;
+  $('carry-go').onclick = goCarry;
   $('photo-note').onchange = saveNote;
   $('photo-note').onkeydown = (e) => {
     if (e.key === 'Escape') { e.target.value = currentRow()?.note || ''; e.target.blur(); }

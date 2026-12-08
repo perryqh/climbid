@@ -178,3 +178,20 @@ body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr) 320px; }
   background: color-mix(in srgb, var(--good) 14%, transparent); }
 #suggest-done[hidden] { display: none; }
 #history .muted { color: var(--quiet); }
+
+#carry { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.6); padding: 12px; }
+#carry[hidden] { display: none; }
+#carry .box { width: min(1200px, 100%); max-height: 100%; overflow: auto; background: var(--panel); color: var(--ink);
+  border-radius: 10px; padding: 14px 16px; box-shadow: 0 8px 32px rgba(0,0,0,.4); }
+#carry .box h2 { margin: 0 0 6px; font-size: 16px; }
+#carry .panes { display: flex; gap: 10px; margin: 10px 0; }
+#carry .pane { flex: 1; display: flex; justify-content: center; min-width: 0; }
+#carry .pick-wrap { position: relative; display: inline-block; line-height: 0; }
+#carry .pick-wrap img { display: block; max-width: 100%; max-height: 62vh; cursor: crosshair; touch-action: manipulation; }
+#carry .spot { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+  background: #ffd400; color: #000; border: 2px solid #000; font: 700 12px/18px system-ui, sans-serif; text-align: center;
+  pointer-events: none; }
+#carry .spot.waiting { background: #fff; }
+#carry .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+#carry-status.bad { color: var(--warn); }

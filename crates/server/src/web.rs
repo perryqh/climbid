@@ -6414,6 +6414,248 @@ pub(crate) mod tests {
         );
     }
 
+    fn carry_req(
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        id: &str,
+        body: &str,
+    ) -> Request<Body> {
+        let mut r = confirm_req(cookie, origin, id, body);
+        *r.uri_mut() = format!("/desk/api/photos/{id}/carry").parse().unwrap();
+        r
+    }
+
+    /// Four spots on "from" and where half size, moved right and down, puts them.
+    fn picks_json(from: &str, climbs: Option<&[&str]>) -> String {
+        let spots = [[0.1, 0.1], [0.9, 0.15], [0.85, 0.9], [0.15, 0.85]];
+        let picks: Vec<serde_json::Value> = spots
+            .iter()
+            .map(|q: &[f64; 2]| serde_json::json!({"from": q, "to": [0.25 + q[0] / 2.0, 0.2 + q[1] / 2.0]}))
+            .collect();
+        let mut v = serde_json::json!({"from": from, "picks": picks});
+        if let Some(c) = climbs {
+            v["climbs"] = serde_json::json!(c);
+        }
+        v.to_string()
+    }
+
+    #[tokio::test]
+    async fn lines_carry_by_spots_picked_by_hand_as_guesses() {
+        // "steep" and "third" don't match "wall" by features: only the picked spots pair them.
+        let d = desk_server_photos(true, false, &[("wall", 7), ("steep", 99), ("third", 55)]);
+        let c = signed_in(&d.app, PERRY).await;
+        draw(&d, &c, "wall", &[("Left Crack", 0.3), ("Right Face", 0.6)]).await;
+
+        let (s, _, body) = send(
+            &d.app,
+            carry_req(Some(&c), Some(ORIGIN), "steep", &picks_json("wall", None)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body),
+            serde_json::json!({"carried": ["local:left-crack", "local:right-face"], "unplaced": [], "skipped": []})
+        );
+        let got = saved_lines(&d, "steep");
+        for ((name, pts), (want, x)) in got.iter().zip([("Left Crack", 0.3), ("Right Face", 0.6)]) {
+            assert_eq!(name, want);
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            assert!(
+                (a[0] - (0.25 + x / 2.0)).abs() < 0.01 && (a[1] - 0.65).abs() < 0.01,
+                "{got:?}"
+            );
+            assert!(
+                (b[0] - (0.25 + (x + 0.1) / 2.0)).abs() < 0.01 && (b[1] - 0.25).abs() < 0.01,
+                "{got:?}"
+            );
+        }
+        let o = origins_of(&d, &c, "steep").await;
+        let guess = ("guess".to_string(), "guess".to_string(), "wall".to_string());
+        assert_eq!(o["local:left-crack"], guess);
+        assert_eq!(o["local:right-face"], guess);
+        let (_, _, raw) = send(&d.app, get("/desk/api/photos/steep/origins", Some(&c))).await;
+        assert_eq!(json(&raw)[0]["by"], PERRY, "who lined it up");
+        assert_eq!(json(&raw)[0]["method"], "manual_aligned");
+        // Guesses don't spread: the wall keeps its lines exactly.
+        assert_eq!(
+            saved_lines(&d, "wall")[0].1,
+            vec![[0.3, 0.9], [0.3 + 0.05, 0.5], [0.3 + 0.1, 0.1]]
+        );
+
+        // Again: both climbs are there already, so nothing changes.
+        let before = crate::desk::testdb::text(&d.annotations, "steep");
+        let (s, _, body) = send(
+            &d.app,
+            carry_req(Some(&c), Some(ORIGIN), "steep", &picks_json("wall", None)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body),
+            serde_json::json!({"carried": [], "unplaced": [], "skipped": ["local:left-crack", "local:right-face"]})
+        );
+        assert_eq!(crate::desk::testdb::text(&d.annotations, "steep"), before);
+
+        // Just the climbs asked for, next to a line drawn there already.
+        draw(&d, &c, "third", &[("Pine", 0.8)]).await;
+        let (s, _, body) = send(
+            &d.app,
+            carry_req(
+                Some(&c),
+                Some(ORIGIN),
+                "third",
+                &picks_json("wall", Some(&["local:right-face"])),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            json(&body)["carried"],
+            serde_json::json!(["local:right-face"])
+        );
+        let names: Vec<String> = saved_lines(&d, "third").into_iter().map(|l| l.0).collect();
+        assert_eq!(names, ["Pine", "Right Face"]);
+
+        // Confirming a hand-carried guess makes it count, like any guess.
+        let (s, _, body) = send(
+            &d.app,
+            confirm_req(
+                Some(&c),
+                Some(ORIGIN),
+                "steep",
+                r#"{"climbs": ["local:left-crack"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert_eq!(
+            origins_of(&d, &c, "steep").await["local:left-crack"].0,
+            "newest"
+        );
+    }
+
+    #[tokio::test]
+    async fn carrying_by_spots_is_refused_without_an_editor_good_spots_or_lines() {
+        let d = desk_server_photos(true, false, &[("wall", 7), ("steep", 99), ("blank", 33)]);
+        let perry = signed_in(&d.app, PERRY).await;
+        let friend = signed_in(&d.app, FRIEND).await;
+        crag_admin_of(&d.server, "new@example.com", &[]);
+        let new = signed_in(&d.app, "new@example.com").await;
+        draw(&d, &perry, "wall", &[("Left Crack", 0.3)]).await;
+        let ok = picks_json("wall", None);
+        let go = |cookie: Option<&str>, origin: Option<&str>, id: &str, body: &str| {
+            let r = carry_req(cookie, origin, id, body);
+            let app = d.app.clone();
+            async move {
+                let (s, _, b) = send(&app, r).await;
+                (
+                    s,
+                    json(&b)["error"].as_str().unwrap_or_default().to_string(),
+                )
+            }
+        };
+
+        assert_eq!(
+            go(None, Some(ORIGIN), "steep", &ok).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            go(Some(&friend), Some(ORIGIN), "steep", &ok).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            go(Some(&perry), None, "steep", &ok).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            go(Some(&perry), Some("https://evil.example"), "steep", &ok)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        // A crag admin only carries within their crags (these photos have no area).
+        let (s, e) = go(Some(&new), Some(ORIGIN), "steep", &ok).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+
+        for (body, why) in [
+            ("", "body"),
+            ("{}", "body"),
+            (r#"{"from": "wall"}"#, "body"),
+            (&picks_json("steep", None) as &str, "another photo"),
+            (&picks_json("blank", None), "no lines to carry"),
+            (
+                &picks_json("wall", Some(&["local:pine"])),
+                "no line for local:pine",
+            ),
+        ] {
+            let (s, e) = go(Some(&perry), Some(ORIGIN), "steep", body).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {e}");
+            assert!(e.contains(why), "{body}: {e}");
+        }
+        assert_eq!(
+            go(Some(&perry), Some(ORIGIN), "nope", &ok).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            go(
+                Some(&perry),
+                Some(ORIGIN),
+                "steep",
+                &picks_json("nope", None)
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Spots that can't give a view change, each with its reason.
+        let spots = |pairs: &[([f64; 2], [f64; 2])]| {
+            serde_json::json!({"from": "wall", "picks": pairs.iter()
+                .map(|(a, b)| serde_json::json!({"from": a, "to": b})).collect::<Vec<_>>()})
+            .to_string()
+        };
+        let corners = [[0.1, 0.1], [0.9, 0.15], [0.85, 0.9], [0.15, 0.85]];
+        let same: Vec<([f64; 2], [f64; 2])> = corners.iter().map(|&q| (q, q)).collect();
+        let mirrored: Vec<([f64; 2], [f64; 2])> =
+            corners.iter().map(|&q| (q, [1.0 - q[0], q[1]])).collect();
+        let bunched: Vec<([f64; 2], [f64; 2])> =
+            [[0.1, 0.1], [0.12, 0.1], [0.12, 0.12], [0.1, 0.12]]
+                .iter()
+                .map(|&q| (q, q))
+                .collect();
+        let mut off = same.clone();
+        off[0].1 = [1.5, 0.2];
+        for (pairs, why) in [
+            (&same[..3], "at least 4"),
+            (&bunched[..], "spread the spots out"),
+            (&mirrored[..], "flip or fold"),
+            (&off[..], "on its photo"),
+        ] {
+            let (s, e) = go(Some(&perry), Some(ORIGIN), "steep", &spots(pairs)).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+            assert!(e.contains(why), "{why}: {e}");
+        }
+        // Nothing was written by any of them.
+        assert!(lines_if_any(&d, "steep").is_none());
+
+        // Nor onto a held-out test photo (the gold set), however good the spots.
+        let (_, _, body) = send(
+            &d.app,
+            get("/desk/api/photos/steep/annotation", Some(&perry)),
+        )
+        .await;
+        let mut sc = json(&body)["sidecar"].clone();
+        sc["photo"]["role"] = "test".into();
+        let mut req = desk_put(Some(&perry), Some(ORIGIN), sc.to_string());
+        *req.uri_mut() = "/desk/api/photos/steep/annotation".parse().unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let (s, e) = go(Some(&perry), Some(ORIGIN), "steep", &ok).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        assert!(e.contains("test photo"), "{e}");
+        assert!(saved_lines(&d, "steep").is_empty());
+    }
+
     #[tokio::test]
     async fn a_line_moved_on_the_desk_follows_onto_matching_photos_and_leaves_the_rest() {
         // "wall" and "twin" show the same rock; "other" doesn't.
