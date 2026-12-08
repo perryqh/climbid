@@ -14,6 +14,13 @@ header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; pad
 header .spacer { flex: 1; }
 #photo-name { color: var(--quiet); font-family: ui-monospace, monospace; font-size: 12px; }
 #dirty { color: var(--warn); font-weight: 600; }
+/* The save result sits in the header: on a phone the Check list is below the fold. */
+#save-status { flex-basis: 100%; order: 99; padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; }
+#save-status[hidden] { display: none; }
+#save-status.ok { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+#save-status.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); font-weight: 600; }
+#save-status.busy { color: var(--quiet); }
+button:disabled { opacity: .55; cursor: default; }
 #mode { color: var(--accent); font-weight: 600; }
 button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
   background: var(--panel); color: var(--ink); cursor: pointer; }
@@ -57,6 +64,17 @@ aside input[type=text], aside input[type=search], aside select { font: inherit; 
 #lines li.selected { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 #lines .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 #lines .count { color: var(--quiet); font-size: 12px; }
+.state { font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
+.state.saved { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
+.state.unsaved { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.state.unfinished, .state.refused { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); white-space: normal; }
+#lines-removed { color: var(--warn); font-size: 12px; margin: 4px 0; }
+nav#photos .unsaved { color: var(--warn); font-weight: 600; }
+.save-mark, #save-mark { font-size: 12px; font-weight: 600; }
+.save-mark.saved, #save-mark.saved { color: var(--good); }
+.save-mark.queued, .save-mark.saving, #save-mark.queued, #save-mark.saving { color: var(--quiet); }
+.save-mark.failed, #save-mark.failed { color: var(--bad); }
+nav#photos .photo.has-unsaved { box-shadow: inset 3px 0 0 var(--warn); }
 .origin { display: block; color: var(--quiet); font-size: 12px; margin-left: 16px; }
 .origin.newest, .origin.in_sync { color: var(--good); }
 .origin.kept, .origin.set_aside, .origin.behind { color: var(--warn); }

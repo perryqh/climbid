@@ -125,6 +125,8 @@ jobs:
         run: node crates/server/web/tests/desk_origins.cjs
       - name: Desk stale saves and earlier versions tests
         run: node crates/server/web/tests/desk_versions.cjs
+      - name: Desk save errors, unsaved marks, drafts and Save all tests
+        run: node crates/server/web/tests/desk_save.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests

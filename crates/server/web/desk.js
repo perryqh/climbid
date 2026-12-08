@@ -34,17 +34,46 @@ let penDown = false;       // while a pen touches the screen, the palm resting o
 
 // ---------- server ----------
 
-async function api(method, url, body, extra = {}) {
-  const res = await fetch(url, { method, body, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...extra } });
-  const json = await res.json().catch(() => null);
-  return { status: res.status, json };
+// On two bars a request can hang for minutes. Give up instead, so the desk can
+// say so: status 0 means no answer, with `error` 'timeout' or 'network'.
+const TIMEOUT_MS = 20000;
+const SAVE_TIMEOUT_MS = 45000;
+
+async function api(method, url, body, extra = {}, timeoutMs = TIMEOUT_MS) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method, body, signal: ctl.signal, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...extra } });
+    const json = await res.json().catch(() => null);
+    return { status: res.status, json };
+  } catch {
+    return { status: 0, json: null, error: ctl.signal.aborted ? 'timeout' : 'network' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Why a request failed, in words a climber at the crag can act on. */
+function failText(r) {
+  if (r.status === 0) {
+    return r.error === 'timeout'
+      ? "The server didn't answer in time (weak signal?)."
+      : 'No connection to the server.';
+  }
+  if (r.status === 401) return "You're signed out. Sign in again in another tab, then try again.";
+  const e = r.json?.error;
+  const msg = typeof e === 'string' ? e : e?.message;
+  if (r.status === 403) return msg || "You can't edit this photo.";
+  return msg || `Server error (HTTP ${r.status}).`;
 }
 
 async function loadPhotos() {
   const [p, t, a] = await Promise.all([api('GET', 'api/photos'), api('GET', 'api/trash'), api('GET', 'api/areas')]);
-  photos = p.json || [];
-  trash = t.json || [];
-  areaChoices = a.status === 200 && Array.isArray(a.json) ? a.json : [];
+  // A failed reload keeps the list already on screen rather than emptying it.
+  if (p.status === 200 && Array.isArray(p.json)) photos = p.json;
+  else if (p.status !== 200) hint(`Couldn't refresh the photo list: ${failText(p)}`);
+  if (t.status === 200 && Array.isArray(t.json)) trash = t.json;
+  if (a.status === 200 && Array.isArray(a.json)) areaChoices = a.json;
   $('desk-areas').replaceChildren(...areaChoices.map((x) => new Option(x.path, x.path)));
   renderPhotoList();
   if (!photos.length && !trash.length) hint('No photos in your crags yet. Add some from Capture, or ask a super admin for more crags.');
@@ -64,14 +93,42 @@ function photoName(p) { return p.name || (p.area ? p.area.name : p.rel); }
 function currentRow() { return cur && photos.find((p) => p.id === cur.id); }
 
 async function openPhoto(id) {
-  if (dirty && !confirm('Discard unsaved changes to this photo?')) return;
+  if (saving) { hint('Wait for the save to finish, then open another photo.'); return; }
+  // Unsaved changes stay on this device as a draft, so leaving the photo loses
+  // nothing. Only if the draft couldn't be kept is there anything to discard.
+  if (dirty && draftFailed && !confirm('Discard unsaved changes to this photo?')) return;
+  const left = dirty && cur ? currentRow() : null;
   const a = await api('GET', `api/photos/${encodeURIComponent(id)}/annotation`);
-  if (a.status !== 200) { showIssues([{ level: 'error', at: '(load)', message: a.json?.error || 'load failed' }]); return; }
+  if (a.status !== 200) {
+    const msg = `Couldn't open the photo: ${failText(a)}`;
+    showIssues([{ level: 'error', at: '(load)', message: msg }]);
+    saveStatus(msg, 'bad');
+    return;
+  }
   const c = await api('GET', `api/photos/${encodeURIComponent(id)}/climbs`);
   cur = { id, sidecar: a.json.sidecar, saved: a.json.saved, version: a.json.version || null };
-  climbs = c.json || { tagged: [], areas: [] };
+  markSaved(a.json.sidecar, a.json.saved);
+  const draft = readDraft(id);
+  let restored = '';
+  if (draft && draft.sidecar) {
+    if (canon(draft.sidecar) === cur.base) {
+      clearDraft(id);
+    } else {
+      cur.sidecar = draft.sidecar;
+      // Save from the version the draft started from, so a save made since
+      // (another device, someone else) is noticed instead of overwritten.
+      const since = (draft.version || null) !== cur.version;
+      cur.version = draft.version || null;
+      restored = `Unsaved changes from ${clock(draft.at)} are back. Tap Save to keep them.`
+        + (since ? ' This photo was saved again since then; Save will check.' : '');
+    }
+  }
+  climbs = c.status === 200 && c.json ? c.json : { tagged: [], areas: [] };
   sel = { line: -1, point: -1, mask: -1 };
-  undoStack = []; redoStack = []; setDirty(false); maskMode = false; tool = null;
+  lastErrors = new Map();
+  undoStack = []; redoStack = []; maskMode = false; tool = null;
+  setDirty(changed());
+  saveStatus('');
   document.body.classList.remove('photos-open');
   const img = $('img');
   img.onload = () => {
@@ -91,6 +148,9 @@ async function openPhoto(id) {
   $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
   showIssues(a.json.issues, a.json.saved);
   renderPhotoList(); renderClimbs(); renderSide();
+  if (restored) hint(restored);
+  else if (left) hint(`Your unsaved changes to ${photoName(left)} are kept on this device. Save all saves them.`);
+  else hint('');
   loadOrigins();
   $('history-list').replaceChildren(); $('history-more').hidden = true;
   loadHistory();
@@ -225,30 +285,285 @@ function useVersion(v) {
   hint('Earlier lines put back. Save to restore them, or Undo.');
 }
 
-async function save() {
+// ---------- saving ----------
+//
+// Save sends the open photo. Unsaved changes on any photo are also kept on this
+// device (localStorage) as a draft, so a reload, a dropped signal or opening
+// another photo loses nothing; Save all sends every photo's draft.
+
+let saving = false;
+let lastErrors = new Map();  // climb uuid -> why the server refused its line, from the last save
+let draftFailed = false;     // the browser wouldn't keep a draft (private mode, full)
+const DRAFT = 'desk-draft:';
+// Photo id -> where its last save got to: 'queued', 'saving', 'saved' or 'failed'.
+// Shown beside the photo's name in the list and in the header.
+const photoSave = new Map();
+const SAVE_MARK = { queued: 'queued to save', saving: 'saving…', saved: '✓ saved', failed: 'not saved' };
+
+function setPhotoSave(id, state) {
+  photoSave.set(id, state);
+  renderPhotoList();
+  renderSaveMark();
+}
+
+/** The open photo's save state, beside its name in the header. */
+function renderSaveMark() {
+  const el = $('save-mark');
+  const st = cur && !SUGGEST ? photoSave.get(cur.id) : null;
+  // Saved but changed again since: the unsaved mark says so instead.
+  const show = !!st && !(st === 'saved' && dirty);
+  el.hidden = !show;
+  el.className = show ? st : '';
+  el.textContent = show ? SAVE_MARK[st] : '';
+}
+
+/** JSON with sorted keys, so the same lines compare equal however they were edited. */
+function canon(v) {
+  if (Array.isArray(v)) return `[${v.map(canon).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** Remembers `sidecar` as what the server has for the open photo. */
+function markSaved(sidecar, saved) {
+  cur.base = canon(sidecar);
+  cur.savedLines = new Map(saved ? sidecar.lines.map((l) => [l.climb_uuid, canon(l)]) : []);
+}
+
+/** Whether the open photo differs from what the server has. */
+function changed() { return !!cur && canon(cur.sidecar) !== cur.base; }
+
+/** A line's state: 'saved', 'unsaved', 'unfinished' (too few points to save) or 'refused'. */
+function lineState(l) {
+  if (l.points.length < 2) return 'unfinished';
+  if (lastErrors.has(l.climb_uuid)) return 'refused';
+  return cur.savedLines && cur.savedLines.get(l.climb_uuid) === canon(l) ? 'saved' : 'unsaved';
+}
+
+/** Saved lines no longer on screen: deleting them is an unsaved change too. */
+function removedLines() {
+  if (!cur || !cur.savedLines) return 0;
+  const here = new Set(lines().map((l) => l.climb_uuid));
+  return [...cur.savedLines.keys()].filter((u) => !here.has(u)).length;
+}
+
+function readDraft(id) {
+  try { return JSON.parse(localStorage.getItem(DRAFT + id) || 'null'); } catch { return null; }
+}
+function writeDraft(id, draft) {
+  if (SUGGEST) return;
+  try { localStorage.setItem(DRAFT + id, JSON.stringify(draft)); draftFailed = false; } catch { draftFailed = true; }
+}
+function clearDraft(id) { try { localStorage.removeItem(DRAFT + id); } catch { /* private mode */ } }
+function hasDraft(id) { try { return localStorage.getItem(DRAFT + id) !== null; } catch { return false; } }
+
+/** Photos in the list with unsaved changes: drafts on this device, and the open photo. */
+function unsavedPhotos() {
+  return photos.filter((p) => (cur && cur.id === p.id ? dirty : hasDraft(p.id)));
+}
+
+/** After any change to the open photo: update the unsaved marks and keep a draft. */
+function touched() {
   if (!cur) return;
-  if (SUGGEST) { askConsent(); return; }
+  const d = changed();
+  if (!SUGGEST) {
+    if (d) writeDraft(cur.id, { sidecar: cur.sidecar, version: cur.version, at: Date.now() });
+    else clearDraft(cur.id);
+  }
+  setDirty(d);
+}
+
+function clock(ms) {
+  const d = new Date(ms || Date.now());
+  return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+/** The save result, in the header where it can't be missed. kind: 'ok', 'bad', 'busy' or ''. */
+function saveStatus(text, kind = '') {
+  const s = $('save-status');
+  s.textContent = text;
+  s.className = kind;
+  s.hidden = !text;
+}
+
+/**
+ * What a save sends: lines with at least two points, without repeated points
+ * (a double tap on a phone puts two in one spot, which the server refuses).
+ * Lines not finished yet stay on screen, unsaved, instead of blocking the rest.
+ */
+function toSave(sidecar) {
+  const body = JSON.parse(JSON.stringify(sidecar));
+  const held = [];
+  body.lines = body.lines.filter((l) => {
+    const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+    if (l.points.some((pt, i) => i > 0 && same(pt, l.points[i - 1]))) {
+      const keep = l.points.map((pt, i) => i === 0 || !same(pt, l.points[i - 1]));
+      const idx = keep.map((k, i) => (k ? i : -1)).filter((i) => i >= 0);
+      l.points = idx.map((i) => l.points[i]);
+      // Hidden ranges and markers name point indexes: renumber hidden ones, drop ranges that collapse.
+      if (l.hidden) {
+        const at = (k) => idx.filter((i) => i <= k).length - 1;
+        l.hidden = l.hidden.map(([a, b]) => [at(a), at(b)]).filter(([a, b]) => a < b);
+        if (!l.hidden.length) delete l.hidden;
+      }
+    }
+    if (l.points.length >= 2) return true;
+    held.push(l);
+    return false;
+  });
+  return { body, held };
+}
+
+function putSidecar(id, body, version) {
   // Say which version these edits started from, so a save over someone else's newer one is refused.
-  const base = cur.version ? { 'if-match': `"${cur.version}"` } : { 'if-none-match': '*' };
-  const r = await api('PUT', `api/photos/${encodeURIComponent(cur.id)}/annotation`, JSON.stringify(cur.sidecar), base);
+  const base = version ? { 'if-match': `"${version}"` } : { 'if-none-match': '*' };
+  return api('PUT', `api/photos/${encodeURIComponent(id)}/annotation`, JSON.stringify(body), base, SAVE_TIMEOUT_MS);
+}
+
+/** The server's refusal in words, naming the climb a line belongs to. */
+function issueText(i, body) {
+  const m = /^lines\[(\d+)\]/.exec(i.at || '');
+  const l = m && body.lines[Number(m[1])];
+  return l ? `${l.climb_name}: ${i.message}` : `${i.at}: ${i.message}`;
+}
+
+function setSaving(on) {
+  saving = on;
+  $('save').disabled = on;
+  $('save-all').disabled = on;
+  $('save').textContent = on ? 'Saving…' : 'Save';
+}
+
+function heldNote(held) {
+  if (!held.length) return '';
+  const names = held.map((l) => l.climb_name).join(', ');
+  return ` Not saved yet: ${names} (needs at least 2 points; draw it or delete it).`;
+}
+
+/** Saves the open photo. Gives 'saved', 'held' (saved but for unfinished lines) or 'failed'. */
+async function save() {
+  if (!cur) return 'failed';
+  if (SUGGEST) { askConsent(); return 'failed'; }
+  if (saving) return 'failed';
+  const id = cur.id;
+  const { body, held } = toSave(cur.sidecar);
+  if (canon(body) === cur.base) {
+    if (cur.saved) setPhotoSave(id, 'saved');
+    saveStatus(held.length ? `Everything else is saved.${heldNote(held)}` : 'Already saved.', held.length ? 'bad' : 'ok');
+    return held.length ? 'held' : 'saved';
+  }
+  const sent = canon(cur.sidecar);
+  setSaving(true);
+  saveStatus('Saving…', 'busy');
+  setPhotoSave(id, 'saving');
+  const r = await putSidecar(id, body, cur.version);
+  setSaving(false);
+  setPhotoSave(id, r.status === 200 && r.json?.saved ? 'saved' : 'failed');
   if (r.status === 409 && r.json?.stale) {
     showIssues(r.json.issues);
+    saveStatus('Not saved: someone else saved this photo after you opened it.', 'bad');
     if (confirm('Someone else saved this photo after you opened it.\n\nReload it to see their lines? Your unsaved changes will be lost.\n\nCancel keeps your changes on screen so you can note them first.')) {
+      clearDraft(id);
       setDirty(false);
-      await openPhoto(cur.id);
+      await openPhoto(id);
     }
-    return;
+    return 'failed';
   }
-  if (r.status === 200 && r.json.saved) {
-    cur.sidecar = r.json.sidecar; cur.saved = true; cur.version = r.json.version || null; setDirty(false);
+  if (r.status === 200 && r.json?.saved) {
+    cur.saved = true; cur.version = r.json.version || null;
+    markSaved(r.json.sidecar, true);
+    // Edits made while the save was on its way stay on screen, unsaved.
+    if (canon(cur.sidecar) === sent) {
+      cur.sidecar = r.json.sidecar;
+      // Unfinished lines stay on screen to be finished, still unsaved.
+      cur.sidecar.lines.push(...held);
+    }
+    lastErrors = new Map();
+    if (sel.line >= lines().length) sel = { line: -1, point: -1, mask: -1 };
+    touched();
+    saveStatus(`Saved at ${clock()}.${heldNote(held)}`, held.length ? 'bad' : 'ok');
     showIssues(r.json.issues, true);
+    render(); renderSide();
     await loadPhotos();
     loadOrigins();
     loadHistory();
     if (findShown) showClimbLines(findShown);
-  } else {
-    showIssues(r.json?.issues || [{ level: 'error', at: '(save)', message: r.json?.error || `HTTP ${r.status}` }]);
+    return held.length ? 'held' : 'saved';
   }
+  const issues = r.json?.issues?.length ? r.json.issues : [{ level: 'error', at: '(save)', message: failText(r) }];
+  showIssues(issues);
+  lastErrors = new Map();
+  for (const i of issues) {
+    const m = i.level === 'error' && /^lines\[(\d+)\]/.exec(i.at || '');
+    const l = m && body.lines[Number(m[1])];
+    if (l && !lastErrors.has(l.climb_uuid)) lastErrors.set(l.climb_uuid, i.message);
+  }
+  const errs = issues.filter((i) => i.level === 'error');
+  const why = r.status === 0 || !r.json?.issues?.length
+    ? failText(r) + ' Your changes are kept on this device; tap Save to try again.'
+    : errs.slice(0, 2).map((i) => issueText(i, body)).join('; ') + (errs.length > 2 ? ` (and ${errs.length - 2} more, listed under Check)` : '');
+  saveStatus(`Not saved: ${why}`, 'bad');
+  renderSide();
+  return 'failed';
+}
+
+/** Saves every photo with unsaved changes: the open one, then each draft on this device. */
+async function saveAll() {
+  if (saving || SUGGEST) return;
+  const done = [], failed = [];
+  // Every photo to save shows as queued, then saving, then saved or not.
+  const others = photos.filter((p) => (!cur || p.id !== cur.id) && hasDraft(p.id));
+  for (const p of others) photoSave.set(p.id, 'queued');
+  renderPhotoList();
+  if (cur && dirty) {
+    const name = photoName(currentRow() || { rel: cur.id });
+    const out = await save();
+    if (out !== 'failed') done.push(cur.id);
+    if (out === 'held') failed.push(`${name} (unfinished lines need at least 2 points)`);
+    if (out === 'failed') failed.push(`${name} (${$('save-status').textContent.replace(/^Not saved: /, '')})`);
+  }
+  if (others.length) setSaving(true);
+  for (const [n, p] of others.entries()) {
+    saveStatus(`Saving ${n + 1} of ${others.length}…`, 'busy');
+    const d = readDraft(p.id);
+    if (!d || !d.sidecar) { clearDraft(p.id); photoSave.delete(p.id); continue; }
+    const { body, held } = toSave(d.sidecar);
+    setPhotoSave(p.id, 'saving');
+    const r = await putSidecar(p.id, body, d.version || null);
+    setPhotoSave(p.id, r.status === 200 && r.json?.saved ? 'saved' : 'failed');
+    if (r.status === 200 && r.json?.saved) {
+      if (held.length) {
+        const sc = r.json.sidecar;
+        sc.lines.push(...held);
+        writeDraft(p.id, { sidecar: sc, version: r.json.version || null, at: Date.now() });
+        failed.push(`${photoName(p)} (${held.map((l) => l.climb_name).join(', ')} needs at least 2 points)`);
+      } else {
+        clearDraft(p.id);
+      }
+      done.push(p.id);
+    } else if (r.status === 409) {
+      failed.push(`${photoName(p)} (someone else saved it; open it to check)`);
+    } else {
+      const errs = (r.json?.issues || []).filter((i) => i.level === 'error');
+      failed.push(`${photoName(p)} (${errs.length ? issueText(errs[0], body) : failText(r)})`);
+    }
+  }
+  if (others.length) setSaving(false);
+  await loadPhotos();
+  setDirty(dirty);
+  if (!failed.length) saveStatus(`Saved ${done.length} photo${done.length === 1 ? '' : 's'} at ${clock()}.`, 'ok');
+  else saveStatus(`Saved ${done.length}. Not saved: ${failed.join('; ')}. Open each to fix it.`, 'bad');
+}
+
+/** Throws away the open photo's unsaved changes, after asking. */
+function discardChanges() {
+  if (!cur || !dirty) return;
+  if (!confirm('Discard unsaved changes to this photo?\n\nIts lines go back to how they were last saved.')) return;
+  clearDraft(cur.id);
+  setDirty(false);
+  openPhoto(cur.id);
 }
 
 // ---------- editing ----------
@@ -260,7 +575,7 @@ const H = () => cur.sidecar.photo.height;
 function edit(fn) {
   undoStack.push(JSON.stringify(cur.sidecar)); redoStack = [];
   if (undoStack.length > 200) undoStack.shift();
-  fn(); setDirty(true); render(); renderSide();
+  fn(); touched(); render(); renderSide();
 }
 
 function undo(back = true) {
@@ -269,10 +584,32 @@ function undo(back = true) {
   to.push(JSON.stringify(cur.sidecar));
   cur.sidecar = JSON.parse(from.pop());
   if (sel.line >= lines().length) sel = { line: -1, point: -1, mask: -1 };
-  setDirty(true); render(); renderSide();
+  touched(); render(); renderSide();
 }
 
-function setDirty(d) { dirty = d; $('dirty').hidden = !d; }
+/** Shows whether the open photo has unsaved changes, and how many photos do. */
+function setDirty(d) {
+  const was = dirty;
+  dirty = d;
+  const el = $('dirty');
+  el.hidden = !d;
+  if (d && cur && !SUGGEST) {
+    const n = lines().filter((l) => lineState(l) !== 'saved').length + removedLines();
+    el.textContent = n ? `${n} unsaved` : 'unsaved';
+    el.title = draftFailed
+      ? 'Not saved. This browser would not keep a copy, so save before leaving the photo.'
+      : 'Not saved yet. A copy is kept on this device until you save.';
+  } else el.textContent = 'unsaved';
+  $('discard').hidden = !d || SUGGEST;
+  if (!SUGGEST) {
+    const n = unsavedPhotos().length;
+    const others = unsavedPhotos().some((p) => !cur || p.id !== cur.id);
+    $('save-all').hidden = !others;
+    $('save-all').textContent = `Save all (${n})`;
+    if (was !== d) renderPhotoList();
+    renderSaveMark();
+  }
+}
 
 function pickClimb(c) {
   if (!cur) return;
@@ -467,9 +804,11 @@ function act(px, shift, e) {
     return;
   }
   if (sel.line < 0) { hint('Pick a climb in the list first.'); return; }
+  const l = lines()[sel.line], pt = toNorm(snap(px, sel.line)), last = l.points[l.points.length - 1];
+  // A double tap snaps to the same spot; the server refuses a line that repeats a point.
+  if (last && last[0] === pt[0] && last[1] === pt[1]) return;
   edit(() => {
-    const l = lines()[sel.line];
-    l.points.push(toNorm(snap(px, sel.line)));
+    l.points.push(pt);
     sel.point = l.points.length - 1;
   });
 }
@@ -533,7 +872,7 @@ function onMove(e) {
   drag.moved = true;
   if (drag.kind === 'point') lines()[drag.line].points[drag.point] = toNorm(snap(lastPointer, drag.line));
   if (drag.kind === 'mask') cur.sidecar.rock_mask[drag.k] = toNorm(lastPointer);
-  setDirty(true); render();
+  render();
 }
 
 function onUp(e) {
@@ -545,7 +884,7 @@ function onUp(e) {
   drag = null;
   if (!done) return;
   if (done.kind === 'tap' && e.type === 'pointerup') act(done.px, false, null);
-  else if (done.moved) renderSide();
+  else if (done.moved) { touched(); renderSide(); }
 }
 
 function startPinch() {
@@ -733,7 +1072,7 @@ async function deletePhoto() {
     return;
   }
   const at = photos.findIndex((p) => p.id === id);
-  setDirty(false); closePhoto();
+  clearDraft(id); setDirty(false); closePhoto();
   await loadPhotos();
   hint(`Deleted ${what}. Restore it from Deleted photos.`);
   const next = photos[Math.min(Math.max(at, 0), photos.length - 1)];
@@ -756,6 +1095,8 @@ function closePhoto() {
   $('img').removeAttribute('src');
   $('overlay').replaceChildren();
   $('lines').replaceChildren();
+  $('lines-removed').hidden = true;
+  $('save-mark').hidden = true;
   $('line-props').hidden = true;
   $('tools').hidden = true;
   $('area-name').textContent = '';
@@ -770,8 +1111,14 @@ function renderPhotoList() {
     const b = document.createElement('button');
     b.className = 'photo' + (cur && cur.id === p.id ? ' current' : '');
     const name = photoName(p);
-    b.innerHTML = `<span></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span><span class="when"></span></span>`;
+    const unsaved = cur && cur.id === p.id ? dirty : hasDraft(p.id);
+    const st = photoSave.get(p.id);
+    // Where a save got to, unless the photo has changed again since it saved.
+    const mark = st && !(st === 'saved' && unsaved) ? st : null;
+    b.innerHTML = `<span></span><span class="save-mark"></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span><span class="when"></span>${unsaved && mark !== 'queued' && mark !== 'saving' ? ' · <span class="unsaved">unsaved changes</span>' : ''}</span>`;
     b.firstChild.textContent = name;
+    if (mark) { b.children[1].textContent = ' ' + SAVE_MARK[mark]; b.children[1].className = `save-mark ${mark}`; }
+    if (unsaved) b.classList.add('has-unsaved');
     const when = photoWhen(p.captured_at);
     if (when) {
       const w = b.querySelector('.when');
@@ -830,15 +1177,27 @@ function trashList() {
   return d;
 }
 
+/** A line's saved state as a small label: saved, unsaved, needs points, or refused. */
+const STATE_TEXT = { saved: 'saved', unsaved: 'unsaved', unfinished: 'not saved: needs 2+ points', refused: 'not saved' };
+function stateEl(l) {
+  const s = document.createElement('span');
+  const st = lineState(l);
+  s.className = `state ${st}`;
+  s.textContent = st === 'refused' ? `not saved: ${lastErrors.get(l.climb_uuid)}` : STATE_TEXT[st];
+  return s;
+}
+
 function climbItem(c) {
   const li = document.createElement('li');
-  const drawn = cur && lines().some((l) => l.climb_uuid === c.uuid);
-  li.className = drawn ? 'drawn' : '';
+  const line = cur && lines().find((l) => l.climb_uuid === c.uuid);
+  li.className = line ? 'drawn' : '';
   const name = document.createElement('span');
-  name.textContent = (drawn ? '✓ ' : '') + c.name;
+  name.textContent = (line ? '✓ ' : '') + c.name;
   const grade = document.createElement('span');
   grade.className = 'grade'; grade.textContent = c.grade || '';
-  li.append(name, grade);
+  li.append(name);
+  if (line && !SUGGEST) li.appendChild(stateEl(line));
+  li.append(grade);
   li.onclick = () => pickClimb(c);
   return li;
 }
@@ -884,11 +1243,15 @@ function renderSide() {
     const count = document.createElement('span'); count.className = 'count';
     count.textContent = `${l.points.length} pts${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
     item.append(sw, name, count);
+    if (!SUGGEST) item.appendChild(stateEl(l));
     const o = origins.get(l.climb_uuid);
     if (o) item.appendChild(originEl(o));
     item.onclick = () => { sel = { line: li, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); };
     ol.appendChild(item);
   });
+  const gone = SUGGEST ? 0 : removedLines();
+  $('lines-removed').hidden = !gone;
+  $('lines-removed').textContent = gone ? `${gone} saved line${gone === 1 ? '' : 's'} deleted here, not saved yet` : '';
   const props = $('line-props');
   props.hidden = sel.line < 0;
   if (sel.line >= 0) {
@@ -939,9 +1302,13 @@ function wire() {
   for (const b of $('tools').querySelectorAll('[data-tool]')) {
     b.onclick = () => setTool(tool === b.dataset.tool ? null : b.dataset.tool);
   }
-  window.addEventListener('beforeunload', (e) => { if (dirty) e.preventDefault(); });
+  // Unsaved changes are kept on this device, so leaving only needs a warning if they couldn't be.
+  window.addEventListener('beforeunload', (e) => { if (dirty && (draftFailed || SUGGEST)) e.preventDefault(); });
 
   $('save').onclick = save;
+  $('save-all').onclick = saveAll;
+  $('discard').onclick = discardChanges;
+  $('save-status').onclick = () => $('issues').scrollIntoView({ behavior: 'smooth', block: 'center' });
   $('photo-label').onchange = renamePhoto;
   $('photo-label').onkeydown = (e) => {
     if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }

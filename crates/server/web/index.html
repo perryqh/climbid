@@ -11,13 +11,17 @@
   <button id="photos-toggle" title="Photo list">Photos</button>
   <strong>climbid-engine desk</strong>
   <span id="photo-name"></span>
+  <span id="save-mark" hidden></span>
   <span id="dirty" hidden>unsaved</span>
+  <button id="discard" class="desk-only" hidden title="Throw away this photo's unsaved changes">Discard</button>
   <span id="mode"></span>
   <span class="spacer"></span>
   <button id="fit" title="Fit photo (F)">Fit</button>
   <button id="undo" title="Undo (Ctrl-Z)">Undo</button>
   <button id="redo" title="Redo (Ctrl-Shift-Z)">Redo</button>
-  <button id="save" class="primary" title="Save (Ctrl-S)">Save</button>
+  <button id="save-all" class="desk-only" hidden title="Save every photo with unsaved changes">Save all</button>
+  <button id="save" class="primary" title="Save this photo (Ctrl-S)">Save</button>
+  <span id="save-status" role="status" aria-live="polite" hidden></span>
   <button id="help-toggle">Keys</button>
 </header>
 <main>
@@ -54,6 +58,7 @@
     <p id="suggest-done" role="status" hidden></p>
     <h2>Lines on this photo</h2>
     <ol id="lines"></ol>
+    <p id="lines-removed" hidden></p>
     <div id="line-props" hidden>
       <label>Start <select id="start">
         <option value="ground">ground</option><option value="ledge">ledge</option><option value="shared">shared</option>
