@@ -737,6 +737,11 @@ function setDirty(d) {
   }
 }
 
+/** A climb in the open photo's lists (tagged, or a formation's), by uuid. */
+function findListedClimb(uuid) {
+  return [...climbs.tagged, ...climbs.areas.flatMap((g) => g.climbs)].find((c) => c.uuid === uuid) || null;
+}
+
 function pickClimb(c) {
   if (!cur) return;
   const i = lines().findIndex((l) => l.climb_uuid === c.uuid);
@@ -1955,11 +1960,17 @@ if (SUGGEST) {
   $('consent-send').onclick = () => { if (ticked()) sendSuggestion(); };
   startSuggest();
 } else {
-  // ?photo=<id> opens that photo (the Reports page links here).
-  const want = new URLSearchParams(location.search).get('photo');
-  loadPhotos().then(() => {
+  // ?photo=<id> opens that photo (the Reports page links here). With
+  // &climb=<uuid>&name=<name> (the coverage page's help-draw queue), that
+  // climb is picked too, ready to draw.
+  const params = new URLSearchParams(location.search);
+  const want = params.get('photo');
+  loadPhotos().then(async () => {
     const first = photos.find((p) => p.id === want) || photos[0];
-    if (first) openPhoto(first.id);
+    if (!first) return;
+    await openPhoto(first.id);
+    const climb = params.get('climb');
+    if (climb && cur && cur.id === want) pickClimb(findListedClimb(climb) || { uuid: climb, name: params.get('name') || climb });
   });
   // Photos uploaded from Capture while the desk sat in another tab show up when
   // it's looked at again. The open photo and its edits are left alone.

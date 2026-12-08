@@ -92,7 +92,7 @@ async function open(browser, opts = {}, viewport = { width: 1440, height: 900 })
   const dialogs = [];
   page.on('dialog', (d) => { dialogs.push(d.message()); d.dismiss(); });
   const server = await fakeServer(page, opts);
-  await page.goto('http://desk.test/');
+  await page.goto('http://desk.test/' + (opts.query || ''));
   await ready(page);
   return { ctx, page, server, errors, dialogs };
 }
@@ -166,6 +166,28 @@ const tests = {
     assert.equal(mid.points.length, 3);
     assert.deepEqual(mid.points[0], [0.5, 0.92], 'the start stays the first point');
     assert.ok(mid.points[1][1] < mid.points[0][1] && mid.points[2][1] < mid.points[1][1], 'drawn upward from it');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'a help-draw link opens its photo with the climb picked, ready to draw'(browser) {
+    const { ctx, page, server, errors } = await open(browser, { query: '?photo=p2&climb=c-mid&name=Middle%20Way' });
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo.current')?.textContent.includes('Oak Wall'));
+    await page.waitForFunction(() => document.getElementById('mode').textContent === 'Drawing Middle Way');
+    const box = await page.locator('#img').boundingBox();
+    await page.mouse.click(box.x + 0.4 * box.width, box.y + 0.9 * box.height);
+    await page.mouse.click(box.x + 0.45 * box.width, box.y + 0.3 * box.height);
+    await page.click('#save');
+    await waitStatus(page, /Saved at/);
+    assert.deepEqual(server.puts.map((x) => [x.id, x.lines.map((l) => [l.climb_uuid, l.points.length])]), [['p2', [['c-mid', 2]]]]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'a help-draw link for a climb not listed on the photo still picks it by name'(browser) {
+    const { ctx, page, errors } = await open(browser, { query: '?photo=p2&climb=c-far&name=Far%20Away' });
+    await page.waitForFunction(() => document.getElementById('mode').textContent === 'Drawing Far Away');
+    assert.equal(await page.evaluate(() => cur.sidecar.lines[0].climb_uuid), 'c-far');
     assert.deepEqual(errors, []);
     await ctx.close();
   },

@@ -7,6 +7,11 @@
 //!   admin also gets the walls of their own crags, and for walls they can edit,
 //!   the climbs that still have no line ("what to photograph next"). Super
 //!   admins also get the number of photos with no wall.
+//! - The help-draw queue (crag admins and super admins): climbs with no line
+//!   that already have a desk photo to draw them on, each linking to the desk
+//!   open on that photo with the climb picked. Regular users get a link to ask
+//!   to become a crag admin instead: drawing stays with crag admins, since
+//!   ClimbID is not a community site (docs/GOALS.md).
 //!
 //! This is not a map for planning a day out (see docs/GOALS.md): it lists only
 //! crags ClimbID already has photos for, and shows walls as dots on a plain
@@ -15,6 +20,7 @@
 //! distances in the browser.
 
 use crate::auth::{Crags, Who};
+use crate::desk::Drawable;
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, not_found, page, web, web_user};
 use axum::extract::State;
@@ -32,6 +38,8 @@ const COVERAGE_JS: &str = include_str!("../web/app/coverage.js");
 
 /// The most walls one answer lists, covered walls first.
 pub const MAX_WALLS: usize = 500;
+/// The most climbs the help-draw queue lists.
+pub const MAX_HELP: usize = 50;
 
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
@@ -86,6 +94,33 @@ pub struct MissingClimb {
     pub uuid: String,
     pub name: String,
     pub grade: Option<String>,
+    /// The desk photo to draw it on, when there is one (see [`help_queue`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
+}
+
+/// Why a photo was picked to draw a climb on, best first.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// Its start was tapped on this photo at the crag: draw up from the dot.
+    Start,
+    /// Tagged on this photo at the crag.
+    Tagged,
+    /// A photo of its wall.
+    Wall,
+}
+
+/// One climb in the help-draw queue: no line yet, and a desk photo to draw it on.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct HelpItem {
+    pub climb_uuid: String,
+    pub name: String,
+    pub grade: Option<String>,
+    pub wall_uuid: String,
+    pub wall: String,
+    pub photo: String,
+    pub why: Why,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -136,6 +171,10 @@ pub struct CoverageOut {
     /// Desk photos with no wall yet: super admins only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unplaced: Option<usize>,
+    /// Climbs with no line that have a photo to draw them on, best first:
+    /// crag admins and super admins only (see [`help_queue`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help_draw: Option<Vec<HelpItem>>,
 }
 
 /// Who is asking, as far as coverage cares.
@@ -268,6 +307,7 @@ pub fn compute(
                         uuid: c.uuid.clone(),
                         name: c.name.clone(),
                         grade: c.grade.clone(),
+                        photo: None,
                     })
                     .collect()
             });
@@ -312,7 +352,71 @@ pub fn compute(
         totals,
         more,
         unplaced: viewer.super_admin.then_some(unplaced),
+        help_draw: None,
     }
+}
+
+/// The help-draw queue: for every climb still missing a line on a wall the
+/// viewer can edit, the desk photo to draw it on, set on the climb in
+/// `walls`. Best photo first: one where its start was tapped at the crag,
+/// then one it was tagged on, then the newest photo of its wall. A climb
+/// with no photo at all stays off the queue (it needs photos first). The
+/// queue lists climbs with a photo, best reason first, then wall by wall
+/// (in `walls` order) and left to right, up to [`MAX_HELP`].
+///
+/// `photos` are the desk photos the viewer can edit. Crag admins only: this
+/// is how they share out drawing, not something regular users see (ClimbID
+/// is not a community site; see docs/GOALS.md).
+pub fn help_queue(walls: &mut [Wall], photos: &[Drawable]) -> Vec<HelpItem> {
+    let mut newest: Vec<&Drawable> = photos.iter().collect();
+    newest.sort_by(|a, b| {
+        b.captured_at
+            .cmp(&a.captured_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut out = Vec::new();
+    for w in walls.iter_mut() {
+        let Some(missing) = w.missing.as_mut() else {
+            continue;
+        };
+        for c in missing.iter_mut() {
+            let free = |p: &&&Drawable| !p.drawn.contains(&c.uuid);
+            let pick = newest
+                .iter()
+                .filter(free)
+                .find(|p| p.starts.contains(&c.uuid))
+                .map(|p| (p, Why::Start))
+                .or_else(|| {
+                    newest
+                        .iter()
+                        .filter(free)
+                        .find(|p| p.tagged.contains(&c.uuid))
+                        .map(|p| (p, Why::Tagged))
+                })
+                .or_else(|| {
+                    newest
+                        .iter()
+                        .filter(free)
+                        .find(|p| p.area.as_deref() == Some(w.uuid.as_str()))
+                        .map(|p| (p, Why::Wall))
+                });
+            let Some((p, why)) = pick else { continue };
+            c.photo = Some(p.id.clone());
+            out.push(HelpItem {
+                climb_uuid: c.uuid.clone(),
+                name: c.name.clone(),
+                grade: c.grade.clone(),
+                wall_uuid: w.uuid.clone(),
+                wall: w.name.clone(),
+                photo: p.id.clone(),
+                why,
+            });
+        }
+    }
+    // Stable: keeps wall order and left to right within each reason.
+    out.sort_by_key(|h| h.why);
+    out.truncate(MAX_HELP);
+    out
 }
 
 async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Response, ApiError> {
@@ -329,6 +433,7 @@ async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
             totals: Totals::default(),
             more: 0,
             unplaced: None,
+            help_draw: None,
         };
         let Some(desk) = st2.desk.as_ref() else {
             return empty();
@@ -344,7 +449,11 @@ async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
                 .map(|r| Reference::of(&r.id, &r.sidecar))
                 .collect()
         };
-        compute(pack, &photos, &references, &viewer)
+        let mut out = compute(pack, &photos, &references, &viewer);
+        if let Some(crags) = &viewer.crags {
+            out.help_draw = Some(help_queue(&mut out.walls, &desk.drawables(crags)));
+        }
+        out
     })
     .await
     .map_err(ApiError::internal)?;
@@ -642,6 +751,143 @@ mod tests {
         assert_eq!((f.lat, f.lng), (Some(43.41363), Some(-89.71238)));
     }
 
+    // ---- The help-draw queue ----
+
+    fn drawable(id: &str, area: Option<&str>, at: &str) -> Drawable {
+        Drawable {
+            id: id.into(),
+            area: area.map(str::to_string),
+            captured_at: Some(at.into()),
+            ..Default::default()
+        }
+    }
+
+    fn queue_of(out: &CoverageOut) -> Vec<(String, String, Why)> {
+        out.help_draw
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|h| (h.name.clone(), h.photo.clone(), h.why))
+            .collect()
+    }
+
+    fn with_queue(mut out: CoverageOut, photos: &[Drawable]) -> CoverageOut {
+        out.help_draw = Some(help_queue(&mut out.walls, photos));
+        out
+    }
+
+    #[test]
+    fn the_queue_picks_a_tapped_start_then_a_tag_then_the_newest_wall_photo() {
+        let p = pack();
+        let mut old = drawable("old", Some(FLATIRON), "2026-12-01T10:00:00Z");
+        old.tagged = vec![BIG_FLAT_IRON.into()];
+        let new = drawable("new", Some(FLATIRON), "2026-12-07T10:00:00Z");
+        let mut tapped = drawable("tapped", Some(PEDESTAL), "2026-11-01T10:00:00Z");
+        tapped.starts = vec![THE_FLATIRON.into()];
+        let photos = [old, new, tapped];
+        let out = with_queue(
+            compute(
+                &p,
+                &[photo("old", Some(FLATIRON))],
+                &[],
+                &crag_admin(&[PARK]),
+            ),
+            &photos,
+        );
+        // Start first, then tagged; each its own photo, even an older one.
+        assert_eq!(
+            queue_of(&out),
+            [
+                ("The Flatiron".into(), "tapped".into(), Why::Start),
+                ("Big Flat Iron".into(), "old".into(), Why::Tagged),
+                ("Pedestal Route".into(), "tapped".into(), Why::Wall),
+            ]
+        );
+        let flat = wall(&out, FLATIRON).missing.as_ref().unwrap();
+        assert_eq!(flat[0].photo.as_deref(), Some("tapped"));
+        assert_eq!(flat[1].photo.as_deref(), Some("old"));
+
+        // With no start or tag, the newest photo of the wall.
+        let photos = [
+            drawable("old", Some(FLATIRON), "2026-12-01T10:00:00Z"),
+            drawable("new", Some(FLATIRON), "2026-12-07T10:00:00Z"),
+        ];
+        let out = with_queue(compute(&p, &[], &[], &crag_admin(&[PARK])), &photos);
+        let q = queue_of(&out);
+        assert!(
+            q.iter()
+                .all(|(_, ph, why)| ph == "new" && *why == Why::Wall),
+            "{q:?}"
+        );
+    }
+
+    #[test]
+    fn a_climb_with_no_photo_or_already_drawn_there_is_not_queued() {
+        let p = pack();
+        // The only Flatiron photo has Big Flat Iron drawn (the index hasn't caught up).
+        let mut f = drawable("f", Some(FLATIRON), "2026-12-07T10:00:00Z");
+        f.drawn = vec![BIG_FLAT_IRON.into()];
+        f.tagged = vec![BIG_FLAT_IRON.into()];
+        let out = with_queue(compute(&p, &[], &[], &crag_admin(&[PARK])), &[f]);
+        let q = queue_of(&out);
+        assert_eq!(q, [("The Flatiron".into(), "f".into(), Why::Wall)]);
+        // The Far Wall and the Pedestal have no photos: they need photos first.
+        assert_eq!(
+            wall(&out, FAR_WALL).missing.as_ref().unwrap()[0].photo,
+            None
+        );
+        assert!(
+            wall(&out, PEDESTAL)
+                .missing
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|c| c.photo.is_none())
+        );
+    }
+
+    #[test]
+    fn the_queue_covers_editable_walls_only_and_stops_at_the_limit() {
+        let p = pack();
+        // A crag admin of the Pedestal: Flatiron photos are not theirs to draw.
+        let photos = [
+            drawable("f", Some(FLATIRON), "2026-12-07T10:00:00Z"),
+            drawable("ped", Some(PEDESTAL), "2026-12-07T10:00:00Z"),
+        ];
+        let out = with_queue(compute(&p, &[], &[], &crag_admin(&[PEDESTAL])), &photos);
+        assert_eq!(
+            queue_of(&out),
+            [("Pedestal Route".into(), "ped".into(), Why::Wall)]
+        );
+
+        let mut walls = vec![];
+        let mut out = compute(&p, &[photo("f", Some(FLATIRON))], &[], &super_admin());
+        for w in &out.walls {
+            if w.uuid == FLATIRON {
+                let mut many = w.clone();
+                many.missing = Some(
+                    (0..MAX_HELP + 5)
+                        .map(|i| MissingClimb {
+                            uuid: format!("c{i}"),
+                            name: format!("Climb {i}"),
+                            grade: None,
+                            photo: None,
+                        })
+                        .collect(),
+                );
+                walls.push(many);
+            }
+        }
+        out.walls = walls;
+        let out = with_queue(
+            out,
+            &[drawable("f", Some(FLATIRON), "2026-12-07T10:00:00Z")],
+        );
+        let q = out.help_draw.unwrap();
+        assert_eq!(q.len(), MAX_HELP);
+        assert_eq!(q[0].name, "Climb 0", "left to right");
+    }
+
     // ---- The route ----
 
     use crate::health::testing::web_server;
@@ -724,6 +970,7 @@ mod tests {
         );
         assert!(!body.contains("\"missing\""), "{body}");
         assert!(!body.contains("unplaced"), "{body}");
+        assert!(!body.contains("help_draw"), "{body}");
         assert!(w.values().all(|x| x["editable"] == false));
         // Photo ids stay on the desk.
         assert!(
@@ -745,6 +992,16 @@ mod tests {
         assert_eq!(w[FLATIRON]["editable"], false);
         assert!(w[FLATIRON].get("missing").is_none());
         assert!(v.get("unplaced").is_none());
+        // The help-draw queue: their Pedestal photo, never the Flatiron one.
+        assert_eq!(w[PEDESTAL]["missing"][0]["photo"], "ped");
+        assert_eq!(
+            v["help_draw"],
+            serde_json::json!([{
+                "climb_uuid": PEDESTAL_CLIMB, "name": "Pedestal Route", "grade": w[PEDESTAL]["missing"][0]["grade"],
+                "wall_uuid": PEDESTAL, "wall": w[PEDESTAL]["name"], "photo": "ped", "why": "wall"
+            }])
+        );
+        assert!(!body.contains("\"flat\""), "{body}");
     }
 
     #[tokio::test]

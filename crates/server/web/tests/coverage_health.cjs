@@ -56,12 +56,19 @@ function coverage(me) {
     wall(FLATIRON, '4. Flatiron', 'East Bluff', 43.41363, -89.71238, 'lines', me === SUPER
       ? { editable: true, missing: [{ uuid: 'c1', name: 'The Flatiron', grade: '5.6' }] } : {}),
     wall(PEDESTAL, '05: Pedestal Buttress', 'East Bluff', 43.41372, -89.71205, 'photos', editPed
-      ? { editable: true, missing: [{ uuid: 'c2', name: 'Pedestal Route', grade: '5.8' }, { uuid: 'c3', name: 'No Grade', grade: null }] } : {}),
+      ? { editable: true, missing: [{ uuid: 'c2', name: 'Pedestal Route', grade: '5.8', photo: 'ped-1' }, { uuid: 'c3', name: 'No Grade', grade: null }] } : {}),
     wall(FAR, '12: Far Wall', 'East Bluff', 43.4170, -89.7050, 'none', me === SUPER ? { editable: true, missing: [] } : {}),
     wall(WEST, 'West Bluff', 'West Bluff', 43.42, -89.74, 'lines', { mountain_project_url: 'https://www.mountainproject.com/area/1' }),
   ];
   const out = { has_pack: true, walls, totals: { lines: 2, photos: 1, none: 1 }, more: 0 };
   if (me === SUPER) out.unplaced = 3;
+  if (me === CRAG) {
+    out.help_draw = [
+      { climb_uuid: 'c2', name: 'Pedestal Route', grade: '5.8', wall_uuid: PEDESTAL, wall: '05: Pedestal Buttress', photo: 'ped-1', why: 'start' },
+      { climb_uuid: 'c9', name: 'Ungraded Thing', grade: null, wall_uuid: PEDESTAL, wall: '05: Pedestal Buttress', photo: 'ped 2/x', why: 'wall' },
+    ];
+  }
+  if (me === SUPER) out.help_draw = [];
   return out;
 }
 
@@ -161,6 +168,10 @@ const tests = {
     assert.equal(await page.locator('.wall-links').count(), 0);
     assert.equal(await page.locator('#unplaced').isVisible(), false);
     assert.equal(await page.getAttribute(`#wall-${WEST} a.mp`, 'href'), 'https://www.mountainproject.com/area/1');
+    // No help-draw queue: a way to ask to help instead.
+    assert.equal(await page.locator('#help-draw').isVisible(), false);
+    assert.equal(await page.textContent('#help-ask'), 'Know a crag well? Ask to help draw lines.');
+    assert.equal(await page.getAttribute('#help-ask a', 'href'), '/help-out');
     await noSidewaysScroll(page);
     await page.close();
   },
@@ -226,11 +237,35 @@ const tests = {
     assert.equal(await page.textContent(`#wall-${PEDESTAL} summary`), 'Climbs without lines (2)');
     await page.click(`#wall-${PEDESTAL} summary`);
     const names = await page.$$eval(`#wall-${PEDESTAL} .missing li`, (ls) => ls.map((l) => l.textContent));
-    assert.deepEqual(names, ['Pedestal Route 5.8', 'No Grade']);
+    assert.deepEqual(names, ['Pedestal Route 5.8 · Draw', 'No Grade']);
+    assert.equal(await page.getAttribute(`#wall-${PEDESTAL} .missing a`, 'href'), '/desk/?photo=ped-1&climb=c2&name=Pedestal+Route');
     const links = await page.$$eval(`#wall-${PEDESTAL} .wall-links a`, (as) => as.map((a) => [a.textContent, a.getAttribute('href')]));
     assert.deepEqual(links, [['Add photos', '/capture'], ['Draw lines', '/desk/']]);
     await shot(page, 'coverage-crag-admin');
     await noSidewaysScroll(page);
+    await page.close();
+  },
+
+  async aCragAdminGetsAHelpDrawQueueThatOpensTheDesk(browser) {
+    const page = await open(browser, '/coverage', { me: CRAG });
+    await page.waitForSelector('#help-draw:not([hidden])');
+    assert.equal(await page.textContent('#help-draw h2'), 'Help draw these');
+    const items = await page.$$eval('#help-draw li', (ls) => ls.map((l) => [l.textContent, l.querySelector('a').getAttribute('href')]));
+    assert.deepEqual(items, [
+      ['Pedestal Route 5.8 · 05: Pedestal Buttress · start tapped at the crag', '/desk/?photo=ped-1&climb=c2&name=Pedestal+Route'],
+      ['Ungraded Thing · 05: Pedestal Buttress · photo of its wall', '/desk/?photo=ped+2%2Fx&climb=c9&name=Ungraded+Thing'],
+    ]);
+    assert.equal(await page.locator('#help-ask').isVisible(), false);
+    await shot(page, 'coverage-help-draw');
+    await noSidewaysScroll(page);
+    await page.close();
+  },
+
+  async anEmptyQueueSaysTheWallsNeedPhotos(browser) {
+    const page = await open(browser, '/coverage', { me: SUPER });
+    await page.waitForSelector('#help-draw:not([hidden])');
+    assert.equal(await page.locator('#help-draw li').count(), 0);
+    assert.match(await page.textContent('#help-draw'), /Every climb with a photo has its line\. The walls below still need photos\./);
     await page.close();
   },
 

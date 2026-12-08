@@ -199,6 +199,41 @@ impl State {
             .collect()
     }
 
+    /// The desk photos `crags` can edit, as the help-draw queue on the coverage
+    /// page needs them: area, tagged climbs, and climbs with only a start.
+    pub fn drawables(&self, crags: &Crags) -> Vec<Drawable> {
+        let entries: Vec<PhotoEntry> = self
+            .folder()
+            .photos
+            .values()
+            .filter(|e| self.check_area(e, crags).is_ok())
+            .cloned()
+            .collect();
+        entries
+            .into_iter()
+            .map(|e| {
+                let sidecar = self.read_sidecar(&e.id).ok().flatten();
+                let lines = sidecar.map(|s| s.lines).unwrap_or_default();
+                Drawable {
+                    area: e.area.as_ref().map(|a| a.uuid.clone()),
+                    tagged: e.tagged_climbs.iter().map(|t| t.uuid.clone()).collect(),
+                    starts: lines
+                        .iter()
+                        .filter(|l| l.is_start_only())
+                        .map(|l| l.climb_uuid.clone())
+                        .collect(),
+                    drawn: lines
+                        .iter()
+                        .filter(|l| l.is_drawn())
+                        .map(|l| l.climb_uuid.clone())
+                        .collect(),
+                    captured_at: e.captured_at.clone(),
+                    id: e.id,
+                }
+            })
+            .collect()
+    }
+
     fn folder(&self) -> std::sync::RwLockReadGuard<'_, Folder> {
         self.folder.read().unwrap_or_else(|e| e.into_inner())
     }
@@ -564,6 +599,21 @@ type Shared = AxState<Arc<State>>;
 /// A photo's list status ("none", "ok", "warnings" or "invalid"), its drawn
 /// lines and its start-only lines.
 type ListStatus = (&'static str, usize, usize);
+
+/// A desk photo for the help-draw queue (see [`State::drawables`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drawable {
+    pub id: String,
+    /// The photo's area on the desk.
+    pub area: Option<String>,
+    /// Climbs tagged on it at capture.
+    pub tagged: Vec<String>,
+    /// Climbs with only a start on it (one point, tapped at capture).
+    pub starts: Vec<String>,
+    /// Climbs drawn on it (two points or more).
+    pub drawn: Vec<String>,
+    pub captured_at: Option<String>,
+}
 
 #[derive(Serialize)]
 struct PhotoRow {
@@ -4663,6 +4713,40 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(out["issues"][0]["at"], "lines[0].points");
+    }
+
+    #[tokio::test]
+    async fn drawables_list_tags_starts_and_drawn_climbs_in_the_viewers_crags() {
+        let f = fixture();
+        let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+        let mut sc = a["sidecar"].clone();
+        sc["lines"] = serde_json::json!([
+            {"climb_uuid": pk::BIG_FLAT_IRON, "climb_name": "Big Flat Iron", "points": [[0.4, 0.9], [0.45, 0.3]]},
+            // A start only, tapped at the crag (written straight to the store).
+            {"climb_uuid": pk::THE_FLATIRON, "climb_name": "The Flatiron", "points": [[0.6, 0.9]]}
+        ]);
+        f.state
+            .store
+            .put_sidecar("flat_1", &sc.to_string(), false)
+            .unwrap();
+        let all = f.state.drawables(&Crags::All);
+        assert_eq!(
+            all,
+            [Drawable {
+                id: "flat_1".into(),
+                area: Some(pk::FLATIRON.into()),
+                tagged: vec![pk::BIG_FLAT_IRON.into(), pk::THE_FLATIRON.into()],
+                starts: vec![pk::THE_FLATIRON.into()],
+                drawn: vec![pk::BIG_FLAT_IRON.into()],
+                captured_at: Some("2026-12-02T16:19:23Z".into()),
+            }]
+        );
+        assert!(
+            f.state
+                .drawables(&Crags::Within(vec![pk::PEDESTAL.to_string()]))
+                .is_empty(),
+            "not their crag"
+        );
     }
 
     #[tokio::test]
