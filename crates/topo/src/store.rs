@@ -223,6 +223,22 @@ pub struct Origin {
     pub method: Option<String>,
 }
 
+impl Origin {
+    /// Whether the line's shape is a person's own drawing: not carried from
+    /// another photo (by the matcher or by matched points) and not Identify's
+    /// guess. Gold test lines must be (docs/gold-set.md). A line with no
+    /// recorded origin was drawn on the desk before origins were kept: a
+    /// person's too.
+    pub fn by_a_person(&self) -> bool {
+        let carried_or_guessed = matches!(self.kind.as_str(), "redrawn" | "identify")
+            || matches!(
+                self.method.as_deref(),
+                Some("carried" | "guess" | "manual_aligned")
+            );
+        !carried_or_guessed
+    }
+}
+
 /// A deleted photo's record: when and by whom, and its sidecar as it was.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Trashed {
@@ -1846,5 +1862,38 @@ mod tests {
         let moved = line_hash(&a);
         a.hidden = vec![[0, 1]];
         assert_ne!(line_hash(&a), moved, "so does a hidden stretch");
+    }
+
+    #[test]
+    fn a_line_is_a_persons_unless_carried_or_guessed() {
+        let o = |kind: &str, method: Option<&str>| Origin {
+            photo_id: "p".into(),
+            climb_uuid: "c".into(),
+            kind: kind.into(),
+            from_photo: None,
+            by: None,
+            approved_by: None,
+            at: "2026-12-08T20:00:00Z".into(),
+            seq: 0,
+            method: method.map(String::from),
+        };
+        for (kind, method, theirs) in [
+            ("drawn", None, true),
+            ("drawn", Some("hand"), true),
+            ("drawn", Some("snapped"), true),
+            ("drawn", Some("named_by_order"), true),
+            ("suggested", Some("hand"), true),
+            ("suggested", None, true),
+            ("drawn", Some("manual_aligned"), false),
+            ("redrawn", None, false),
+            ("redrawn", Some("carried"), false),
+            ("identify", Some("guess"), false),
+            ("identify", None, false),
+            // A line that couldn't be carried kept its own shape; its method says how that was made.
+            ("own", Some("hand"), true),
+            ("own", Some("carried"), false),
+        ] {
+            assert_eq!(o(kind, method).by_a_person(), theirs, "{kind} {method:?}");
+        }
     }
 }

@@ -131,6 +131,8 @@ jobs:
         run: node crates/server/web/tests/desk_methods.cjs
       - name: Desk lines checked at the crag
         run: node crates/server/web/tests/desk_checks.cjs
+      - name: Desk gold test set panel
+        run: node crates/server/web/tests/desk_gold.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests

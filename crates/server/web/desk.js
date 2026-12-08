@@ -240,6 +240,30 @@ async function showClimbLines(c) {
   $('find-detail').hidden = false;
 }
 
+/** The gold test set by formation, listed when its panel is open; short ones first. */
+async function loadGold() {
+  if (!$('gold').open) return;
+  const r = await api('GET', 'api/gold');
+  if (r.status !== 200 || !r.json) {
+    const li = document.createElement('li'); li.textContent = `Couldn't load: ${failText(r)}`;
+    $('gold-list').replaceChildren(li);
+    return;
+  }
+  const per = r.json.per_area;
+  $('gold-per-area').textContent = per;
+  $('gold-list').replaceChildren(...r.json.areas.map((a) => {
+    const li = document.createElement('li');
+    li.className = a.gold_photos >= per ? 'gold-ok' : 'gold-short';
+    const name = document.createElement('span'); name.textContent = a.area_name || 'No area yet';
+    const n = document.createElement('small');
+    const lines = a.gold_lines ? `, ${a.gold_lines} line${a.gold_lines === 1 ? '' : 's'}` : '';
+    const not = a.not_gold_lines ? ` (${a.not_gold_lines} carried or guessed, not counted)` : '';
+    n.textContent = ` ${a.gold_photos} of ${per} gold${lines}${not} · ${a.references} reference${a.references === 1 ? '' : 's'}`;
+    li.append(name, n);
+    return li;
+  }));
+}
+
 /** Earlier versions of this photo's lines, listed when the panel is open. */
 async function loadHistory() {
   const box = $('history');
@@ -1486,6 +1510,7 @@ function wire() {
     $('local-name').value = '';
   };
   $('history').addEventListener('toggle', loadHistory);
+  $('gold').addEventListener('toggle', loadGold);
   let findTimer = null;
   $('find-climb').oninput = (e) => {
     clearTimeout(findTimer);

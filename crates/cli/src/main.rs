@@ -55,6 +55,10 @@ enum Command {
         /// Output folder.
         #[arg(long, default_value = "eval-lines")]
         out: PathBuf,
+        /// Score only the gold test set: reference photos' lines projected onto
+        /// held-out test photos, against the test lines a person drew.
+        #[arg(long)]
+        gold: bool,
     },
     /// Identify the wall in a photo: match it against the annotated reference photos taken
     /// nearby and draw their route lines onto it. Writes identify.json and overlay.jpg.
@@ -301,9 +305,11 @@ fn main() -> anyhow::Result<()> {
             photos,
             annotations,
             out,
+            gold,
         } => {
             let params = climbid_engine_matcher::transfer::Params::default();
-            let report = climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params)?;
+            let report =
+                climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params, gold)?;
             print!(
                 "{}",
                 climbid_engine_matcher::eval::markdown(&report)

@@ -297,7 +297,18 @@ pub fn template(entry: &PhotoEntry, facts: &PhotoFacts) -> Sidecar {
                 c.lat.zip(c.lng).map(|(lat, lng)| [lat, lng])
             }),
             area_uuid: entry.area.as_ref().map(|a| a.uuid.clone()),
-            role: Role::Reference,
+            // Shot as a test at the crag: held out from the start, so nothing
+            // is ever carried onto it and its lines stay a person's own
+            // (docs/gold-set.md).
+            role: if entry
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.shot_type.as_deref() == Some("test"))
+            {
+                Role::Test
+            } else {
+                Role::Reference
+            },
         },
         now_rfc3339(),
     )
@@ -615,6 +626,44 @@ mod tests {
         // Half a fix is no fix.
         entry.capture = Some(capture(Some(43.4), None));
         assert_eq!(template(&entry, &facts(None)).photo.gps, None);
+    }
+
+    #[test]
+    fn a_photo_shot_as_a_test_starts_held_out() {
+        let facts = PhotoFacts::from_bytes(&crate::photo::testing::jpeg(8, 8, None)).unwrap();
+        let entry = |shot: Option<&str>| PhotoEntry {
+            id: "x".into(),
+            path: "x.jpg".into(),
+            rel: "x.jpg".into(),
+            captured_at: None,
+            area: None,
+            tagged_climbs: vec![],
+            capture: Some(Capture {
+                lat: None,
+                lng: None,
+                accuracy_m: None,
+                fix_age_ms: None,
+                heading_deg: None,
+                heading_reference: "magnetic".into(),
+                pitch_deg: None,
+                roll_deg: None,
+                shot_type: shot.map(String::from),
+            }),
+        };
+        assert_eq!(
+            template(&entry(Some("test")), &facts).photo.role,
+            Role::Test
+        );
+        for other in [Some("wide"), Some("base"), Some("up"), None] {
+            assert_eq!(
+                template(&entry(other), &facts).photo.role,
+                Role::Reference,
+                "{other:?}"
+            );
+        }
+        let mut none = entry(None);
+        none.capture = None;
+        assert_eq!(template(&none, &facts).photo.role, Role::Reference);
     }
 
     #[test]

@@ -3231,6 +3231,71 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_photo_shot_as_a_test_is_held_out_and_lends_no_lines() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let mut fs = capture_fields(millis);
+        fs.retain(|(n, _)| *n != "shot_type");
+        fs.push(("shot_type", "test".to_string()));
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(7)), &fs),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        // The desk's template already says test.
+        let path = format!("/desk/api/photos/{id}/annotation");
+        let (_, _, body) = send(&d.app, get(&path, Some(&c))).await;
+        let mut sc = json(&body)["sidecar"].clone();
+        assert_eq!(sc["photo"]["role"], "test");
+        // Drawn by hand and saved: it stays out of the index (Identify never
+        // matches it), so it can score lines honestly.
+        sc["lines"] = serde_json::json!([{
+            "climb_uuid": "local:pedestal-crack", "climb_name": "Pedestal Crack",
+            "points": [[0.3, 0.9], [0.35, 0.5], [0.4, 0.1]]
+        }]);
+        let req = Request::put(path.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &c)
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::from(sc.to_string()))
+            .unwrap();
+        let (s, _, body) = send(&d.app, req).await;
+        assert!(s.is_success(), "{s}: {body}");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let ids: Vec<String> = d
+            .server
+            .index
+            .read()
+            .unwrap()
+            .references
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        assert!(!ids.contains(&id), "{ids:?}");
+        // The gold summary counts it.
+        let (s, _, body) = send(&d.app, get("/desk/api/gold", Some(&c))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let areas = json(&body)["areas"].clone();
+        let mine = areas
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["area_uuid"] == AREA)
+            .unwrap();
+        assert_eq!(mine["gold_photos"], 1);
+        assert_eq!(mine["gold_lines"], 1);
+        // And the gold summary is for editors only.
+        let friend = signed_in(&d.app, FRIEND).await;
+        let (s, _, _) = send(&d.app, get("/desk/api/gold", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _, _) = send(&d.app, get("/desk/api/gold", None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn a_captured_photo_drawn_on_the_desk_joins_the_index_now_and_after_a_restart() {
         let d = desk_server_with(true, true);
         let c = signed_in(&d.app, PERRY).await;
@@ -3554,9 +3619,13 @@ pub(crate) mod tests {
         );
         assert!(js.contains(&limit));
         // The shot types offered are ones the server takes.
-        for v in ["wide", "base", "up"] {
-            assert!(html.contains(&format!(r#"value="{v}""#)));
+        for v in ["wide", "base", "up", "test"] {
+            assert!(html.contains(&format!(r#"value="{v}""#)), "{v}");
             assert!(crate::capture::SHOT_TYPES.contains(&v));
+        }
+        // Every shot type the server takes is offered, the gold-set "test" too.
+        for v in crate::capture::SHOT_TYPES {
+            assert!(html.contains(&format!(r#"value="{v}""#)), "{v}");
         }
         // The app's home page offers it to editors only, under Crag tools.
         let (_, _, index) = send(&app, get(APP_HOME, None)).await;
