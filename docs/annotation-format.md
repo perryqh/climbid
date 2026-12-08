@@ -49,16 +49,24 @@ Every point is `[x, y]` as fractions (0 to 1) of the photo **as shown upright**,
 | `rock_mask` | Optional polygon around the rock, 3+ points. The index builder keeps only features inside it |
 | `lines[].climb_uuid` | OpenBeta climb UUID (climbid-data `climb.uuid`), or `local:<slug>` for a climb OpenBeta doesn't list yet. One line per climb per photo |
 | `lines[].climb_name` | Name when drawn, for people reading the file. Never used for joins |
-| `lines[].points` | Clicked control points, start first, at least 2. Renderers smooth them |
+| `lines[].points` | Clicked control points, start first, at least 1. Renderers smooth them. One point alone is a [start only](#start-only-lines) |
 | `lines[].hidden` | Point-index ranges `[a, b]` whose segments are out of view (behind an arete, over a roof). Drawn dashed |
 | `lines[].start` | `ground`, `ledge` or `shared` (starts from another climb's line) |
 | `lines[].end` | `top`, `anchor`, `lower_off` or `continues` (goes on out of the photo) |
 | `lines[].markers` | `bolt`, `anchor`, `belay`, `piton` or `crux`, each at a point. Multi-pitch climbs are one line with `belay` markers |
 
+## Start-only lines
+
+A line with exactly one point is a **start only**: where the climb starts, tapped on the capture page right after the photo, while the route sign or chalk is in view. The desk shows it as a numbered dot, and drawing that climb carries on upward from it.
+
+Nothing draws, matches, scores or spreads a start-only line: identify, the index, coverage, line spreading and evals all use lines with 2 or more points only, and a photo whose lines are all start-only is not a reference yet. A start-only line has no `hidden` ranges (there is no segment to hide). It still counts as that climb's one line on the photo, so drawing the climb replaces it.
+
+Allowing one point relaxed an old check (2 or more) without changing what any valid file meant, so the schema stays `topo@1`. A build from before 2026-12-08 (say, after a rollback) marks a photo holding a start-only line invalid on the desk and refuses to save it until that start is drawn or deleted. Matching is unaffected, since it never checked sidecars.
+
 ## Checks
 
 `climbid-engine check <annotations.db or folder> [--photos <folder>] [--pack <pack.db>]` exits 1 on any error.
 
-Errors: wrong schema, id not matching the photo it is stored under (the file name, in a folder), coordinates outside 0 to 1, fewer than 2 points, a point repeating the one before, bad or overlapping `hidden` ranges, a malformed climb id, two lines for one climb, a size that isn't the upright photo size, a hash that doesn't match the photo, and (with `--pack`) a climb UUID the pack doesn't have.
+Errors: wrong schema, id not matching the photo it is stored under (the file name, in a folder), coordinates outside 0 to 1, a line with no points, a point repeating the one before, bad or overlapping `hidden` ranges, a malformed climb id, two lines for one climb, a size that isn't the upright photo size, a hash that doesn't match the photo, and (with `--pack`) a climb UUID the pack doesn't have.
 
 Warnings: `local:` climbs, a climb the pack now names differently, a climb outside the photo's area, a sidecar whose photo isn't in `--photos`.

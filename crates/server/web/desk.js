@@ -416,9 +416,12 @@ function markSaved(sidecar, saved) {
 /** Whether the open photo differs from what the server has. */
 function changed() { return !!cur && canon(cur.sidecar) !== cur.base; }
 
-/** A line's state: 'saved', 'unsaved', 'unfinished' (too few points to save) or 'refused'. */
+/**
+ * A line's state: 'saved', 'unsaved', 'unfinished' (no points yet, so nothing to
+ * save) or 'refused'. One point is a start only, which saves like any line.
+ */
 function lineState(l) {
-  if (l.points.length < 2) return 'unfinished';
+  if (!l.points.length) return 'unfinished';
   if (lastErrors.has(l.climb_uuid)) return 'refused';
   return cur.savedLines && cur.savedLines.get(l.climb_uuid) === canon(l) ? 'saved' : 'unsaved';
 }
@@ -470,9 +473,10 @@ function saveStatus(text, kind = '') {
 }
 
 /**
- * What a save sends: lines with at least two points, without repeated points
- * (a double tap on a phone puts two in one spot, which the server refuses).
- * Lines not finished yet stay on screen, unsaved, instead of blocking the rest.
+ * What a save sends: lines with at least one point (one alone is a start only:
+ * where the climb starts, drawn upward later), without repeated points (a
+ * double tap on a phone puts two in one spot, which the server refuses). Lines
+ * with no points yet stay on screen, unsaved, instead of blocking the rest.
  */
 function toSave(sidecar) {
   const body = JSON.parse(JSON.stringify(sidecar));
@@ -490,7 +494,7 @@ function toSave(sidecar) {
         if (!l.hidden.length) delete l.hidden;
       }
     }
-    if (l.points.length >= 2) return true;
+    if (l.points.length >= 1) return true;
     held.push(l);
     return false;
   });
@@ -548,7 +552,7 @@ function setSaving(on) {
 function heldNote(held) {
   if (!held.length) return '';
   const names = held.map((l) => l.climb_name).join(', ');
-  return ` Not saved yet: ${names} (needs at least 2 points; draw it or delete it).`;
+  return ` Not saved yet: ${names} (no points yet; tap its start or delete it).`;
 }
 
 /**
@@ -738,7 +742,11 @@ function pickClimb(c) {
   const i = lines().findIndex((l) => l.climb_uuid === c.uuid);
   maskMode = false;
   next = null;
-  if (i >= 0) { sel = { line: i, point: -1, mask: -1 }; render(); renderSide(); return; }
+  if (i >= 0) {
+    sel = { line: i, point: -1, mask: -1 }; render(); renderSide();
+    if (lines()[i].points.length === 1) hint(`${c.name} starts at its dot. Tap or click up from there, then Done (Enter).`);
+    return;
+  }
   edit(() => {
     lines().push({ climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' });
     sel = { line: lines().length - 1, point: -1, mask: -1 };
@@ -1381,6 +1389,13 @@ function closePhoto() {
   renderPhotoProps();
 }
 
+/** "no lines", "3 lines", or "1 line, 2 starts" with starts tapped at the crag still to draw. */
+function listLines(p) {
+  if (p.status === 'none') return 'no lines';
+  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  return p.starts ? `${n(p.lines, 'line')}, ${n(p.starts, 'start')} to draw` : n(p.lines, 'line');
+}
+
 function renderPhotoList() {
   const nav = $('photos');
   nav.replaceChildren();
@@ -1392,7 +1407,7 @@ function renderPhotoList() {
     const st = photoSave.get(p.id);
     // Where a save got to, unless the photo has changed again since it saved.
     const mark = st && !(st === 'saved' && unsaved) ? st : null;
-    b.innerHTML = `<span></span><span class="save-mark"></span><span class="meta"><span class="status-${p.status}">${p.status === 'none' ? 'no lines' : p.lines + ' lines'}</span><span class="when"></span>${unsaved && mark !== 'queued' && mark !== 'saving' ? ' · <span class="unsaved">unsaved changes</span>' : ''}</span>`;
+    b.innerHTML = `<span></span><span class="save-mark"></span><span class="meta"><span class="status-${p.status}">${listLines(p)}</span><span class="when"></span>${unsaved && mark !== 'queued' && mark !== 'saving' ? ' · <span class="unsaved">unsaved changes</span>' : ''}</span>`;
     b.firstChild.textContent = name;
     if (mark) { b.children[1].textContent = ' ' + SAVE_MARK[mark]; b.children[1].className = `save-mark ${mark}`; }
     if (unsaved) b.classList.add('has-unsaved');
@@ -1462,7 +1477,7 @@ function trashList() {
 }
 
 /** A line's saved state as a small label: saved, unsaved, needs points, or refused. */
-const STATE_TEXT = { saved: 'saved', unsaved: 'unsaved', unfinished: 'not saved: needs 2+ points', refused: 'not saved' };
+const STATE_TEXT = { saved: 'saved', unsaved: 'unsaved', unfinished: 'not saved: no points yet', refused: 'not saved' };
 function stateEl(l) {
   const s = document.createElement('span');
   const st = lineState(l);
@@ -1525,7 +1540,7 @@ function renderSide() {
     sw.className = 'swatch'; sw.style.background = COLORS[li % COLORS.length];
     const name = document.createElement('span'); name.textContent = l.climb_name + ' ';
     const count = document.createElement('span'); count.className = 'count';
-    count.textContent = `${l.points.length} pts${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
+    count.textContent = `${l.points.length === 1 ? 'start only' : `${l.points.length} pts`}${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
     item.append(sw, name, count);
     if (!SUGGEST) item.appendChild(stateEl(l));
     const o = origins.get(l.climb_uuid);
