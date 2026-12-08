@@ -1159,7 +1159,7 @@ function renderTools() {
   f.classList.toggle('on', follow);
   f.setAttribute('aria-pressed', String(follow));
   // Short labels: on a phone a longer one pushes the tools onto a third row over the photo.
-  f.textContent = following ? 'Following…' : 'Follow';
+  f.textContent = following ? 'Follow…' : 'Follow';
 }
 
 function renderPhotoProps() {

@@ -224,7 +224,7 @@ const tests = {
     }, { storage: { 'climbid-desk-follow': '1' } });
     await drawTwo(page);
     await waitFor(page, async () => traces.length === 1, 'the request');
-    assert.match(await page.textContent('#tool-follow'), /Following/, 'shows it is working');
+    assert.equal(await page.textContent('#tool-follow'), 'Follow…', 'shows it is working');
     await page.click('#undo');
     await page.waitForTimeout(900);
     assert.equal((await points(page)).length, 1, 'the bends did not come back');
@@ -293,7 +293,7 @@ const tests = {
       .filter((b) => !b.hidden).map((b) => Math.round(b.getBoundingClientRect().y))).size);
     assert.ok(await rows() <= 2, `${await rows()} rows`);
     await page.evaluate(() => { following = 1; renderTools(); });
-    assert.equal(await page.textContent('#tool-follow'), 'Following…');
+    assert.equal(await page.textContent('#tool-follow'), 'Follow…');
     assert.ok(await rows() <= 2, `${await rows()} rows while following`);
     await ctx.close();
   },
