@@ -165,6 +165,7 @@ async function loadOrigins() {
   if (!cur || cur.id !== id || r.status !== 200 || !Array.isArray(r.json)) return;
   origins = new Map(r.json.map((o) => [o.climb_uuid, o]));
   renderSide();
+  render(); // guesses are drawn dotted
 }
 
 function day(at) {
@@ -180,6 +181,7 @@ function originText(o) {
   const newest = o.newest_name ? `; newest is on ${o.newest_name}` : '';
   switch (o.status) {
     case 'newest':
+      if (o.kind === 'confirmed') return `Newest line · guess confirmed${who}${when}`;
       return o.kind === 'suggested'
         ? `Newest line · fixed after Identify${who}${o.approved_by ? `, approved by ${o.approved_by}` : ''}${when}`
         : `Newest line · drawn here${who}${when}`;
@@ -187,11 +189,34 @@ function originText(o) {
     case 'behind': return `Redrawn from ${from}${when} · an older line${newest}`;
     case 'own_line': return `Own line · couldn't be redrawn from ${from}${when}${newest}`;
     case 'older': return `Drawn here${who}${when} · older${newest}`;
-    case 'guess': return `Identify's guess, not changed${when}${newest}`;
+    case 'guess':
+      return o.kind === 'guess'
+        ? `Guess from ${from}${when}, not checked yet: move it, or tap Looks right`
+        : `Identify's guess, not changed${when}${newest}`;
     case 'kept': return `Couldn't be redrawn from ${from}${when}; kept as this photo's only line (flagged)`;
     case 'set_aside': return `Set aside: couldn't be redrawn from ${from}${when}`;
     default: return `Drawn before origins were recorded${newest}`;
   }
+}
+
+/** A saved line nobody has checked yet (carried from another photo, or Identify's): drawn dotted. */
+function isGuess(l) {
+  const o = origins.get(l.climb_uuid);
+  return !SUGGEST && !!o && o.status === 'guess' && lineState(l) === 'saved';
+}
+
+/** Guessed lines that are right as they are: they count from now on and follow onto the wall's other photos. */
+async function confirmGuesses(uuids) {
+  if (!cur || !uuids.length) return;
+  const id = cur.id;
+  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/confirm`, JSON.stringify({ climbs: uuids }));
+  if (!cur || cur.id !== id) return;
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(confirm)', message: r.json?.error || failText(r) }]);
+    return;
+  }
+  hint(uuids.length === 1 ? 'Guess confirmed.' : `${uuids.length} guesses confirmed.`);
+  await loadOrigins();
 }
 
 function originEl(o) {
@@ -959,10 +984,13 @@ function render() {
   lines().forEach((l, li) => {
     const color = COLORS[li % COLORS.length], selected = li === sel.line;
     const pts = l.points.map(toPx), hidden = hiddenSet(l);
-    const g = el('g', { opacity: sel.line >= 0 && !selected ? 0.75 : 1 }, svg);
+    const guess = isGuess(l);
+    const g = el('g', { opacity: sel.line >= 0 && !selected ? 0.75 : 1, class: guess ? 'guess' : '' }, svg);
     for (let i = 0; i < pts.length - 1; i++) {
       const [a, b] = [pts[i], pts[i + 1]];
-      const dash = hidden.has(i) ? { 'stroke-dasharray': `${8 * u} ${6 * u}` } : {};
+      // A guess is dotted all along, so it can't pass for a checked line.
+      const dash = guess ? { 'stroke-dasharray': `${2 * u} ${7 * u}` }
+        : hidden.has(i) ? { 'stroke-dasharray': `${8 * u} ${6 * u}` } : {};
       el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: 'rgba(255,255,255,.9)', 'stroke-width': (selected ? 8 : 6) * u, 'stroke-linecap': 'round', ...dash }, g);
       el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: color, 'stroke-width': (selected ? 4 : 3) * u, 'stroke-linecap': 'round', ...dash }, g);
     }
@@ -1294,9 +1322,21 @@ function renderSide() {
     if (!SUGGEST) item.appendChild(stateEl(l));
     const o = origins.get(l.climb_uuid);
     if (o) item.appendChild(originEl(o));
+    if (isGuess(l)) {
+      const ok = document.createElement('button');
+      ok.className = 'confirm-guess'; ok.type = 'button'; ok.textContent = 'Looks right';
+      ok.title = 'This guess is right as it is';
+      ok.onclick = (e) => { e.stopPropagation(); confirmGuesses([l.climb_uuid]); };
+      item.appendChild(ok);
+    }
     item.onclick = () => { sel = { line: li, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); };
     ol.appendChild(item);
   });
+  const guesses = lines().filter(isGuess);
+  const all = $('confirm-guesses');
+  all.hidden = guesses.length < 2;
+  all.textContent = `All ${guesses.length} guesses look right`;
+  all.onclick = () => confirmGuesses(guesses.map((l) => l.climb_uuid));
   const gone = SUGGEST ? 0 : removedLines();
   $('lines-removed').hidden = !gone;
   $('lines-removed').textContent = gone ? `${gone} saved line${gone === 1 ? '' : 's'} deleted here, not saved yet` : '';
