@@ -616,8 +616,12 @@ pub struct Forgotten {
     pub sessions: usize,
 }
 
-/// Deletes what the server keeps for `email`. Sessions go last, so a failure
-/// part way leaves the person signed in to try again. Blocking: SQLite and files.
+/// Deletes what the server keeps for `email`: its waiting suggestions, report
+/// photos, notes and places go; then its users row is retired, which takes its
+/// name off everything that stays (lines, checks, uploads, reports, approved
+/// suggestions) in one step, because those point at the row and not at the
+/// address. The account goes last, so a failure part way leaves the person
+/// signed in to try again. Blocking: SQLite and files.
 pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
     let mut f = Forgotten::default();
     if let Some(s) = &st.suggestions {
@@ -627,10 +631,7 @@ pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
         (f.reports, f.report_photos) = r.forget(email)?;
     }
     if let Some(d) = &st.desk {
-        f.lines = d.store().forget_author(email)?;
-        f.checks = d.store().forget_checker(email)?;
-        f.uploads = d.store().forget_uploader(email)?;
-        d.store().forget_alias_author(email)?;
+        (f.lines, f.checks, f.uploads) = d.store().named(email)?;
     }
     if let Some((_, accounts)) = &st.sign_in {
         f.sessions = accounts.forget(email)?;
@@ -879,6 +880,7 @@ pub(crate) mod tests {
 
     fn build(o: Opts) -> Router {
         let accounts = test_accounts();
+        let db = accounts.path().to_path_buf();
         let references = if o.references {
             vec![reference("wall", 7, Some(AREA))]
         } else {
@@ -901,7 +903,7 @@ pub(crate) mod tests {
         let s = if o.web {
             let origins = o.origins.iter().map(|x| x.to_string()).collect();
             let photos = o.keep_dir.as_ref().map(|k| k.join("reports"));
-            let reports = crate::reports::Reports::open(Path::new(":memory:"), photos).unwrap();
+            let reports = crate::reports::Reports::open(&db, photos).unwrap();
             s.with_web(WebConfig::new(origins, CLIENT_ID.into()))
                 .unwrap()
                 .with_reports(reports)
@@ -918,12 +920,26 @@ pub(crate) mod tests {
 
     /// PERRY super admin, CRAG crag admin, FRIEND regular.
     fn test_accounts() -> Accounts {
-        let a = Accounts::open(
-            Path::new(":memory:"),
+        with_test_roles(Accounts::temp(
             &[PERRY.into(), CRAG.into(), FRIEND.into()],
             &[PERRY.into()],
+        ))
+    }
+
+    /// As [`test_accounts`], in the database file at `db`, which the desk,
+    /// suggestions and reports under test open too.
+    fn test_accounts_at(db: &Path) -> Accounts {
+        with_test_roles(
+            Accounts::open(
+                db,
+                &[PERRY.into(), CRAG.into(), FRIEND.into()],
+                &[PERRY.into()],
+            )
+            .unwrap(),
         )
-        .unwrap();
+    }
+
+    fn with_test_roles(a: Accounts) -> Accounts {
         a.set_role(PERRY, CRAG, crate::auth::Role::CragAdmin)
             .unwrap();
         a.set_areas(PERRY, CRAG, &[crate::auth::ALL_CRAGS.into()])
@@ -2493,12 +2509,13 @@ pub(crate) mod tests {
     ) -> Desk {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
-        let annotations = dir.path().join("annotations.db");
+        // The one database: accounts, annotations, suggestions and reports.
+        let annotations = dir.path().join("climbid.db");
         std::fs::create_dir_all(&photos).unwrap();
         for (id, seed) in files {
             std::fs::write(photos.join(format!("{id}.jpg")), jpeg(*seed)).unwrap();
         }
-        let accounts = test_accounts();
+        let accounts = test_accounts_at(&annotations);
         let s = Server::new(
             Index { references: vec![] },
             &["app-key".into()],
@@ -4380,15 +4397,12 @@ pub(crate) mod tests {
             cache,
         } = desk_server_full(true, true, files, pack);
         let kept = _dir.path().join("kept").join("suggestions");
-        let s = crate::suggest::Suggestions::open(
-            &_dir.path().join("suggestions.db"),
-            keep.then(|| kept.clone()),
-        )
-        .unwrap();
+        let s =
+            crate::suggest::Suggestions::open(&annotations, keep.then(|| kept.clone())).unwrap();
         // Rebuild the server around the same folders, now with suggestions.
         drop(app);
         let server = Arc::try_unwrap(server).ok().expect("one owner");
-        let reports = crate::reports::Reports::open(&_dir.path().join("reports.db"), None).unwrap();
+        let reports = crate::reports::Reports::open(&annotations, None).unwrap();
         let server = Arc::new(
             server
                 .with_suggestions(s)
@@ -4640,8 +4654,7 @@ pub(crate) mod tests {
         drop(app);
         let mut server = Arc::try_unwrap(server).ok().expect("one owner");
         server.reports = Some(Arc::new(
-            crate::reports::Reports::open(&_dir.path().join("r.db"), Some(report_photos.clone()))
-                .unwrap(),
+            crate::reports::Reports::open(&annotations, Some(report_photos.clone())).unwrap(),
         ));
         let server = Arc::new(server);
         let d = Desk {
@@ -4757,6 +4770,9 @@ pub(crate) mod tests {
             let (s, _, _) = send(&d.app, get("/web/me", Some(c))).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED);
         }
+        // Their address is left in one place only: the fresh users row that lets
+        // them sign in again.
+        assert_eq!(places_naming(&d.annotations, FRIEND), ["users.email"]);
         // The waiting photo is gone; the approved one stays a reference photo,
         // without the climber's name.
         assert_eq!(files_in(&kept), 0);
@@ -4806,6 +4822,135 @@ pub(crate) mod tests {
                 "uploads": 0, "sessions": 1
             })
         );
+    }
+
+    /// Every `table.column` in the database with a value that holds `email`.
+    fn places_naming(db: &Path, email: &str) -> Vec<String> {
+        let c = rusqlite::Connection::open(db).unwrap();
+        let tables: Vec<String> = c
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut out = Vec::new();
+        for t in tables {
+            let cols: Vec<String> = c
+                .prepare("SELECT name FROM pragma_table_info(?1)")
+                .unwrap()
+                .query_map([&t], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for col in cols {
+                let n: i64 = c
+                    .query_row(
+                        &format!(
+                            "SELECT COUNT(*) FROM \"{t}\" WHERE instr(CAST(\"{col}\" AS TEXT), ?1) > 0"
+                        ),
+                        [email],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                // The test tokens' Google subject is made from the address; a
+                // real one is a number.
+                if n > 0 && (t.as_str(), col.as_str()) != ("sessions", "google_sub") {
+                    out.push(format!("{t}.{col}"));
+                }
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn an_admin_who_deletes_their_data_is_unnamed_everywhere_and_keeps_their_crags() {
+        let (d, _kept) = suggest_server(true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let crag = signed_in(&d.app, CRAG).await;
+        let perry = signed_in(&d.app, PERRY).await;
+        // The crag admin approves a climber's lines, and deletes a photo.
+        let (_, _, body) = send(
+            &d.app,
+            suggest_req(&friend, ORIGIN, "friend0001", true, LINE, 11),
+        )
+        .await;
+        let id = json(&body)["id"].as_str().unwrap().to_string();
+        let (s, _, body) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                &format!("/web/suggestions/{id}/approve"),
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let (s, _, body) = send(
+            &d.app,
+            admin_req(
+                "DELETE",
+                "/desk/api/photos/wall",
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let store = d.server.desk.as_ref().unwrap().store();
+        assert!(
+            store
+                .origins_of_photo(&id)
+                .unwrap()
+                .iter()
+                .all(|o| o.approved_by.as_deref() == Some(CRAG))
+        );
+        assert_eq!(store.trash().unwrap()[0].deleted_by.as_deref(), Some(CRAG));
+        // However much they did, their address is in one place: the users table.
+        assert_eq!(places_naming(&d.annotations, CRAG), ["users.email"]);
+        assert_eq!(places_naming(&d.annotations, FRIEND), ["users.email"]);
+
+        let (s, _, body) = send(
+            &d.app,
+            admin_req("DELETE", "/web/me", Some(&crag), Some(ORIGIN), None),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        // What they approved and deleted stays, and names nobody.
+        let origins = store.origins_of_photo(&id).unwrap();
+        assert!(!origins.is_empty());
+        assert!(origins.iter().all(|o| o.approved_by.is_none()));
+        assert!(origins.iter().any(|o| o.by.as_deref() == Some(FRIEND)));
+        let trash = store.trash().unwrap();
+        assert_eq!((trash.len(), trash[0].deleted_by.clone()), (1, None));
+        let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&perry))).await;
+        let row = &json(&body)["suggestions"][0];
+        assert_eq!(row["suggester"], FRIEND);
+        assert_eq!(row["decided_by"], crate::auth::DELETED_ACCOUNT);
+        assert_eq!(places_naming(&d.annotations, CRAG), ["users.email"]);
+        // Signed out, but still a crag admin of the same crags on signing in again.
+        let (s, _, _) = send(&d.app, get("/web/me", Some(&crag))).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let crag = signed_in(&d.app, CRAG).await;
+        let (_, _, body) = send(&d.app, get("/web/me", Some(&crag))).await;
+        assert_eq!(json(&body)["role"], "crag_admin");
+        assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        // And the photo they deleted can still be restored by them.
+        let (s, _, body) = send(
+            &d.app,
+            admin_req(
+                "POST",
+                "/desk/api/trash/wall/restore",
+                Some(&crag),
+                Some(ORIGIN),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
     }
 
     #[tokio::test]

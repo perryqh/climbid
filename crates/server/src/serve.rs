@@ -1935,11 +1935,9 @@ pub(crate) mod tests {
                 .set_times(FileTimes::new().set_modified(old))
                 .unwrap();
         }
-        let reports = crate::reports::Reports::open(
-            &dir.path().join("reports.db"),
-            Some(keep.join("reports")),
-        )
-        .unwrap();
+        let accounts = crate::auth::Accounts::temp(&["friend@example.com".into()], &[]);
+        let reports =
+            crate::reports::Reports::open(accounts.path(), Some(keep.join("reports"))).unwrap();
         let r = crate::reports::NewReport {
             reporter: "friend@example.com".into(),
             request_id: "3f9c2a7e61b04d0c".into(),
@@ -1955,10 +1953,7 @@ pub(crate) mod tests {
             150.0,
             1,
             None,
-            Some((
-                crate::auth::testing::verifier(),
-                crate::auth::Accounts::open(Path::new(":memory:"), &[], &[]).unwrap(),
-            )),
+            Some((crate::auth::testing::verifier(), accounts)),
         )
         .unwrap()
         .with_web(crate::web::WebConfig::new(

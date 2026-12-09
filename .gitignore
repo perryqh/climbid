@@ -5,3 +5,6 @@ eval-negatives/
 annotations.db
 annotations.db-*
 annotations.db.*
+climbid.db
+climbid.db-*
+climbid.db.*

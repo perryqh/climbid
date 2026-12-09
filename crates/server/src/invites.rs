@@ -57,17 +57,17 @@ pub(crate) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             code_sha256 TEXT NOT NULL UNIQUE,
             role TEXT NOT NULL,
             note TEXT NOT NULL,
-            created_by TEXT NOT NULL,
+            created_by INTEGER NOT NULL REFERENCES users(id),
             created_unix INTEGER NOT NULL,
             expires_unix INTEGER,
             max_uses INTEGER,
             uses INTEGER NOT NULL DEFAULT 0,
             revoked_unix INTEGER,
-            revoked_by TEXT
+            revoked_by INTEGER REFERENCES users(id)
         );
         CREATE TABLE IF NOT EXISTS invite_uses (
             invite_id INTEGER NOT NULL REFERENCES invites(id),
-            email TEXT NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id),
             used_unix INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS invite_uses_invite ON invite_uses(invite_id);",
@@ -239,7 +239,7 @@ impl Accounts {
         let conn = self.conn();
         conn.execute(
             "INSERT INTO invites (code_sha256, role, note, created_by, created_unix, expires_unix, max_uses) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             VALUES (?1, ?2, ?3, (SELECT id FROM users WHERE email = ?4), ?5, ?6, ?7)",
             params![sha_hex(&code), new.role.as_str(), note, by, now, expires, max_uses],
         )?;
         let id = conn.last_insert_rowid();
@@ -267,10 +267,11 @@ impl Accounts {
     fn invites_at(&self, now: i64) -> Result<Vec<Invite>, InviteError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, role, note, created_by, created_unix, expires_unix, max_uses, uses, revoked_unix \
-             FROM invites ORDER BY id DESC",
+            "SELECT i.id, i.role, i.note, COALESCE(u.email, ?1), i.created_unix, i.expires_unix, \
+                    i.max_uses, i.uses, i.revoked_unix \
+             FROM invites i JOIN users u ON u.id = i.created_by ORDER BY i.id DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([crate::auth::DELETED_ACCOUNT], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -284,7 +285,8 @@ impl Accounts {
             ))
         })?;
         let mut joined_stmt = conn.prepare(
-            "SELECT email, used_unix FROM invite_uses WHERE invite_id = ?1 ORDER BY used_unix, email",
+            "SELECT COALESCE(u.email, ?2), x.used_unix FROM invite_uses x \
+             JOIN users u ON u.id = x.user_id WHERE x.invite_id = ?1 ORDER BY x.used_unix, 1",
         )?;
         let mut out = Vec::new();
         for row in rows {
@@ -294,7 +296,7 @@ impl Accounts {
                 continue; // a role from a newer version: leave it alone
             };
             let joined = joined_stmt
-                .query_map(params![id], |r| {
+                .query_map(params![id, crate::auth::DELETED_ACCOUNT], |r| {
                     Ok(Joined {
                         email: r.get(0)?,
                         used_unix: r.get(1)?,
@@ -333,7 +335,8 @@ impl Accounts {
             Some(Some(_)) => Ok(()),
             Some(None) => {
                 conn.execute(
-                    "UPDATE invites SET revoked_unix = ?2, revoked_by = ?3 WHERE id = ?1",
+                    "UPDATE invites SET revoked_unix = ?2, \
+                       revoked_by = (SELECT id FROM users WHERE email = ?3) WHERE id = ?1",
                     params![id, now_unix(), by],
                 )?;
                 Ok(())
@@ -450,12 +453,13 @@ impl Accounts {
             params![id],
         )?;
         tx.execute(
-            "INSERT INTO users (email, role, updated_unix, updated_by) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO users (email, role, updated_unix, updated_via) VALUES (?1, ?2, ?3, ?4)",
             params![email, role.as_str(), now, format!("invite link #{id}")],
         )?;
+        let user = tx.last_insert_rowid();
         tx.execute(
-            "INSERT INTO invite_uses (invite_id, email, used_unix) VALUES (?1, ?2, ?3)",
-            params![id, email, now],
+            "INSERT INTO invite_uses (invite_id, user_id, used_unix) VALUES (?1, ?2, ?3)",
+            params![id, user, now],
         )?;
         tx.commit()?;
         Ok(Joining::Added(role))

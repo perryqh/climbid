@@ -14,7 +14,7 @@
 //! way across restarts. While nobody is a super admin, the editors in the files
 //! become super admins: that is how the first one is made.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -334,6 +334,11 @@ pub struct Seeded {
 /// Invited people, their roles and their sessions, in SQLite.
 pub struct Accounts {
     db: Mutex<Connection>,
+    /// The database file, which the server's other parts open too.
+    path: std::path::PathBuf,
+    /// For tests: the folder holding a throwaway database, kept as long as this is.
+    #[cfg(test)]
+    _temp: Option<tempfile::TempDir>,
     /// Seconds a session may go unused.
     max_idle_s: i64,
     /// Seconds a session lasts from sign-in, used or not.
@@ -409,28 +414,26 @@ impl Accounts {
     /// it yet: `allowed_emails` as regular, `editor_emails` (each must be in
     /// `allowed_emails` too) as crag admins, or as super admins while there are none.
     pub fn open(db: &Path, allowed_emails: &[String], editor_emails: &[String]) -> Result<Self> {
-        let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
-        // `sessions revoke` writes from another process while the server runs.
-        conn.busy_timeout(Duration::from_secs(5))?;
+        // The one database file: `db::open` makes the users table and turns
+        // foreign keys on. `sessions revoke` writes from another process while
+        // the server runs, so it waits for locks.
+        let conn = climbid_engine_topo::db::open(db)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
                 token_sha256 TEXT PRIMARY KEY,
                 google_sub TEXT NOT NULL,
-                email TEXT NOT NULL,
+                user_id INTEGER NOT NULL REFERENCES users(id),
                 created_unix INTEGER NOT NULL,
                 last_used_unix INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS sessions_sub ON sessions(google_sub);
-            CREATE INDEX IF NOT EXISTS sessions_email ON sessions(email);
-            CREATE TABLE IF NOT EXISTS users (
-                email TEXT PRIMARY KEY,
-                role TEXT NOT NULL,
-                updated_unix INTEGER NOT NULL,
-                updated_by TEXT NOT NULL
+            CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+            CREATE TABLE IF NOT EXISTS user_areas (
+                user_id INTEGER NOT NULL REFERENCES users(id),
+                area_uuid TEXT NOT NULL,
+                PRIMARY KEY (user_id, area_uuid)
             );",
         )?;
-        migrate_last_used(&conn)?;
-        migrate_user_areas(&conn)?;
         crate::invites::create_tables(&conn)?;
         crate::email_link::create_tables(&conn)?;
         crate::waitlist::create_tables(&conn)?;
@@ -438,10 +441,34 @@ impl Accounts {
         let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
         Ok(Self {
             db: Mutex::new(conn),
+            path: db.to_path_buf(),
+            #[cfg(test)]
+            _temp: None,
             max_idle_s: SESSION_MAX_IDLE.as_secs() as i64,
             max_age_s: SESSION_MAX_AGE.as_secs() as i64,
             seeded,
         })
+    }
+
+    /// The database file. The server's other parts (annotations, suggestions,
+    /// reports) open the same one, so their records can point at its users.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// For tests: accounts in a throwaway database file that lasts as long as
+    /// the accounts do. Other parts under test open [`Accounts::path`].
+    #[cfg(test)]
+    pub(crate) fn temp(allowed_emails: &[String], editor_emails: &[String]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Self::open(
+            &dir.path().join("climbid.db"),
+            allowed_emails,
+            editor_emails,
+        )
+        .unwrap();
+        a._temp = Some(dir);
+        a
     }
 
     /// What opening did with the config files.
@@ -495,6 +522,7 @@ impl Accounts {
         {
             return Err(SignInError::NotAllowed);
         }
+        let user = id_of(&conn, &email).map_err(|e| SignInError::Internal(e.to_string()))?;
         // Sign-ins are rare, so this is where expired sessions are cleared out.
         conn.execute(
             "DELETE FROM sessions WHERE last_used_unix < ?1 OR created_unix < ?2",
@@ -505,9 +533,9 @@ impl Accounts {
         )
         .map_err(|e| SignInError::Internal(e.to_string()))?;
         conn.execute(
-            "INSERT INTO sessions (token_sha256, google_sub, email, created_unix, last_used_unix) \
+            "INSERT INTO sessions (token_sha256, google_sub, user_id, created_unix, last_used_unix) \
              VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![sha_hex(&token), c.sub, email, now],
+            params![sha_hex(&token), c.sub, user, now],
         )
         .map_err(|e| SignInError::Internal(e.to_string()))?;
         Ok((token, email))
@@ -534,11 +562,12 @@ impl Accounts {
     fn who_at(&self, token: &str, now: i64) -> Option<Who> {
         let key = sha_hex(token);
         let conn = self.conn();
+        // A retired row has no email: its sessions (there should be none) are no one's.
         let (sub, email, created, last_used, role): (String, String, i64, i64, Option<String>) =
             conn.query_row(
-                "SELECT s.google_sub, s.email, s.created_unix, s.last_used_unix, u.role \
-                 FROM sessions s LEFT JOIN users u ON u.email = s.email \
-                 WHERE s.token_sha256 = ?1",
+                "SELECT s.google_sub, u.email, s.created_unix, s.last_used_unix, u.role \
+                 FROM sessions s JOIN users u ON u.id = s.user_id \
+                 WHERE s.token_sha256 = ?1 AND u.email IS NOT NULL",
                 params![key],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -575,13 +604,20 @@ impl Accounts {
     pub fn users(&self) -> Result<Vec<User>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT u.email, u.role, u.updated_unix, u.updated_by, \
+            "SELECT u.email, u.role, u.updated_unix, \
+               CASE WHEN u.updated_by_user IS NULL THEN COALESCE(u.updated_via, '') \
+                    ELSE COALESCE(b.email, ?3) END, \
                (SELECT MAX(last_used_unix) FROM sessions s \
-                WHERE s.email = u.email AND s.last_used_unix >= ?1) \
-             FROM users u WHERE u.role != ?2 ORDER BY u.email",
+                WHERE s.user_id = u.id AND s.last_used_unix >= ?1) \
+             FROM users u LEFT JOIN users b ON b.id = u.updated_by_user \
+             WHERE u.role != ?2 AND u.email IS NOT NULL ORDER BY u.email",
         )?;
         let rows = stmt.query_map(
-            params![now_unix().saturating_sub(self.max_idle_s), REMOVED],
+            params![
+                now_unix().saturating_sub(self.max_idle_s),
+                REMOVED,
+                DELETED_ACCOUNT
+            ],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -621,10 +657,13 @@ impl Accounts {
         if role != Role::SuperAdmin {
             refuse_last_super_admin(&tx, &email)?;
         }
+        let (by_user, via) = actor(&tx, by)?;
         tx.execute(
-            "INSERT INTO users (email, role, updated_unix, updated_by) VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, updated_by = ?4",
-            params![email, role.as_str(), now_unix(), by],
+            "INSERT INTO users (email, role, updated_unix, updated_by_user, updated_via) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, \
+               updated_by_user = ?4, updated_via = ?5",
+            params![email, role.as_str(), now_unix(), by_user, via],
         )?;
         tx.commit()?;
         Ok(email)
@@ -658,16 +697,19 @@ impl Accounts {
         if role_of(&tx, &email)?.is_none() {
             return Err(UsersError::NotFound);
         }
-        tx.execute("DELETE FROM user_areas WHERE email = ?1", params![email])?;
+        let user = id_of(&tx, &email)?;
+        let (by_user, via) = actor(&tx, by)?;
+        tx.execute("DELETE FROM user_areas WHERE user_id = ?1", params![user])?;
         for a in &areas {
             tx.execute(
-                "INSERT INTO user_areas (email, area_uuid) VALUES (?1, ?2)",
-                params![email, a],
+                "INSERT INTO user_areas (user_id, area_uuid) VALUES (?1, ?2)",
+                params![user, a],
             )?;
         }
         tx.execute(
-            "UPDATE users SET updated_unix = ?2, updated_by = ?3 WHERE email = ?1",
-            params![email, now_unix(), by],
+            "UPDATE users SET updated_unix = ?2, updated_by_user = ?3, updated_via = ?4 \
+             WHERE id = ?1",
+            params![user, now_unix(), by_user, via],
         )?;
         tx.commit()?;
         Ok((email, areas))
@@ -683,12 +725,15 @@ impl Accounts {
             return Err(UsersError::NotFound);
         }
         refuse_last_super_admin(&tx, &email)?;
+        let user = id_of(&tx, &email)?;
+        let (by_user, via) = actor(&tx, by)?;
         tx.execute(
-            "UPDATE users SET role = ?2, updated_unix = ?3, updated_by = ?4 WHERE email = ?1",
-            params![email, REMOVED, now_unix(), by],
+            "UPDATE users SET role = ?2, updated_unix = ?3, updated_by_user = ?4, \
+               updated_via = ?5 WHERE id = ?1",
+            params![user, REMOVED, now_unix(), by_user, via],
         )?;
-        tx.execute("DELETE FROM sessions WHERE email = ?1", params![email])?;
-        tx.execute("DELETE FROM user_areas WHERE email = ?1", params![email])?;
+        tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user])?;
+        tx.execute("DELETE FROM user_areas WHERE user_id = ?1", params![user])?;
         tx.commit()?;
         Ok(email)
     }
@@ -710,20 +755,59 @@ impl Accounts {
         )?)
     }
 
-    /// "Delete my data" for `email`: ends all its sessions and drops the emailed
-    /// sign-in links sent to it. Its invite and role stay, so it can sign in
-    /// again. Returns how many sessions ended.
+    /// "Delete my data" for `email`, the last step: ends all its sessions, drops
+    /// the emailed sign-in links sent to it, and retires its users row. The
+    /// retired row keeps its id, so every record that points at it (lines,
+    /// checks, uploads, reports, approved suggestions, invites it made) stays
+    /// valid and now reads as nobody's. A fresh row takes over the address with
+    /// the same role, crags and digest choice, so the person can sign in again.
+    /// Returns how many sessions ended.
     pub fn forget(&self, email: &str) -> Result<usize> {
         let email = email.trim().to_lowercase();
-        let conn = self.conn();
-        conn.execute("DELETE FROM email_links WHERE email = ?1", params![email])?;
-        Ok(conn.execute("DELETE FROM sessions WHERE email = ?1", params![email])?)
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM email_links WHERE email = ?1", params![email])?;
+        let Some((old, role)) = tx
+            .query_row(
+                "SELECT id, role FROM users WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        else {
+            tx.commit()?;
+            return Ok(0);
+        };
+        let sessions = tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![old])?;
+        let now = now_unix();
+        tx.execute(
+            "UPDATE users SET email = NULL, role = ?2, updated_unix = ?3, \
+               updated_by_user = NULL, updated_via = 'deleted' WHERE id = ?1",
+            params![old, climbid_engine_topo::db::RETIRED, now],
+        )?;
+        tx.execute(
+            "INSERT INTO users (email, role, updated_unix, updated_via) \
+             VALUES (?1, ?2, ?3, 'deleted')",
+            params![email, role, now],
+        )?;
+        let new = tx.last_insert_rowid();
+        // Settings, not records: they carry on with the address.
+        tx.execute(
+            "UPDATE user_areas SET user_id = ?2 WHERE user_id = ?1",
+            params![old, new],
+        )?;
+        tx.execute(
+            "UPDATE digest_prefs SET user_id = ?2 WHERE user_id = ?1",
+            params![old, new],
+        )?;
+        tx.commit()?;
+        Ok(sessions)
     }
 
     /// Ends every session signed in with `email` (any case). Returns how many ended.
     pub fn revoke_email(&self, email: &str) -> Result<usize> {
         Ok(self.conn().execute(
-            "DELETE FROM sessions WHERE email = ?1",
+            "DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
             params![email.trim().to_lowercase()],
         )?)
     }
@@ -736,9 +820,10 @@ impl Accounts {
     fn summaries_at(&self, now: i64) -> Result<Vec<SessionSummary>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT email, COUNT(*), MAX(last_used_unix) FROM sessions \
-             WHERE last_used_unix >= ?1 AND created_unix >= ?2 \
-             GROUP BY email ORDER BY 3 DESC, 1",
+            "SELECT u.email, COUNT(*), MAX(s.last_used_unix) \
+             FROM sessions s JOIN users u ON u.id = s.user_id \
+             WHERE s.last_used_unix >= ?1 AND s.created_unix >= ?2 AND u.email IS NOT NULL \
+             GROUP BY u.email ORDER BY 3 DESC, 1",
         )?;
         let rows = stmt.query_map(
             params![
@@ -769,10 +854,36 @@ fn role_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<Role>> {
     Ok(r.and_then(|r| r.parse().ok()))
 }
 
+/// The users row of `email` (lower-cased already). An error if there is none.
+pub(crate) fn id_of(conn: &Connection, email: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT id FROM users WHERE email = ?1",
+        params![email],
+        |r| r.get(0),
+    )
+}
+
+/// Who made a change, as the users table keeps it: a user's id when `by` is a
+/// user's email, else `by` itself as the means (`cli`, `config`, `invite`).
+/// Something that looks like an email but is nobody's is refused, so no
+/// address is ever kept outside the users table.
+pub(crate) fn actor(
+    conn: &Connection,
+    by: &str,
+) -> rusqlite::Result<(Option<i64>, Option<String>)> {
+    match id_of(conn, &by.trim().to_lowercase()).optional()? {
+        Some(id) => Ok((Some(id), None)),
+        None if by.contains('@') => Err(rusqlite::Error::QueryReturnedNoRows),
+        None => Ok((None, Some(by.to_string()))),
+    }
+}
+
 /// A person's crags as stored, sorted.
 fn areas_of(conn: &Connection, email: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt =
-        conn.prepare_cached("SELECT area_uuid FROM user_areas WHERE email = ?1 ORDER BY 1")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT area_uuid FROM user_areas \
+         WHERE user_id = (SELECT id FROM users WHERE email = ?1) ORDER BY 1",
+    )?;
     let rows = stmt.query_map(params![email], |r| r.get(0))?;
     rows.collect()
 }
@@ -816,23 +927,25 @@ fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> 
                 })
                 .optional()?;
             tx.execute(
-                "INSERT INTO users (email, role, updated_unix, updated_by) \
+                "INSERT INTO users (email, role, updated_unix, updated_via) \
                  VALUES (?1, ?2, ?3, 'config') \
-                 ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, updated_by = 'config'",
+                 ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, \
+                   updated_by_user = NULL, updated_via = 'config'",
                 params![e, Role::SuperAdmin.as_str(), now],
             )?;
             out.added += usize::from(had.is_none());
             out.first_super_admins.push(e.clone());
         } else {
             let added = tx.execute(
-                "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_by) \
+                "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_via) \
                  VALUES (?1, ?2, ?3, 'config')",
                 params![e, Role::CragAdmin.as_str(), now],
             )?;
             // The config files predate crags: their editors keep every crag.
             if added > 0 {
                 tx.execute(
-                    "INSERT OR IGNORE INTO user_areas (email, area_uuid) VALUES (?1, ?2)",
+                    "INSERT OR IGNORE INTO user_areas (user_id, area_uuid) \
+                     VALUES ((SELECT id FROM users WHERE email = ?1), ?2)",
                     params![e, ALL_CRAGS],
                 )?;
             }
@@ -841,58 +954,13 @@ fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> 
     }
     for e in &allowed {
         out.added += tx.execute(
-            "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_by) \
+            "INSERT OR IGNORE INTO users (email, role, updated_unix, updated_via) \
              VALUES (?1, ?2, ?3, 'config')",
             params![e, Role::Regular.as_str(), now],
         )?;
     }
     tx.commit()?;
     Ok(out)
-}
-
-/// Crag admins from before crags were scoped could change every crag. The first
-/// time the `user_areas` table is made, each keeps that ([`ALL_CRAGS`]) until a
-/// super admin narrows it; crag admins made after start with no crags.
-fn migrate_user_areas(conn: &Connection) -> Result<()> {
-    let has: bool = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'user_areas'",
-        [],
-        |r| r.get::<_, i64>(0).map(|n| n > 0),
-    )?;
-    if !has {
-        conn.execute_batch(&format!(
-            "BEGIN;
-             CREATE TABLE user_areas (
-                 email TEXT NOT NULL,
-                 area_uuid TEXT NOT NULL,
-                 PRIMARY KEY (email, area_uuid)
-             );
-             INSERT INTO user_areas (email, area_uuid)
-                 SELECT email, '{ALL_CRAGS}' FROM users WHERE role = '{}';
-             COMMIT;",
-            Role::CragAdmin.as_str()
-        ))?;
-    }
-    Ok(())
-}
-
-/// Databases from before session expiry have no `last_used_unix`: add it, counting
-/// each session as last used when it was created.
-fn migrate_last_used(conn: &Connection) -> Result<()> {
-    let has: bool = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'last_used_unix'",
-        [],
-        |r| r.get::<_, i64>(0).map(|n| n > 0),
-    )?;
-    if !has {
-        conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE sessions ADD COLUMN last_used_unix INTEGER NOT NULL DEFAULT 0;
-             UPDATE sessions SET last_used_unix = created_unix;
-             COMMIT;",
-        )?;
-    }
-    Ok(())
 }
 
 pub(crate) fn now_unix() -> i64 {
@@ -984,6 +1052,106 @@ mod tests {
             &["perry@example.com".into(), "uninvited@example.com".into()],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn forgetting_retires_the_row_and_a_fresh_one_carries_on_the_invite() {
+        let a = accounts();
+        let perry = "perry@example.com";
+        let friend = "friend@example.com";
+        a.set_role(perry, friend, Role::CragAdmin).unwrap();
+        a.set_areas(perry, friend, &["area-1".into()]).unwrap();
+        a.set_role(friend, "new@example.com", Role::Regular)
+            .unwrap();
+        let id = |email: &str| id_of(&a.conn(), email).unwrap();
+        let before = id(friend);
+        let (t1, _) = a.sign_in(&claims("f", friend)).unwrap();
+        a.sign_in(&claims("f", friend)).unwrap();
+        let (p, _) = a.sign_in(&claims("p", perry)).unwrap();
+        // Something elsewhere in the database points at the row.
+        a.conn()
+            .execute_batch(&format!(
+                "CREATE TABLE drawn (by_user INTEGER NOT NULL REFERENCES users(id));
+                 INSERT INTO drawn VALUES ({before});"
+            ))
+            .unwrap();
+
+        assert_eq!(a.forget(" Friend@Example.com ").unwrap(), 2);
+        assert!(a.who(&t1).is_none(), "signed out everywhere");
+        assert!(a.who(&p).is_some(), "nobody else is");
+        // The old row stays for what points at it, with no address and no way in.
+        let (email, role): (Option<String>, String) = a
+            .conn()
+            .query_row(
+                "SELECT email, role FROM users WHERE id = ?1",
+                [before],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((email, role.as_str()), (None, "retired"));
+        let drawn: i64 = a
+            .conn()
+            .query_row("SELECT by_user FROM drawn", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(drawn, before);
+        // A fresh row has the address, the role and the crags.
+        assert_ne!(id(friend), before);
+        let users = a.users().unwrap();
+        let f = users.iter().find(|u| u.email == friend).unwrap();
+        assert_eq!(f.role, Role::CragAdmin);
+        assert_eq!(f.areas, ["area-1"]);
+        assert_eq!(users.len(), 3, "the retired row isn't a person");
+        // What they did to others no longer names them.
+        let n = users.iter().find(|u| u.email == "new@example.com").unwrap();
+        assert_eq!(n.updated_by, DELETED_ACCOUNT);
+        // They can sign in again, and forget again.
+        let (t2, _) = a.sign_in(&claims("f", friend)).unwrap();
+        assert_eq!(a.who(&t2).unwrap().areas, ["area-1"]);
+        assert_eq!(a.forget(friend).unwrap(), 1);
+        assert_eq!(a.forget("nobody@example.com").unwrap(), 0);
+        let retired: i64 = a
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE email IS NULL AND role = 'retired'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retired, 2);
+    }
+
+    #[test]
+    fn who_changed_a_role_is_a_user_or_a_means_never_a_loose_address() {
+        let a = accounts();
+        a.set_role("cli", "new@example.com", Role::Regular).unwrap();
+        let by = |email: &str| {
+            let users = a.users().unwrap();
+            users
+                .iter()
+                .find(|u| u.email == email)
+                .unwrap()
+                .updated_by
+                .clone()
+        };
+        assert_eq!(by("new@example.com"), "cli");
+        assert_eq!(by("friend@example.com"), "config");
+        a.set_role("Perry@Example.com", "new@example.com", Role::CragAdmin)
+            .unwrap();
+        assert_eq!(by("new@example.com"), "perry@example.com");
+        // An address that is nobody's can't be recorded as having done it.
+        assert!(
+            a.set_role("stranger@example.com", "new@example.com", Role::Regular)
+                .is_err()
+        );
+        assert!(
+            a.set_areas("stranger@example.com", "new@example.com", &[])
+                .is_err()
+        );
+        assert!(
+            a.remove_user("stranger@example.com", "new@example.com")
+                .is_err()
+        );
+        assert_eq!(by("new@example.com"), "perry@example.com");
     }
 
     #[tokio::test]
@@ -1373,7 +1541,7 @@ mod tests {
             .unwrap();
         let emails: Vec<String> = a
             .conn()
-            .prepare("SELECT email FROM sessions")
+            .prepare("SELECT u.email FROM sessions s JOIN users u ON u.id = s.user_id")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -1464,37 +1632,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn an_old_database_gains_last_used_from_created() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("accounts.db");
-        let token = "a".repeat(64);
-        {
-            let c = Connection::open(&db).unwrap();
-            c.execute_batch(
-                "CREATE TABLE sessions (
-                    token_sha256 TEXT PRIMARY KEY,
-                    google_sub TEXT NOT NULL,
-                    email TEXT NOT NULL,
-                    created_unix INTEGER NOT NULL
-                );",
-            )
-            .unwrap();
-            c.execute(
-                "INSERT INTO sessions VALUES (?1, 's', 'perry@example.com', ?2)",
-                params![sha_hex(&token), T0],
-            )
-            .unwrap();
-        }
-        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
-        let max = SESSION_MAX_IDLE.as_secs() as i64;
-        assert!(a.who_at(&token, T0 + max).is_some());
-        drop(a);
-        // Opening again doesn't migrate twice.
-        let a = Accounts::open(&db, &["perry@example.com".into()], &[]).unwrap();
-        assert!(a.who_at(&token, T0 + 2 * max + 1).is_none());
     }
 
     #[test]
@@ -1607,43 +1744,6 @@ mod tests {
             .unwrap();
         let (t, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
         assert_eq!(a.who(&t).unwrap().crags(), Some(Crags::Within(vec![])));
-    }
-
-    #[test]
-    fn crag_admins_from_before_crags_keep_every_crag_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("accounts.db");
-        {
-            let c = Connection::open(&db).unwrap();
-            c.execute_batch(
-                "CREATE TABLE users (email TEXT PRIMARY KEY, role TEXT NOT NULL,
-                                     updated_unix INTEGER NOT NULL, updated_by TEXT NOT NULL);
-                 INSERT INTO users VALUES
-                   ('perry@example.com', 'super_admin', 1, 'config'),
-                   ('crag@example.com', 'crag_admin', 1, 'perry@example.com'),
-                   ('friend@example.com', 'regular', 1, 'config');",
-            )
-            .unwrap();
-        }
-        let a = Accounts::open(&db, &[], &[]).unwrap();
-        let areas = |a: &Accounts, e: &str| {
-            a.users()
-                .unwrap()
-                .into_iter()
-                .find(|u| u.email == e)
-                .unwrap()
-                .areas
-        };
-        assert_eq!(areas(&a, "crag@example.com"), [ALL_CRAGS]);
-        assert!(areas(&a, "friend@example.com").is_empty());
-        let (t, _) = a.sign_in(&claims("c", "crag@example.com")).unwrap();
-        assert_eq!(a.who(&t).unwrap().crags(), Some(Crags::All));
-        // Narrowed later, it stays narrowed: opening again doesn't migrate twice.
-        a.set_areas("perry@example.com", "crag@example.com", &["a".into()])
-            .unwrap();
-        drop(a);
-        let a = Accounts::open(&db, &[], &[]).unwrap();
-        assert_eq!(areas(&a, "crag@example.com"), ["a"]);
     }
 
     #[test]

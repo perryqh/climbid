@@ -32,7 +32,7 @@ struct Cli {
 enum Command {
     /// Validate every sidecar in the annotations.
     Check {
-        /// annotations.db, or a folder holding <photo-id>.json sidecars.
+        /// The database (climbid.db), or a folder holding <photo-id>.json sidecars.
         annotations: PathBuf,
         /// Photo folder, to check each sidecar's size and hash against its photo.
         #[arg(long)]
@@ -49,8 +49,8 @@ enum Command {
     EvalLines {
         /// Photo folder (as for `desk`).
         photos: PathBuf,
-        /// annotations.db, or a folder of <photo-id>.json sidecars (read-only).
-        #[arg(long, default_value = "annotations.db")]
+        /// The database (climbid.db), or a folder of <photo-id>.json sidecars (read-only).
+        #[arg(long, default_value = "climbid.db")]
         annotations: PathBuf,
         /// Output folder.
         #[arg(long, default_value = "eval-lines")]
@@ -68,8 +68,8 @@ enum Command {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
         photos: PathBuf,
-        /// annotations.db, or a folder of <photo-id>.json sidecars (read-only).
-        #[arg(long, default_value = "annotations.db")]
+        /// The database (climbid.db), or a folder of <photo-id>.json sidecars (read-only).
+        #[arg(long, default_value = "climbid.db")]
         annotations: PathBuf,
         /// Where reference features are cached between runs.
         #[arg(long, default_value = "target/feature-cache")]
@@ -91,8 +91,8 @@ enum Command {
     EvalIdentify {
         /// Reference photo folder (as for `desk`).
         photos: PathBuf,
-        /// annotations.db, or a folder of <photo-id>.json sidecars (read-only).
-        #[arg(long, default_value = "annotations.db")]
+        /// The database (climbid.db), or a folder of <photo-id>.json sidecars (read-only).
+        #[arg(long, default_value = "climbid.db")]
         annotations: PathBuf,
         /// labels.json: which references' rock each unannotated field photo shows.
         #[arg(long)]
@@ -115,12 +115,18 @@ enum Command {
         /// Reference photo folder (as for `desk`).
         #[arg(long)]
         photos: PathBuf,
-        /// SQLite file holding the sidecars, their history, and the desk's photo
-        /// names, areas and deleted photos. Created if missing.
-        #[arg(long, default_value = "annotations.db")]
-        annotations: PathBuf,
-        /// A folder of sidecars in the older layout, imported into --annotations
-        /// once when that database is still empty. The folder is left as it is.
+        /// The one SQLite file the server keeps: people, their roles and sessions,
+        /// the sidecars and their history, the desk's records, suggestions,
+        /// reports and identify counters. Created if missing.
+        #[arg(long, default_value = "climbid.db")]
+        db: PathBuf,
+        /// A folder holding the older separate files (accounts.db, annotations.db,
+        /// suggestions.db, reports.db, metrics.db). They are merged into --db once,
+        /// when --db doesn't exist yet, and left as they are.
+        #[arg(long)]
+        merge_from: Option<PathBuf>,
+        /// A folder of sidecars in the older layout, imported into --db once
+        /// when it has no annotations yet. The folder is left as it is.
         #[arg(long)]
         import_annotations: Option<PathBuf>,
         /// Where reference features are cached between runs.
@@ -150,12 +156,12 @@ enum Command {
         #[arg(long)]
         google_client_id: Vec<String>,
         /// Emails to invite with Google sign-in, one per line (# comments allowed).
-        /// Only adds people not yet in --accounts-db, as regular; after that, super
+        /// Only adds people not yet in --db, as regular; after that, super
         /// admins manage people at /admin (or `climbid-engine users`).
         #[arg(long)]
         allowed_emails: Option<PathBuf>,
         /// Emails from --allowed-emails to add as crag admins (desk and capture), one
-        /// per line. Only adds people not yet in --accounts-db; while nobody is a
+        /// per line. Only adds people not yet in --db; while nobody is a
         /// super admin, these become super admins instead.
         #[arg(long)]
         editors: Option<PathBuf>,
@@ -187,9 +193,6 @@ enum Command {
         /// Send no daily digest emails.
         #[arg(long)]
         no_digest: bool,
-        /// SQLite file holding invited people, their roles and sign-in sessions.
-        #[arg(long, default_value = "accounts.db")]
-        accounts_db: PathBuf,
         /// Days a sign-in session may go unused before it ends.
         #[arg(long, default_value_t = auth::SESSION_MAX_IDLE.as_secs() / 86_400,
               value_parser = clap::value_parser!(u64).range(1..=3650))]
@@ -221,24 +224,29 @@ enum Command {
     },
     /// List or end sign-in sessions. Safe to run while `serve` is running.
     Sessions {
-        /// SQLite file holding sign-in sessions (as for `serve`).
-        #[arg(long, default_value = "accounts.db")]
-        accounts_db: PathBuf,
+        /// The server's database (as for `serve`).
+        #[arg(long, default_value = "climbid.db")]
+        db: PathBuf,
         #[command(subcommand)]
         action: SessionsAction,
     },
     /// List invited people, or change their roles, from the server (super admins do
     /// the same on the web at /admin). Safe to run while `serve` is running.
     Users {
-        /// SQLite file holding people and sessions (as for `serve`).
-        #[arg(long, default_value = "accounts.db")]
-        accounts_db: PathBuf,
+        /// The server's database (as for `serve`).
+        #[arg(long, default_value = "climbid.db")]
+        db: PathBuf,
         #[command(subcommand)]
         action: UsersAction,
     },
-    /// Write a consistent copy of a SQLite database (annotations, accounts,
-    /// reports, suggestions), safe while `serve` is running. DEST must not exist.
+    /// Write a consistent copy of the SQLite database, safe while `serve` is
+    /// running. DEST must not exist.
     BackupDb { src: PathBuf, dest: PathBuf },
+    /// Work on the database file itself.
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
     /// Move annotations between the database and the older folder layout.
     Annotations {
         #[command(subcommand)]
@@ -250,7 +258,7 @@ enum Command {
         photos: PathBuf,
         /// SQLite file where sidecars are read and written. Created if missing.
         /// For a folder of sidecars, run `annotations import` first.
-        #[arg(long, default_value = "annotations.db")]
+        #[arg(long, default_value = "climbid.db")]
         annotations: PathBuf,
         /// climbid-data pack.db for the climb list and ID checks.
         #[arg(long)]
@@ -271,6 +279,21 @@ enum AnnotationsAction {
     /// Write a database out in the older folder layout, to read or diff. The
     /// folder must be empty or not exist yet.
     Export { db: PathBuf, folder: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum DbAction {
+    /// Merge the older separate files in FROM (accounts.db, annotations.db,
+    /// suggestions.db, reports.db, metrics.db) into a new database at TO, where
+    /// every record that names a person points at a users row. TO must not
+    /// exist; the old files are left as they are. `serve --merge-from` does the
+    /// same on its first start.
+    Merge {
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long)]
+        to: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -396,7 +419,8 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Serve {
             photos,
-            annotations,
+            db,
+            merge_from,
             import_annotations,
             cache,
             radius,
@@ -415,7 +439,6 @@ fn main() -> anyhow::Result<()> {
             web_origin,
             pack,
             captures,
-            accounts_db,
             session_max_idle_days,
             session_max_age_days,
             min_free_mb,
@@ -445,10 +468,24 @@ fn main() -> anyhow::Result<()> {
             if let Some(f) = &api_keys_file {
                 keys.extend(serve::read_keys_file(f)?);
             }
-            let store = std::sync::Arc::new(open_annotations(
-                &annotations,
-                import_annotations.as_deref(),
-            )?);
+            // Before anything opens the database: the older separate files become
+            // it, once. A merge that fails stops the server with nothing changed.
+            if let Some(from) = &merge_from
+                && let Some(merged) = climbid_engine_server::merge::merge_if_new(from, &db)?
+            {
+                print!("{}: {merged}", db.display());
+            }
+            // The people come first: everything else points at them.
+            let editor_emails = match &editors {
+                Some(f) => auth::read_emails_file(f)?,
+                None => vec![],
+            };
+            let invited = match &allowed_emails {
+                Some(f) => auth::read_emails_file(f)?,
+                None => vec![],
+            };
+            let accounts = auth::Accounts::open(&db, &invited, &editor_emails)?;
+            let store = std::sync::Arc::new(open_annotations(&db, import_annotations.as_deref())?);
             // Photos deleted on the desk stay out of matching.
             let mut indexed = open_photos()?;
             let deleted = desk::deleted_ids(&store)?;
@@ -459,24 +496,17 @@ fn main() -> anyhow::Result<()> {
             let sign_in = if google_client_id.is_empty() {
                 None
             } else {
-                let file = allowed_emails
-                    .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("--google-client-id needs --allowed-emails"))?;
-                let editor_emails = match &editors {
-                    Some(f) => auth::read_emails_file(f)?,
-                    None => vec![],
-                };
-                let accounts = auth::Accounts::open(
-                    &accounts_db,
-                    &auth::read_emails_file(file)?,
-                    &editor_emails,
-                )?
-                .with_max_idle(std::time::Duration::from_secs(
-                    session_max_idle_days * 86_400,
-                ))
-                .with_max_age(std::time::Duration::from_secs(
-                    session_max_age_days * 86_400,
-                ));
+                anyhow::ensure!(
+                    allowed_emails.is_some(),
+                    "--google-client-id needs --allowed-emails"
+                );
+                let accounts = accounts
+                    .with_max_idle(std::time::Duration::from_secs(
+                        session_max_idle_days * 86_400,
+                    ))
+                    .with_max_age(std::time::Duration::from_secs(
+                        session_max_age_days * 86_400,
+                    ));
                 let seeded = accounts.seeded();
                 if seeded.added > 0 {
                     println!(
@@ -531,11 +561,8 @@ fn main() -> anyhow::Result<()> {
                 println!("batch routes on ({} key(s))", batch_keys.len());
             }
             let server = server.with_batch_keys(&batch_keys);
-            // Identify counters for the health page sit beside the accounts.
-            let metrics_db = accounts_db.with_file_name("metrics.db");
-            let server =
-                server.with_metrics(climbid_engine_server::health::Metrics::open(&metrics_db)?);
-            println!("identify counters in {}", metrics_db.display());
+            // Identify counters for the health page.
+            let server = server.with_metrics(climbid_engine_server::health::Metrics::open(&db)?);
             let server = match (web_origin.is_empty(), web_client_id) {
                 (true, _) => server,
                 (false, Some(id)) => {
@@ -557,9 +584,9 @@ fn main() -> anyhow::Result<()> {
                         desk.photo_count(),
                         if desk.has_pack() { "" } else { ", no pack" }
                     );
-                    // Reports sit beside the accounts; photos climbers chose to share
-                    // with a report go with the other opted-in photos.
-                    let reports_db = accounts_db.with_file_name("reports.db");
+                    // Photos climbers chose to share with a report go with the other
+                    // opted-in photos.
+                    let reports_db = db.clone();
                     let report_photos = keep_dir.as_ref().map(|k| k.join("reports"));
                     let reports = reports::Reports::open(&reports_db, report_photos)?;
                     println!(
@@ -600,7 +627,6 @@ fn main() -> anyhow::Result<()> {
                             );
                             // Lines from everyone: editors' apply at once, others'
                             // wait for review with their photo in the keep folder.
-                            let db = accounts_db.with_file_name("suggestions.db");
                             let photos = keep_dir.as_ref().map(|k| k.join("suggestions"));
                             let suggestions = suggest::Suggestions::open(&db, photos)?;
                             println!(
@@ -621,17 +647,10 @@ fn main() -> anyhow::Result<()> {
             };
             serve::runtime()?.block_on(serve::serve(server, &host, port))
         }
-        Command::Sessions {
-            accounts_db,
-            action,
-        } => {
-            anyhow::ensure!(
-                accounts_db.exists(),
-                "{} doesn't exist; pass --accounts-db",
-                accounts_db.display()
-            );
+        Command::Sessions { db, action } => {
+            anyhow::ensure!(db.exists(), "{} doesn't exist; pass --db", db.display());
             // No config files here: these commands only read and delete sessions.
-            let accounts = auth::Accounts::open(&accounts_db, &[], &[])?;
+            let accounts = auth::Accounts::open(&db, &[], &[])?;
             match action {
                 SessionsAction::List => {
                     let rows = accounts.summaries()?;
@@ -657,16 +676,9 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Users {
-            accounts_db,
-            action,
-        } => {
-            anyhow::ensure!(
-                accounts_db.exists(),
-                "{} doesn't exist; pass --accounts-db",
-                accounts_db.display()
-            );
-            let accounts = auth::Accounts::open(&accounts_db, &[], &[])?;
+        Command::Users { db, action } => {
+            anyhow::ensure!(db.exists(), "{} doesn't exist; pass --db", db.display());
+            let accounts = auth::Accounts::open(&db, &[], &[])?;
             match action {
                 UsersAction::List => {
                     let users = accounts.users()?;
@@ -710,6 +722,15 @@ fn main() -> anyhow::Result<()> {
         Command::BackupDb { src, dest } => {
             climbid_engine_topo::store::snapshot(&src, &dest)?;
             println!("Copied {} to {}", src.display(), dest.display());
+            Ok(())
+        }
+        Command::Db { action } => {
+            match action {
+                DbAction::Merge { from, to } => {
+                    let merged = climbid_engine_server::merge::merge(&from, &to)?;
+                    print!("{}: {merged}", to.display());
+                }
+            }
             Ok(())
         }
         Command::Annotations { action } => {

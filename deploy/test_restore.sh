@@ -25,9 +25,9 @@ echo drill-api-key > "$T/api-keys"
 start() {
   local d=$1
   mkdir -p "$d/photos" "$d/cache" "$d/kept"
-  "$BIN" serve --photos "$d/photos" --annotations "$d/annotations.db" \
+  "$BIN" serve --photos "$d/photos" --db "$d/climbid.db" \
     --cache "$d/cache" --api-keys-file "$T/api-keys" --keep-dir "$d/kept" \
-    --captures "$d/captures" --max-inflight 1 --accounts-db "$d/accounts.db" \
+    --captures "$d/captures" --max-inflight 1 \
     --pack "$d/pack.db" --google-client-id drill.apps.googleusercontent.com \
     --allowed-emails "$T/allowed" --editors "$T/editors" \
     --web-origin "http://127.0.0.1:$PORT" --host 127.0.0.1 --port "$PORT" > "$T/server.log" 2>&1 &
@@ -46,13 +46,11 @@ S="$T/live"
 mkdir -p "$S" "$T/sidecars"
 cp "$HERE/../crates/server/src/testdata/pedestal-buttress-topo.json" \
    "$T/sidecars/2f580ae9-c181-511c-bfb2-790b442071c6_1796228769728.json"
-"$BIN" annotations import "$T/sidecars" "$S/annotations.db" >/dev/null
+"$BIN" annotations import "$T/sidecars" "$S/climbid.db" >/dev/null
 start "$S"
-for db in annotations accounts reports suggestions; do
-  [ -f "$S/$db.db" ] || fail "the server didn't create $db.db"
-done
-"$BIN" users --accounts-db "$S/accounts.db" set drill-admin@example.com crag_admin >/dev/null
-"$BIN" users --accounts-db "$S/accounts.db" list > "$T/users-before"
+[ -f "$S/climbid.db" ] || fail "the server didn't create climbid.db"
+"$BIN" users --db "$S/climbid.db" set drill-admin@example.com crag_admin >/dev/null
+"$BIN" users --db "$S/climbid.db" list > "$T/users-before"
 grep -q drill-admin@example.com "$T/users-before" || fail "couldn't add a person"
 
 echo "-- nightly backup and off-site copy, taken while the server runs"
@@ -65,7 +63,7 @@ cp "$HERE/offsite.sh" "$T/offsite"
 PATH="$T/stub:$PATH" CLIMBID_ENGINE_SRV="$S" CLIMBID_ENGINE_BIN="$BIN" CLIMBID_ENGINE_OFFSITE="$T/offsite" \
   OFFSITE_RECIPIENTS="$T/recipients" OFFSITE_BUCKET=drill OFFSITE_ENDPOINT=https://s3.example.com \
   OFFSITE_KEY_ID=id OFFSITE_SECRET=secret OFFSITE_PHOTOS_NOW=1 sh "$HERE/backup.sh" >/dev/null
-"$BIN" annotations export "$S/annotations.db" "$T/export-before" >/dev/null
+"$BIN" annotations export "$S/climbid.db" "$T/export-before" >/dev/null
 stop
 DATA=$(ls "$T"/bucket/drill/data/data-*.tar.gz.age)
 PHOTOS=$(ls "$T"/bucket/drill/photos/photos-*.tar.age)
@@ -83,20 +81,18 @@ fi
 echo "-- restore the encrypted off-site copy into an empty folder"
 R="$T/restored"
 CLIMBID_ENGINE_BIN="$BIN" "$HERE/restore.sh" -i "$T/key.txt" "$R" "$DATA" "$PHOTOS" >/dev/null
-for db in annotations accounts reports suggestions; do
-  [ -f "$R/$db.db" ] || fail "restore is missing $db.db"
-done
+[ -f "$R/climbid.db" ] || fail "restore is missing climbid.db"
 [ -e "$R/databases" ] && fail "databases/ folder left behind"
 [ -e "$R/pack.db" ] && fail "pack.db came back (it isn't backed up)"
 
 echo "-- the server starts on the restored data, with the same annotations and people"
 start "$R"
-"$BIN" users --accounts-db "$R/accounts.db" list > "$T/users-after"
+"$BIN" users --db "$R/climbid.db" list > "$T/users-after"
 diff "$T/users-before" "$T/users-after" >/dev/null || fail "people differ after restore: $(diff "$T/users-before" "$T/users-after")"
-"$BIN" annotations export "$R/annotations.db" "$T/export-after" >/dev/null
+"$BIN" annotations export "$R/climbid.db" "$T/export-after" >/dev/null
 diff -r "$T/export-before" "$T/export-after" >/dev/null || fail "annotations differ after restore"
 grep -q 'Birch Tree Crack' "$T"/export-after/*.json || fail "restored annotations lost their lines"
-"$BIN" check "$R/annotations.db" >/dev/null || fail "restored annotations don't pass check"
+"$BIN" check "$R/climbid.db" >/dev/null || fail "restored annotations don't pass check"
 stop
 
 echo "-- a damaged database is caught by restore"

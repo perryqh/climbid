@@ -176,12 +176,13 @@ fn now_unix() -> i64 {
 
 impl Suggestions {
     pub fn open(db: &std::path::Path, photos: Option<PathBuf>) -> Result<Self> {
-        let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
+        // In the one database file, so people are `users(id)`.
+        let conn = climbid_engine_topo::db::open(db)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS suggestions (
                id           TEXT PRIMARY KEY,
                created_unix INTEGER NOT NULL,
-               suggester    TEXT NOT NULL,
+               suggester    INTEGER NOT NULL REFERENCES users(id),
                request_id   TEXT NOT NULL,
                answer       TEXT NOT NULL,
                area_uuid    TEXT,
@@ -191,39 +192,23 @@ impl Suggestions {
                lines        TEXT NOT NULL,
                state        TEXT NOT NULL,
                decided_unix INTEGER,
-               decided_by   TEXT
-             );",
-        )?;
-        // Added later: which lines the climber drew or changed (JSON list).
-        let has_edited = conn
-            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'edited'")?
-            .exists([])?;
-        if !has_edited {
-            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN edited TEXT;")?;
-        }
-        // Added later: why it was sent (`new_view`), when the page said.
-        let has_reason = conn
-            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'reason'")?
-            .exists([])?;
-        if !has_reason {
-            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN reason TEXT;")?;
-        }
-        // Added later: how each line was made (JSON object), when the page said.
-        let has_methods = conn
-            .prepare("SELECT 1 FROM pragma_table_info('suggestions') WHERE name = 'methods'")?
-            .exists([])?;
-        if !has_methods {
-            conn.execute_batch("ALTER TABLE suggestions ADD COLUMN methods TEXT;")?;
-        }
-        // Added later: each climber's licence for the lines they sent with a
-        // photo, kept after the suggestion is decided.
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS licence_grants (
+               decided_by   INTEGER REFERENCES users(id),
+               -- Which lines the climber drew or changed (JSON list).
+               edited       TEXT,
+               -- Why it was sent (`new_view`), when the page said.
+               reason       TEXT,
+               -- How each line was made (JSON object), when the page said.
+               methods      TEXT
+             );
+             CREATE INDEX IF NOT EXISTS suggestions_suggester ON suggestions(suggester);
+             -- Each climber's licence for the lines they sent with a photo, kept
+             -- after the suggestion is decided.
+             CREATE TABLE IF NOT EXISTS licence_grants (
                photo_id   TEXT NOT NULL,
-               email      TEXT NOT NULL,
+               user_id    INTEGER NOT NULL REFERENCES users(id),
                licence    TEXT NOT NULL,
                at_unix    INTEGER NOT NULL,
-               PRIMARY KEY (photo_id, email)
+               PRIMARY KEY (photo_id, user_id)
              );",
         )?;
         // A claim left behind by a restart mid-approval: waiting again. Applying
@@ -266,7 +251,8 @@ impl Suggestions {
             return Ok(Added::Again);
         }
         let waiting: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM suggestions WHERE suggester = ?1 AND state = 'pending'",
+            "SELECT COUNT(*) FROM suggestions \
+             WHERE suggester = (SELECT id FROM users WHERE email = ?1) AND state = 'pending'",
             [&s.suggester],
             |r| r.get(0),
         )?;
@@ -283,7 +269,8 @@ impl Suggestions {
             "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
                                       capture, width, height, lines, state, edited, reason,
                                       methods)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13)",
+             VALUES (?1, ?2, (SELECT id FROM users WHERE email = ?3), ?4, ?5, ?6, ?7, ?8, ?9,
+                     ?10, 'pending', ?11, ?12, ?13)",
             params![
                 s.id,
                 s.created_unix,
@@ -309,12 +296,17 @@ impl Suggestions {
     pub fn list(&self, all: bool) -> Result<Vec<Suggestion>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, created_unix, suggester, request_id, answer, area_uuid, width, height,
-                    lines, state, decided_unix, decided_by, capture, edited, reason, methods
-             FROM suggestions WHERE ?1 OR state = 'pending'
-             ORDER BY created_unix DESC, rowid DESC LIMIT 200",
+            "SELECT s.id, s.created_unix, COALESCE(u.email, ?2), s.request_id, s.answer,
+                    s.area_uuid, s.width, s.height, s.lines, s.state, s.decided_unix,
+                    CASE WHEN s.decided_by IS NULL THEN NULL ELSE COALESCE(d.email, ?2) END,
+                    s.capture, s.edited, s.reason, s.methods
+             FROM suggestions s
+             JOIN users u ON u.id = s.suggester
+             LEFT JOIN users d ON d.id = s.decided_by
+             WHERE ?1 OR s.state = 'pending'
+             ORDER BY s.created_unix DESC, s.rowid DESC LIMIT 200",
         )?;
-        let rows = stmt.query_map([all], |r| {
+        let rows = stmt.query_map(params![all, crate::auth::DELETED_ACCOUNT], |r| {
             let lines: String = r.get(8)?;
             let capture: String = r.get(12)?;
             let edited: Option<String> = r.get(13)?;
@@ -355,8 +347,9 @@ impl Suggestions {
         let row: Option<Row> = self
             .conn()
             .query_row(
-                "SELECT capture, lines, edited, suggester, methods FROM suggestions
-                 WHERE id = ?1 AND state IN ('pending', 'applying')",
+                "SELECT s.capture, s.lines, s.edited, u.email, s.methods FROM suggestions s
+                 JOIN users u ON u.id = s.suggester
+                 WHERE s.id = ?1 AND s.state IN ('pending', 'applying')",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -396,14 +389,19 @@ impl Suggestions {
         }
     }
 
-    /// "Delete my data" for `email`: deletes its pending suggestions and their
-    /// photos, and takes its address off decided ones (an approved one's photo
-    /// and lines are a reference photo now). Returns how many pending went.
+    /// "Delete my data" for `email`: deletes its pending suggestions, their
+    /// photos and the licence grants for them. Decided ones stay (an approved
+    /// one's photo and lines are a reference photo now), as do the grants for
+    /// lines in use (given for good); they stop naming the person when the
+    /// account's users row is retired. Returns how many pending went.
     pub fn forget(&self, email: &str) -> Result<usize> {
-        let conn = self.conn();
+        let mut conn = self.conn();
+        let Some(user) = climbid_engine_topo::db::find_user(&conn, email)? else {
+            return Ok(0);
+        };
         let pending: Vec<String> = conn
             .prepare("SELECT id FROM suggestions WHERE suggester = ?1 AND state = 'pending'")?
-            .query_map([email], |r| r.get(0))?
+            .query_map([user], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in &pending {
             if let Some(path) = self.photo_path(id) {
@@ -416,36 +414,30 @@ impl Suggestions {
                 }
             }
         }
-        conn.execute(
-            "DELETE FROM suggestions WHERE suggester = ?1 AND state = 'pending'",
-            [email],
-        )?;
-        conn.execute(
-            "UPDATE suggestions SET suggester = ?2 WHERE suggester = ?1",
-            params![email, crate::auth::DELETED_ACCOUNT],
-        )?;
-        // A grant for lines still in use stays (it was given for good); it
-        // just no longer names them. One for a deleted pending photo goes.
+        let tx = conn.transaction()?;
         for id in &pending {
-            conn.execute(
-                "DELETE FROM licence_grants WHERE photo_id = ?1 AND email = ?2",
-                params![id, email],
+            tx.execute(
+                "DELETE FROM licence_grants WHERE photo_id = ?1 AND user_id = ?2",
+                params![id, user],
             )?;
         }
-        conn.execute(
-            "UPDATE OR REPLACE licence_grants SET email = ?2 WHERE email = ?1",
-            params![email, crate::auth::DELETED_ACCOUNT],
+        tx.execute(
+            "DELETE FROM suggestions WHERE suggester = ?1 AND state = 'pending'",
+            [user],
         )?;
+        tx.commit()?;
         Ok(pending.len())
     }
 
     /// Records `email`'s grant of `licence` for the lines sent with photo `id`.
     /// A retry of the same photo keeps the first grant's time.
     pub fn grant(&self, id: &str, email: &str, licence: &str) -> Result<()> {
-        self.conn().execute(
-            "INSERT OR IGNORE INTO licence_grants (photo_id, email, licence, at_unix)
+        let conn = self.conn();
+        let user = climbid_engine_topo::db::user_id(&conn, email)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO licence_grants (photo_id, user_id, licence, at_unix)
              VALUES (?1, ?2, ?3, ?4)",
-            params![id, email, licence, now_unix()],
+            params![id, user, licence, now_unix()],
         )?;
         Ok(())
     }
@@ -454,10 +446,13 @@ impl Suggestions {
     pub fn grants(&self, id: &str) -> Result<Vec<(String, String)>> {
         let conn = self.conn();
         let mut q = conn.prepare(
-            "SELECT email, licence FROM licence_grants WHERE photo_id = ?1 ORDER BY email",
+            "SELECT COALESCE(u.email, ?2), g.licence FROM licence_grants g
+             JOIN users u ON u.id = g.user_id WHERE g.photo_id = ?1 ORDER BY 1",
         )?;
         let rows = q
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![id, crate::auth::DELETED_ACCOUNT], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
@@ -468,7 +463,8 @@ impl Suggestions {
     /// or, if applying failed, [`Self::release`].
     pub(crate) fn claim(&self, id: &str, by: &str) -> Result<bool> {
         let n = self.conn().execute(
-            "UPDATE suggestions SET state = 'applying', decided_by = ?2
+            "UPDATE suggestions SET state = 'applying',
+                    decided_by = (SELECT id FROM users WHERE email = ?2)
              WHERE id = ?1 AND state = 'pending'",
             params![id, by],
         )?;
@@ -506,7 +502,8 @@ impl Suggestions {
     /// Records the decision and deletes the pending photo.
     fn decide_from(&self, id: &str, by: &str, state: &str, from: &str) -> Result<bool> {
         let n = self.conn().execute(
-            "UPDATE suggestions SET state = ?2, decided_unix = ?3, decided_by = ?4
+            "UPDATE suggestions SET state = ?2, decided_unix = ?3,
+                    decided_by = (SELECT id FROM users WHERE email = ?4)
              WHERE id = ?1 AND state = ?5",
             params![id, state, now_unix(), by, from],
         )?;
@@ -1546,6 +1543,21 @@ async fn reject(
 mod tests {
     use super::*;
 
+    /// Opens the store with the people these tests act as in its users table.
+    fn open_with_people(db: &std::path::Path, photos: Option<PathBuf>) -> Suggestions {
+        let s = Suggestions::open(db, photos).unwrap();
+        for e in [
+            "crag@example.com",
+            "friend@example.com",
+            "one@example.com",
+            "other@example.com",
+            "two@example.com",
+        ] {
+            climbid_engine_topo::db::add_test_user(&s.conn(), e).unwrap();
+        }
+        s
+    }
+
     fn suggestion(id: &str) -> Suggestion {
         Suggestion {
             id: id.into(),
@@ -1580,7 +1592,7 @@ mod tests {
     fn an_account_may_have_twenty_waiting_and_a_decision_frees_a_place() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
-        let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
+        let s = open_with_people(&dir.path().join("s.db"), Some(photos.clone()));
         for i in 0..MAX_PENDING_PER_ACCOUNT {
             assert_eq!(
                 s.add(&suggestion(&format!("s{i}")), &capture(), b"\xFF\xD8\xFFa")
@@ -1625,7 +1637,7 @@ mod tests {
     fn stores_lists_and_deletes_the_photo_once_decided() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
-        let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
+        let s = open_with_people(&dir.path().join("s.db"), Some(photos.clone()));
         assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
                 .unwrap(),
@@ -1666,37 +1678,20 @@ mod tests {
     #[test]
     fn without_a_keep_folder_nothing_pending_is_stored() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Suggestions::open(&dir.path().join("s.db"), None).unwrap();
+        let s = open_with_people(&dir.path().join("s.db"), None);
         assert!(!s.keeps_photos());
         assert!(s.add(&suggestion("a"), &capture(), b"x").is_err());
         assert!(s.list(true).unwrap().is_empty());
     }
 
     #[test]
-    fn a_new_view_keeps_its_reason_and_a_database_from_before_reasons_opens() {
+    fn a_new_view_keeps_its_reason_and_others_have_none() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("s.db");
         let photos = dir.path().join("p");
-        // The table as it was once edits were recorded, before reasons.
-        {
-            let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE suggestions (
-                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
-                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
-                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
-                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
-                   decided_unix INTEGER, decided_by TEXT, edited TEXT);",
-            )
+        let s = open_with_people(&db, Some(photos.clone()));
+        s.add(&suggestion("old"), &capture(), b"\xFF\xD8\xFFo")
             .unwrap();
-            conn.execute(
-                "INSERT INTO suggestions VALUES ('old', 100, 'friend@example.com', 'r1',
-                 'match', NULL, ?1, 64, 48, '[]', 'pending', NULL, NULL, '[]')",
-                [serde_json::to_string(&capture()).unwrap()],
-            )
-            .unwrap();
-        }
-        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
         let mut offered = suggestion("offered");
         offered.answer = "match".into();
         offered.reason = Some("new_view".into());
@@ -1729,7 +1724,7 @@ mod tests {
         assert!(by_id("old").get("reason").is_none());
         drop(s);
         // Opening again doesn't add the column twice or lose the reason.
-        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        let s = open_with_people(&db, Some(photos));
         assert_eq!(reason(&s, "offered").as_deref(), Some("new_view"));
         let columns: i64 = s
             .conn()
@@ -1743,107 +1738,10 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_before_edits_were_recorded_opens_and_keeps_its_suggestions() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("s.db");
-        let photos = dir.path().join("p");
-        // The table as the first version made it, with one suggestion waiting
-        // and one decided.
-        {
-            let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE suggestions (
-                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
-                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
-                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
-                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
-                   decided_unix INTEGER, decided_by TEXT);",
-            )
-            .unwrap();
-            let lines = r#"[{"climb_uuid": "local:old-crack", "climb_name": "Old Crack",
-                             "points": [[0.2, 0.9], [0.3, 0.2]]}]"#;
-            for (id, state, by) in [
-                ("old", "pending", None),
-                ("done", "approved", Some("crag@example.com")),
-            ] {
-                conn.execute(
-                    "INSERT INTO suggestions VALUES (?1, 100, 'friend@example.com', 'r1',
-                     'no_match', NULL, ?2, 64, 48, ?3, ?4, NULL, ?5)",
-                    params![
-                        id,
-                        serde_json::to_string(&capture()).unwrap(),
-                        lines,
-                        state,
-                        by
-                    ],
-                )
-                .unwrap();
-            }
-        }
-        std::fs::create_dir_all(&photos).unwrap();
-        std::fs::write(photos.join("old.jpg"), b"\xFF\xD8\xFFo").unwrap();
-
-        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
-        // Old suggestions read back whole, with no record of edits: every line counts.
-        let all = s.list(true).unwrap();
-        assert_eq!(all.len(), 2);
-        for x in &all {
-            assert_eq!(x.edited, None, "{}", x.id);
-            assert_eq!(x.lines.len(), 1);
-            assert_eq!(x.lines[0].climb_name, "Old Crack");
-        }
-        let old = s.pending("old").unwrap().unwrap();
-        assert_eq!(old.edited, None);
-        assert_eq!(old.lines.len(), 1);
-        assert_eq!(old.suggester, "friend@example.com");
-        assert_eq!(
-            s.photo("old").unwrap().as_deref(),
-            Some(&b"\xFF\xD8\xFFo"[..])
-        );
-        // New ones record their edits, an empty list included.
-        let mut new = suggestion("new");
-        new.edited = Some(vec!["local:old-crack".into()]);
-        assert_eq!(
-            s.add(&new, &capture(), b"\xFF\xD8\xFFn").unwrap(),
-            Added::New
-        );
-        assert_eq!(
-            s.add(&suggestion("none"), &capture(), b"\xFF\xD8\xFFe")
-                .unwrap(),
-            Added::New
-        );
-        assert_eq!(
-            s.pending("new").unwrap().unwrap().edited,
-            Some(vec!["local:old-crack".to_string()])
-        );
-        assert_eq!(s.pending("none").unwrap().unwrap().edited, Some(vec![]));
-        // Deciding an old one still works.
-        assert!(s.claim("old", "crag@example.com").unwrap());
-        assert!(s.approved("old", "crag@example.com").unwrap());
-        assert!(!photos.join("old.jpg").exists());
-        drop(s);
-
-        // Opening again doesn't add the column twice or lose anything.
-        let s = Suggestions::open(&db, Some(photos)).unwrap();
-        let mut ids: Vec<String> = s.list(true).unwrap().into_iter().map(|x| x.id).collect();
-        ids.sort();
-        assert_eq!(ids, ["done", "new", "none", "old"]);
-        let columns: i64 = s
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'edited'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(columns, 1);
-    }
-
-    #[test]
     fn a_claimed_suggestion_cant_be_claimed_or_rejected_until_released() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
-        let s = Suggestions::open(&dir.path().join("s.db"), Some(photos.clone())).unwrap();
+        let s = open_with_people(&dir.path().join("s.db"), Some(photos.clone()));
         assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
                 .unwrap(),
@@ -1889,7 +1787,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("s.db");
         let photos = dir.path().join("p");
-        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
+        let s = open_with_people(&db, Some(photos.clone()));
         assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
                 .unwrap(),
@@ -1904,7 +1802,7 @@ mod tests {
         assert!(s.reject("b", "one@example.com").unwrap());
         drop(s);
 
-        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        let s = open_with_people(&db, Some(photos));
         let all = s.list(true).unwrap();
         let state = |id: &str| all.iter().find(|x| x.id == id).unwrap().state.clone();
         assert_eq!(state("a"), "pending");
@@ -1916,7 +1814,7 @@ mod tests {
     #[test]
     fn dropping_a_claim_without_keeping_it_releases_it() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Suggestions::open(&dir.path().join("s.db"), Some(dir.path().join("p"))).unwrap();
+        let s = open_with_people(&dir.path().join("s.db"), Some(dir.path().join("p")));
         assert_eq!(
             s.add(&suggestion("a"), &capture(), b"\xFF\xD8\xFFa")
                 .unwrap(),
@@ -1956,9 +1854,9 @@ mod tests {
     }
 
     #[test]
-    fn deleting_my_data_drops_grants_for_waiting_photos_and_unnames_the_rest() {
+    fn deleting_my_data_drops_waiting_photos_and_their_grants_and_retiring_unnames_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Suggestions::open(&dir.path().join("s.db"), Some(dir.path().join("p"))).unwrap();
+        let s = open_with_people(&dir.path().join("s.db"), Some(dir.path().join("p")));
         for id in ["a", "b"] {
             assert_eq!(
                 s.add(&suggestion(id), &capture(), b"\xFF\xD8\xFFa")
@@ -1977,38 +1875,35 @@ mod tests {
         assert_eq!(s.forget("friend@example.com").unwrap(), 1);
         let pair = |e: &str| (e.to_string(), LICENCE_VERSION.to_string());
         assert_eq!(s.grants("a").unwrap(), vec![pair("other@example.com")]);
-        // The approved photo's lines are in use, so the grant stays, unnamed.
+        // The approved photo's lines are in use, so the grant stays. It names
+        // them only until their users row is retired, the last step of the delete.
+        assert_eq!(s.grants("b").unwrap(), vec![pair("friend@example.com")]);
+        s.conn()
+            .execute(
+                "UPDATE users SET email = NULL, role = 'retired' WHERE email = 'friend@example.com'",
+                [],
+            )
+            .unwrap();
         assert_eq!(
             s.grants("b").unwrap(),
             vec![pair(crate::auth::DELETED_ACCOUNT)]
         );
+        let kept = s.list(true).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].suggester, crate::auth::DELETED_ACCOUNT);
+        assert_eq!(kept[0].decided_by.as_deref(), Some("crag@example.com"));
+        // Nobody to forget: nothing happens.
+        assert_eq!(s.forget("friend@example.com").unwrap(), 0);
     }
 
     #[test]
-    fn line_methods_wait_with_the_suggestion_and_old_rows_have_none() {
+    fn line_methods_wait_with_the_suggestion_and_others_have_none() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("s.db");
         let photos = dir.path().join("p");
-        // The table as it was before methods (edited and reason, no methods).
-        {
-            let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE suggestions (
-                   id TEXT PRIMARY KEY, created_unix INTEGER NOT NULL,
-                   suggester TEXT NOT NULL, request_id TEXT NOT NULL, answer TEXT NOT NULL,
-                   area_uuid TEXT, capture TEXT NOT NULL, width INTEGER NOT NULL,
-                   height INTEGER NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
-                   decided_unix INTEGER, decided_by TEXT, edited TEXT, reason TEXT);",
-            )
+        let s = open_with_people(&db, Some(photos.clone()));
+        s.add(&suggestion("old"), &capture(), b"\xFF\xD8\xFFo")
             .unwrap();
-            conn.execute(
-                "INSERT INTO suggestions VALUES ('old', 100, 'friend@example.com', 'r1',
-                 'match', NULL, ?1, 64, 48, '[]', 'pending', NULL, NULL, '[]', NULL)",
-                [serde_json::to_string(&capture()).unwrap()],
-            )
-            .unwrap();
-        }
-        let s = Suggestions::open(&db, Some(photos.clone())).unwrap();
         let mut with = suggestion("with");
         with.methods = [("local:left-crack".to_string(), "snapped".to_string())].into();
         s.add(&with, &capture(), b"\xFF\xD8\xFFm").unwrap();
@@ -2045,7 +1940,7 @@ mod tests {
         assert_eq!(raw, None);
         drop(s);
         // Opening again doesn't add the column twice.
-        let s = Suggestions::open(&db, Some(photos)).unwrap();
+        let s = open_with_people(&db, Some(photos));
         assert_eq!(s.pending("with").unwrap().unwrap().methods, with.methods);
     }
 }

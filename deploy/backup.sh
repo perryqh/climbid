@@ -2,8 +2,9 @@
 # Installed on the Droplet as /usr/local/sbin/climbid-engine-backup and run nightly
 # by climbid-engine-backup.timer. Copies the small data into
 # /srv/climbid-engine/backups and keeps 14 nights:
-#   - a consistent copy of each SQLite database in /srv/climbid-engine (annotations,
-#     accounts, reports, suggestions, metrics; not pack.db, which climbid-data rebuilds),
+#   - a consistent copy of each SQLite database in /srv/climbid-engine (climbid.db,
+#     and the older separate files it was merged from while they're still there;
+#     not pack.db, which climbid-data rebuilds),
 #     taken with `climbid-engine backup-db` so a write in progress can't tear it;
 #   - the inventory.json files of the reference photos and web captures, and the
 #     old annotations folder while it's still there.

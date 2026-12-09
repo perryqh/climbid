@@ -13,7 +13,7 @@ S="$T/srv"
 mkdir -p "$S/photos/files/photos" "$S/captures/photos" "$T/stub" "$T/tmp"
 echo '{}' > "$S/photos/inventory.json"; echo jpeg > "$S/photos/files/photos/a.jpg"
 echo jpeg > "$S/captures/photos/web_1.jpg"
-echo "server v2" > "$S/annotations.db"
+echo "server v2" > "$S/climbid.db"
 
 cat > "$T/stub/ssh" <<'EOF'
 #!/usr/bin/env bash
@@ -46,7 +46,7 @@ run "$T/mac/annotations.db" >/dev/null
 [ -e "$T/mac/annotations.db.tmp" ] && fail "temp file left behind"
 
 echo "-- a second pull replaces the copy again"
-echo "server v3" > "$S/annotations.db"
+echo "server v3" > "$S/climbid.db"
 run "$T/mac/annotations.db" >/dev/null
 [ "$(cat "$T/mac/annotations.db")" = "server v3" ] || fail "second pull"
 [ "$(cat "$T/mac/annotations.db.prev")" = "server v2" ] || fail "second pull's .prev"
@@ -58,7 +58,7 @@ if run "$T/mac/old.db" 2>/dev/null; then fail "pulled over a folder"; fi
 if run "$T/mac/annotations" 2>/dev/null; then fail "took a path that isn't a .db"; fi
 
 echo "-- a failed snapshot changes nothing here"
-rm "$S/annotations.db"
+rm "$S/climbid.db"
 if run "$T/mac/annotations.db" 2>/dev/null; then fail "pull passed without a database"; fi
 [ "$(cat "$T/mac/annotations.db")" = "server v3" ] || fail "local copy changed after a failure"
 

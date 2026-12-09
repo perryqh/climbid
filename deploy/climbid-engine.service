@@ -11,7 +11,8 @@ EnvironmentFile=-/etc/climbid-engine/web.env
 EnvironmentFile=-/etc/climbid-engine/mail.env
 ExecStart=/usr/local/bin/climbid-engine serve \
   --photos /srv/climbid-engine/photos \
-  --annotations /srv/climbid-engine/annotations.db \
+  --db /srv/climbid-engine/climbid.db \
+  --merge-from /srv/climbid-engine \
   --import-annotations /srv/climbid-engine/annotations \
   --cache /srv/climbid-engine/cache \
   --api-keys-file /etc/climbid-engine/api-keys \
@@ -19,7 +20,6 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --keep-dir /srv/climbid-engine/kept \
   --captures /srv/climbid-engine/captures \
   --max-inflight 1 \
-  --accounts-db /srv/climbid-engine/accounts.db \
   --pack /srv/climbid-engine/pack.db \
   --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS $MAIL_ARGS
 Restart=on-failure
