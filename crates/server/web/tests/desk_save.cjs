@@ -316,7 +316,10 @@ const tests = {
     await page.waitForFunction(() => /saving/.test(document.querySelector('nav#photos .photo:not(.current) .save-mark')?.textContent || '')
       || /queued/.test(document.querySelector('nav#photos .photo:not(.current) .save-mark')?.textContent || ''));
     await page.waitForFunction(() => document.querySelector('nav#photos .photo.current .save-mark')?.textContent === ' ✓ saved');
-    assert.equal(await page.textContent('nav#photos .photo:has-text("Pine Wall") .save-mark'), ' saving…');
+    // Pine Wall goes from queued to saving once the open photo's save (and the
+    // photo-list refresh after it) is done; wait for it rather than read it at once.
+    await page.waitForFunction(() => [...document.querySelectorAll('nav#photos .photo')]
+      .find((b) => b.textContent.includes('Pine Wall'))?.querySelector('.save-mark')?.textContent === ' saving…');
     release();
     await waitStatus(page, /Saved 2 photos/);
     assert.equal(await page.textContent('nav#photos .photo:has-text("Pine Wall") .save-mark'), ' ✓ saved');
