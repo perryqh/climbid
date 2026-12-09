@@ -18,7 +18,7 @@
 #
 # What install does, all idempotent:
 # - apt packages CI needs: compilers, cmake, git, age, caddy (service disabled:
-#   CI only validates Caddyfiles), rsync, python3, jq, gh, podman.
+#   CI only validates Caddyfiles), rsync, python3 (with venv, for the nightly rock pieces job), jq, gh, podman.
 # - Node.js 22 from nodejs.org (checksum verified) into /opt/node.
 # - A locked user, climbid-ci (no password, no sudo, no SSH login), that owns
 #   rustup, cargo, the runner and its work folder. Jobs run as that user.
@@ -151,7 +151,7 @@ install_packages() {
   run env DEBIAN_FRONTEND=noninteractive apt-get update -q
   run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
     build-essential cmake pkg-config git curl ca-certificates jq xz-utils \
-    age caddy rsync python3 tar openssh-client gh podman uidmap
+    age caddy rsync python3 python3-venv tar openssh-client gh podman uidmap
   # CI only runs `caddy validate`; nothing should listen on 80/443 here.
   run systemctl disable --now caddy
 }
