@@ -93,6 +93,8 @@ const ORIGIN_METHOD: &str = "ALTER TABLE line_origins ADD COLUMN method TEXT";
 /// which help saves time and which gets lines wrong:
 /// - `hand`: tapped point by point on the desk or the suggest page.
 /// - `snapped`: drawn by hand with at least one point snapped onto another line.
+/// - `traced`: drawn by hand with at least one segment bent along a crack or edge
+///   by the desk's Follow rock.
 /// - `named_by_order`: drawn by hand, its climb picked by left-to-right order.
 /// - `manual_aligned`: carried from another photo through points a person matched.
 /// - `carried`: carried from another photo by the matcher.
@@ -100,6 +102,7 @@ const ORIGIN_METHOD: &str = "ALTER TABLE line_origins ADD COLUMN method TEXT";
 pub const LINE_METHODS: &[&str] = &[
     "hand",
     "snapped",
+    "traced",
     "named_by_order",
     "manual_aligned",
     "carried",
@@ -108,7 +111,13 @@ pub const LINE_METHODS: &[&str] = &[
 
 /// The methods a page may claim for a line it sends. `carried` and `guess` are
 /// only ever set by the server, from what it did itself.
-pub const CLIENT_LINE_METHODS: &[&str] = &["hand", "snapped", "named_by_order", "manual_aligned"];
+pub const CLIENT_LINE_METHODS: &[&str] = &[
+    "hand",
+    "snapped",
+    "traced",
+    "named_by_order",
+    "manual_aligned",
+];
 
 /// Notes about a photo, typed or spoken at the crag or on the desk, so it's
 /// clear later which rock it shows. Added after schema version 1 without a

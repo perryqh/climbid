@@ -338,8 +338,8 @@ const tests = {
     await page.waitForFunction(() => /saving/.test(document.querySelector('nav#photos .photo:not(.current) .save-mark')?.textContent || '')
       || /queued/.test(document.querySelector('nav#photos .photo:not(.current) .save-mark')?.textContent || ''));
     await page.waitForFunction(() => document.querySelector('nav#photos .photo.current .save-mark')?.textContent === ' ✓ saved');
-    // Pine Wall goes once the open photo's save has finished (it may still read
-    // "queued" for a moment while that save wraps up).
+    // Pine Wall goes from queued to saving once the open photo's save (and the
+    // photo-list refresh after it) is done; wait for it rather than read it at once.
     await page.waitForFunction(() => [...document.querySelectorAll('nav#photos .photo')]
       .find((b) => b.textContent.includes('Pine Wall'))?.querySelector('.save-mark')?.textContent === ' saving…');
     release();

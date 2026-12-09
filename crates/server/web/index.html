@@ -37,6 +37,7 @@
     <div id="tools" hidden>
       <button id="tool-done" title="Finish the line (Enter)">Done</button>
       <button id="tool-delete" title="Remove the selected point (Delete)">Delete point</button>
+      <button id="tool-follow" aria-pressed="false" title="Follow rock: new segments follow the crack or edge between your taps (R)">Follow</button>
       <button id="tool-hidden" data-tool="hidden" title="Then tap a segment to mark it hidden or visible">Hidden</button>
       <button data-tool="bolt" title="Then tap where the bolt is (B)">Bolt</button>
       <button data-tool="anchor" title="Then tap where the anchor is (A)">Anchor</button>
@@ -47,6 +48,7 @@
     <div id="next-bar" hidden role="status">
       <span>Next: <strong id="next-name"></strong> <small id="next-grade"></small></span>
       <button id="next-skip" title="Offer the climb after this one (N)">Skip</button>
+      <button id="next-order" hidden title="Name the unnamed lines by their left-to-right order (O)">Name by order</button>
       <button id="next-stop" title="Stop walking the climbs (Esc)">Stop</button>
     </div>
     <div id="hint"></div>
@@ -66,7 +68,25 @@
       <button id="delete-photo" class="danger" title="Take it off the desk and out of Identify. It can be restored.">Delete photo</button>
     </div>
     <p id="suggest-done" role="status" hidden></p>
+    <div id="order" hidden>
+      <h2>Name lines by order</h2>
+      <p class="muted">Lines left to right, paired with the climbs left to right. Shift if the first line is not the first climb.</p>
+      <label>Names from <select id="order-source"></select></label>
+      <ol id="order-pairs"></ol>
+      <div class="row">
+        <button id="order-left" title="Pair each line with the climb to the left">◀ Shift</button>
+        <button id="order-right" title="Pair each line with the climb to the right">Shift ▶</button>
+      </div>
+      <div class="row">
+        <button id="order-apply" class="primary">Name lines</button>
+        <button id="order-cancel">Cancel</button>
+      </div>
+    </div>
     <h2>Lines on this photo</h2>
+    <div class="row">
+      <button id="unnamed-new" title="Draw lines first and name them afterwards (U)">New unnamed line</button>
+      <button id="name-order" hidden title="Name the unnamed lines by their left-to-right order (O)">Name by order</button>
+    </div>
     <button id="confirm-guesses" type="button" hidden></button>
     <ol id="lines"></ol>
     <p id="lines-removed" hidden></p>
@@ -149,8 +169,11 @@
     <tr><td>Drag a point</td><td>move it (snaps to other lines' points)</td></tr>
     <tr><td>Delete / Backspace</td><td>remove the selected point</td></tr>
     <tr><td>Enter / Esc</td><td>finish the line; after a drawn line, the next climb with no line is offered (Esc again stops)</td></tr>
+    <tr><td>U</td><td>new unnamed line: draw lines first, name them later</td></tr>
+    <tr><td>O</td><td>name the unnamed lines by left-to-right order</td></tr>
     <tr><td>N</td><td>skip the offered climb, or start offering climbs with no line, left to right</td></tr>
     <tr><td>B A L P C</td><td>bolt, anchor, belay, piton, crux marker at the cursor</td></tr>
+    <tr><td>R</td><td>Follow rock on or off: each new segment follows the crack or edge between your taps (Ctrl+Z straightens it)</td></tr>
     <tr><td>M</td><td>rock mask mode on or off</td></tr>
     <tr><td>Wheel, pinch</td><td>zoom</td></tr>
     <tr><td>Tap (finger or pen)</td><td>add or insert a point, like a click</td></tr>
