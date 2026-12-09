@@ -60,6 +60,9 @@ const SW_JS: &str = include_str!("../web/app/sw.js");
 const MANIFEST: &str = include_str!("../web/app/manifest.webmanifest");
 const ICON_192: &[u8] = include_bytes!("../web/app/icons/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../web/app/icons/icon-512.png");
+/// The landing page's How it works phone: a real photo of Pedestal Buttress,
+/// 540x720, with no metadata.
+const PEDESTAL_WEBP: &[u8] = include_bytes!("../web/app/pedestal-buttress.webp");
 
 /// Pages may load Google's sign-in script and frame, and nothing else off-site.
 const CSP: &str = "default-src 'self'; \
@@ -173,8 +176,18 @@ pub fn routes() -> Router<Arc<Server>> {
             "/manifest.webmanifest",
             get(|s| asset(s, "application/manifest+json", MANIFEST)),
         )
-        .route("/web/icon-192.png", get(|s| image(s, ICON_192)))
-        .route("/web/icon-512.png", get(|s| image(s, ICON_512)))
+        .route(
+            "/web/icon-192.png",
+            get(|s| image(s, "image/png", ICON_192)),
+        )
+        .route(
+            "/web/icon-512.png",
+            get(|s| image(s, "image/png", ICON_512)),
+        )
+        .route(
+            "/web/pedestal-buttress.webp",
+            get(|s| image(s, "image/webp", PEDESTAL_WEBP)),
+        )
         .route("/web/captures", post(capture))
         .route("/web/config", get(config))
         .route("/web/session", post(sign_in).delete(sign_out))
@@ -309,11 +322,15 @@ pub(crate) async fn asset(
     r
 }
 
-async fn image(State(st): State<Arc<Server>>, body: &'static [u8]) -> Response {
+async fn image(
+    State(st): State<Arc<Server>>,
+    content_type: &'static str,
+    body: &'static [u8],
+) -> Response {
     if web(&st).is_none() {
         return not_found();
     }
-    let mut r = with_headers(body.into_response(), "image/png", false);
+    let mut r = with_headers(body.into_response(), content_type, false);
     r.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=86400"),
@@ -974,6 +991,7 @@ pub(crate) mod tests {
             "/",
             "/web/landing.css",
             "/web/landing.js",
+            "/web/pedestal-buttress.webp",
             APP_HOME,
             "/identify",
             "/web/app.css",
@@ -1427,6 +1445,68 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn landing_phone_draws_the_desks_lines_on_its_photo() {
+        // How it works shows the real photo the desk drew these lines on
+        // (540x720, the photo's own 3:4), with every climb in pack.db order of
+        // its start, left to right, and the grade from pack.db.
+        let topo: serde_json::Value = serde_json::from_str(HERO_TOPO).unwrap();
+        assert_eq!(topo["photo"]["width"], 3064);
+        assert_eq!(topo["photo"]["height"], 4080);
+        let grades = [
+            ("Hourglass", "5.11c"),
+            ("Birch Tree Crack", "5.8"),
+            ("The Stretcher", "5.9+"),
+            ("Pete's Lament", "5.12a"),
+            ("The Beginning", "5.7"),
+            ("The End Of The End", "5.10b"),
+            ("The End", "5.10a"),
+            ("The Dog", "5.12a"),
+            ("Dyslexia", "5.13b/c"),
+        ];
+        let lines = topo["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), grades.len(), "every drawn climb is shown");
+        for (i, (name, grade)) in grades.iter().enumerate() {
+            let n = i + 1;
+            let row = format!(
+                "<li class=\"d-row d-l{n}\"><span class=\"d-sw c{c}\"></span><span class=\"d-name\">{name}</span> <span class=\"d-grade\">{grade}</span></li>",
+                c = i % 8 + 1
+            );
+            assert!(LANDING_HTML.contains(&row), "{row}");
+            let line = lines
+                .iter()
+                .find(|l| l["climb_name"] == *name)
+                .unwrap_or_else(|| panic!("{name} not drawn on the photo"));
+            let d: Vec<String> = line["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    let (x, y) = (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+                    format!("{} {}", (x * 540.0).round(), (y * 720.0).round())
+                })
+                .collect();
+            let d = format!("M{}", d.join("L"));
+            for class in [
+                format!("d-halo d-l{n}"),
+                format!("d-line d-l{n} c{}", i % 8 + 1),
+            ] {
+                let path = format!("<path class=\"{class}\" pathLength=\"1\" d=\"{d}\"/>");
+                assert!(LANDING_HTML.contains(&path), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn landing_phone_photo_is_small_and_carries_no_metadata() {
+        // Phones on two bars of signal load this; and no GPS or camera EXIF.
+        assert!(PEDESTAL_WEBP.len() < 100_000, "{}", PEDESTAL_WEBP.len());
+        assert_eq!(&PEDESTAL_WEBP[..4], b"RIFF");
+        assert_eq!(&PEDESTAL_WEBP[8..12], b"WEBP");
+        let has = |tag: &[u8]| PEDESTAL_WEBP.windows(4).any(|w| w == tag);
+        assert!(!has(b"EXIF") && !has(b"XMP "), "photo metadata in the webp");
+    }
+
+    #[test]
     fn landing_hero_names_the_wall_its_climbs_are_on() {
         assert!(LANDING_HTML.contains(">Pedestal Buttress</text>"));
         assert!(LANDING_HTML.contains(">Devil's Lake</text>"));
@@ -1498,6 +1578,7 @@ pub(crate) mod tests {
         for (path, ty) in [
             ("/web/landing.css", "text/css"),
             ("/web/landing.js", "text/javascript"),
+            ("/web/pedestal-buttress.webp", "image/webp"),
             ("/web/app.css", "text/css"),
             ("/web/common.js", "text/javascript"),
             ("/web/index.js", "text/javascript"),

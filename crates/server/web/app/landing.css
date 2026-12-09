@@ -10,6 +10,7 @@
   --focus: #2b5d4a;
   --shadow: 0 18px 40px rgba(28, 25, 21, 0.08);
   --loop: 16s;
+  --demo: 15s;
   --radius: 22px;
   --serif: ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
   --sans: "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
@@ -747,6 +748,218 @@ nav a:not(.btn):hover { color: var(--ink); }
   95.62%, 100% { opacity: 0; transform: scale(0.9) rotate(36deg); }
 }
 
+/* How it works: a phone takes a real photo of Pedestal Buttress, then shows
+   the wall's climbs drawn on it. The resting look (no motion, no script) is
+   the finished answer; landing.js adds .play while the phone is on screen. */
+.how-body { display: grid; gap: 1.6rem; }
+.how-demo { margin: 0; display: grid; justify-items: center; }
+.phone {
+  position: relative;
+  width: min(280px, 76vw);
+  aspect-ratio: 9 / 18.5;
+  padding: 9px;
+  border-radius: 38px;
+  background: #1c1915;
+  box-shadow: var(--shadow), 0 0 0 1px rgba(28, 25, 21, 0.25);
+}
+.screen {
+  position: relative; height: 100%; overflow: hidden;
+  border-radius: 30px; background: #f7f4ef;
+}
+.d-app { height: 100%; display: flex; flex-direction: column; }
+.d-bar {
+  flex: none; padding: 1.15rem 0.9rem 0.45rem;
+  background: var(--pine); color: #f4efe7;
+  font-weight: 700; font-size: 0.82rem; letter-spacing: -0.01em;
+}
+.d-wall {
+  flex: none; margin: 0; padding: 0.42rem 0.75rem;
+  font-size: 0.74rem; color: var(--ink-soft); white-space: nowrap;
+}
+.d-wall strong { color: var(--ink); }
+.d-photo { position: relative; flex: none; margin: 0 0.5rem; border-radius: 8px; overflow: hidden; background: #8f7a6c; }
+.d-photo img { width: 100%; height: auto; aspect-ratio: 3 / 4; }
+.d-photo svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.d-halo, .d-line { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 2; stroke-dashoffset: 0; }
+.d-halo { stroke: rgba(0, 0, 0, 0.55); stroke-width: 12; }
+.d-line { stroke-width: 7; }
+.c1 { stroke: #f97316; background: #f97316; }
+.c2 { stroke: #22d3ee; background: #22d3ee; }
+.c3 { stroke: #a3e635; background: #a3e635; }
+.c4 { stroke: #f472b6; background: #f472b6; }
+.c5 { stroke: #facc15; background: #facc15; }
+.c6 { stroke: #818cf8; background: #818cf8; }
+.c7 { stroke: #34d399; background: #34d399; }
+.c8 { stroke: #fb7185; background: #fb7185; }
+.d-scan {
+  position: absolute; left: 0; right: 0; top: 0; height: 34%;
+  background: linear-gradient(to bottom, rgba(255, 250, 246, 0), rgba(255, 250, 246, 0.42));
+  border-bottom: 2px solid #fffaf6;
+  opacity: 0; transform: translateY(-100%);
+}
+.d-pill {
+  position: absolute; left: 50%; bottom: 0.7rem; margin: 0;
+  display: flex; align-items: center; gap: 0.4rem;
+  padding: 0.32rem 0.7rem; border-radius: 999px;
+  background: rgba(28, 25, 21, 0.78); color: #fffaf6;
+  font-size: 0.72rem; white-space: nowrap;
+  opacity: 0; transform: translateX(-50%);
+}
+.d-spin {
+  width: 0.7rem; height: 0.7rem; border-radius: 50%;
+  border: 2px solid rgba(255, 250, 246, 0.35); border-top-color: #fffaf6;
+}
+.d-list { margin: 0.35rem 0 0; padding: 0 0.6rem; list-style: none; overflow: hidden; }
+.d-row {
+  display: flex; align-items: center; gap: 0.45rem;
+  padding: 0.34rem 0.15rem; border-bottom: 1px solid #e6dfd5;
+  font-size: 0.74rem; white-space: nowrap;
+}
+.d-sw { width: 0.62rem; height: 0.62rem; border-radius: 50%; flex: none; }
+.d-name { overflow: hidden; text-overflow: ellipsis; }
+.d-grade { color: var(--ink-soft); }
+
+/* The camera, over the app until the shutter. */
+.d-cam { position: absolute; inset: 0; background: #0e0d0c; opacity: 0; }
+.d-cam img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.06); }
+.d-corners {
+  position: absolute; inset: 22% 12% 30%;
+  background:
+    linear-gradient(#fffaf6, #fffaf6) top left / 22px 3px,
+    linear-gradient(#fffaf6, #fffaf6) top left / 3px 22px,
+    linear-gradient(#fffaf6, #fffaf6) top right / 22px 3px,
+    linear-gradient(#fffaf6, #fffaf6) top right / 3px 22px,
+    linear-gradient(#fffaf6, #fffaf6) bottom left / 22px 3px,
+    linear-gradient(#fffaf6, #fffaf6) bottom left / 3px 22px,
+    linear-gradient(#fffaf6, #fffaf6) bottom right / 22px 3px,
+    linear-gradient(#fffaf6, #fffaf6) bottom right / 3px 22px;
+  background-repeat: no-repeat;
+  opacity: 0.85;
+}
+.d-shutter {
+  position: absolute; left: 50%; bottom: 1.3rem; width: 3.6rem; height: 3.6rem;
+  margin-left: -1.8rem; border-radius: 50%;
+  border: 3px solid #fffaf6; display: grid; place-items: center;
+}
+.d-press { width: 2.75rem; height: 2.75rem; border-radius: 50%; background: #fffaf6; }
+.d-flash { position: absolute; inset: 0; background: #fffaf6; opacity: 0; pointer-events: none; }
+/* A thumb reaches in from the lower right and taps the shutter. */
+.d-thumb {
+  position: absolute; left: 54%; top: 84%;
+  width: 62px; height: 132px;
+  border-radius: 31px 31px 26px 26px;
+  background: linear-gradient(100deg, #e2b08c 0%, #d6a07a 55%, #b9835f 100%);
+  box-shadow: -2px 3px 10px rgba(28, 25, 21, 0.25);
+  opacity: 0; transform-origin: 50% 0;
+  transform: translate(90px, 120px) rotate(-32deg);
+}
+.d-thumb::after {
+  content: ""; position: absolute; left: 13px; top: 9px; width: 36px; height: 40px;
+  border-radius: 16px 16px 12px 12px; background: rgba(255, 236, 222, 0.45);
+}
+
+
+.d-cam     { animation: d-cam var(--demo) linear infinite; animation-name: d-cam; }
+.d-flash   { animation: d-flash var(--demo) linear infinite; animation-name: d-flash; }
+.d-thumb   { animation: d-thumb var(--demo) ease-in-out infinite; animation-name: d-thumb; }
+.d-press   { animation: d-press var(--demo) linear infinite; animation-name: d-press; }
+.d-scan    { animation: d-scan var(--demo) linear infinite; animation-name: d-scan; }
+.d-pill    { animation: d-pill var(--demo) linear infinite; animation-name: d-pill; }
+.d-spin    { animation: d-spin 0.8s linear infinite; animation-name: d-spin; }
+.d-wall    { animation: d-wall var(--demo) linear infinite; animation-name: d-wall; }
+.d-halo, .d-line { animation: d-draw var(--demo) linear infinite backwards; animation-name: d-draw; }
+.d-row     { animation: d-row var(--demo) linear infinite backwards; animation-name: d-row; }
+.d-s1      { animation: d-s1 var(--demo) linear infinite; animation-name: d-s1; }
+.d-s2      { animation: d-s2 var(--demo) linear infinite; animation-name: d-s2; }
+.d-s3      { animation: d-s3 var(--demo) linear infinite; animation-name: d-s3; }
+.d-l2 { animation-delay: 0.3s; }
+.d-l3 { animation-delay: 0.6s; }
+.d-l4 { animation-delay: 0.9s; }
+.d-l5 { animation-delay: 1.2s; }
+.d-l6 { animation-delay: 1.5s; }
+.d-l7 { animation-delay: 1.8s; }
+.d-l8 { animation-delay: 2.1s; }
+.d-l9 { animation-delay: 2.4s; }
+/* Held at the finished answer until the phone scrolls into view. */
+.how-body:not(.play) .d-cam, .how-body:not(.play) .d-flash, .how-body:not(.play) .d-thumb,
+.how-body:not(.play) .d-press, .how-body:not(.play) .d-scan, .how-body:not(.play) .d-pill,
+.how-body:not(.play) .d-spin, .how-body:not(.play) .d-wall, .how-body:not(.play) .d-halo,
+.how-body:not(.play) .d-line, .how-body:not(.play) .d-row,
+.how-body:not(.play) .d-s1, .how-body:not(.play) .d-s2, .how-body:not(.play) .d-s3 { animation: none; }
+
+/* 15s: camera 0-2.6s, shutter at 2.3s, finding the wall to 5.4s, lines from 5.6s. */
+@keyframes d-cam {
+  0%, 17% { opacity: 1; }
+  19%, 94% { opacity: 0; }
+  98%, 100% { opacity: 1; }
+}
+@keyframes d-flash {
+  0%, 15.8% { opacity: 0; }
+  16.6% { opacity: 1; }
+  21%, 100% { opacity: 0; }
+}
+@keyframes d-thumb {
+  0%, 3% { opacity: 0; transform: translate(90px, 120px) rotate(-32deg); }
+  6% { opacity: 1; }
+  12% { opacity: 1; transform: translate(-46px, -72px) rotate(-26deg); }
+  14.5% { opacity: 1; transform: translate(-46px, -72px) rotate(-26deg); }
+  15.5% { opacity: 1; transform: translate(-46px, -66px) rotate(-26deg) scale(0.97); }
+  17% { opacity: 1; transform: translate(-46px, -72px) rotate(-26deg); }
+  20.5% { opacity: 0; transform: translate(70px, 100px) rotate(-32deg); }
+  21%, 100% { opacity: 0; transform: translate(90px, 120px) rotate(-32deg); }
+}
+@keyframes d-press {
+  0%, 14.8% { transform: scale(1); }
+  15.6% { transform: scale(0.82); }
+  17%, 100% { transform: scale(1); }
+}
+@keyframes d-scan {
+  0%, 19% { opacity: 0; transform: translateY(-100%); }
+  20% { opacity: 1; }
+  27.5% { opacity: 1; transform: translateY(300%); }
+  27.6% { opacity: 0; transform: translateY(-100%); }
+  28.5% { opacity: 1; }
+  35.5% { opacity: 1; transform: translateY(300%); }
+  36%, 100% { opacity: 0; transform: translateY(300%); }
+}
+@keyframes d-pill {
+  0%, 19.5% { opacity: 0; }
+  21%, 35% { opacity: 1; }
+  37%, 100% { opacity: 0; }
+}
+@keyframes d-spin { to { transform: rotate(360deg); } }
+@keyframes d-wall {
+  0%, 35.5% { opacity: 0; }
+  37.5%, 100% { opacity: 1; }
+}
+@keyframes d-draw {
+  0%, 36.9% { opacity: 0; stroke-dashoffset: 1; }
+  37% { opacity: 1; stroke-dashoffset: 1; }
+  41.5% { opacity: 1; stroke-dashoffset: 0; }
+  92% { opacity: 1; stroke-dashoffset: 0; }
+  95%, 100% { opacity: 0; stroke-dashoffset: 0; }
+}
+@keyframes d-row {
+  0%, 38% { opacity: 0; transform: translateX(-8px); }
+  41%, 92% { opacity: 1; transform: none; }
+  95%, 100% { opacity: 0; transform: none; }
+}
+@keyframes d-s1 {
+  0%, 18% { border-color: var(--terra); background: #fffaf6; }
+  20%, 96% { border-color: var(--line); background: var(--bg-elev); }
+  99%, 100% { border-color: var(--terra); background: #fffaf6; }
+}
+@keyframes d-s2 {
+  0%, 18% { border-color: var(--line); background: var(--bg-elev); }
+  20%, 35% { border-color: var(--terra); background: #fffaf6; }
+  37%, 100% { border-color: var(--line); background: var(--bg-elev); }
+}
+@keyframes d-s3 {
+  0%, 35% { border-color: var(--line); background: var(--bg-elev); }
+  37%, 94% { border-color: var(--terra); background: #fffaf6; }
+  97%, 100% { border-color: var(--line); background: var(--bg-elev); }
+}
+
 /* Without motion: the finished frame, routes and names on the wall. */
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -758,6 +971,11 @@ nav a:not(.btn):hover { color: var(--ink); }
   .pose-point, .a-point, .b-point, .chip-wall { opacity: 1 !important; transform: none !important; animation: none !important; }
   .route, .route-halo { stroke-dashoffset: 0 !important; opacity: 1 !important; animation: none !important; }
   .tag, .tag-emph { opacity: 1 !important; transform: none !important; animation: none !important; }
+  .d-cam, .d-flash, .d-thumb, .d-scan, .d-pill { opacity: 0 !important; animation: none !important; }
+  .d-press, .d-spin { transform: none !important; animation: none !important; }
+  .d-wall, .d-row { opacity: 1 !important; transform: none !important; animation: none !important; }
+  .d-halo, .d-line { opacity: 1 !important; stroke-dashoffset: 0 !important; animation: none !important; }
+  .d-s1, .d-s2, .d-s3 { animation: none !important; }
 }
 
 section { padding: 0.4rem 0 3.4rem; }
@@ -825,7 +1043,8 @@ footer strong { color: var(--ink); font-weight: 650; }
     gap: 3rem; padding: 2.1rem 0 4.2rem;
   }
   .hero-art { order: 0; }
-  .steps { grid-template-columns: repeat(3, 1fr); gap: 1.15rem; }
+  .how-body { grid-template-columns: auto minmax(0, 1fr); gap: 3rem; align-items: center; }
+  .steps { gap: 1.15rem; }
   .notify {
     display: grid; grid-template-columns: 1fr 1fr;
     gap: 1.5rem; align-items: center; padding: 2.3rem 2.4rem;
