@@ -81,8 +81,11 @@ function wallRow(w, near) {
   if (w.missing) {
     const n = w.missing.length;
     if (n) {
-      const list = el("ul", { className: "missing" }, ...w.missing.map((c) =>
-        el("li", { textContent: c.grade ? `${c.name} ${c.grade}` : c.name })));
+      const list = el("ul", { className: "missing" }, ...w.missing.map((c) => {
+        const li = el("li", { textContent: c.grade ? `${c.name} ${c.grade}` : c.name });
+        if (c.photo) li.append(" · ", el("a", { href: deskLink(c.photo, c.uuid, c.name), textContent: "Draw" }));
+        return li;
+      }));
       li.append(el("details", {},
         el("summary", { textContent: `Climbs without lines (${n})` }), list));
     }
@@ -95,6 +98,40 @@ function wallRow(w, near) {
     li.append(el("a", { className: "mp", href: w.mountain_project_url, target: "_blank", rel: "noopener noreferrer", textContent: "Mountain Project" }));
   }
   return li;
+}
+
+/** The desk, open on `photo` with `climb` picked, ready to draw. */
+function deskLink(photo, climb, name) {
+  return `/desk/?${new URLSearchParams({ photo, climb, name })}`;
+}
+
+const WHY_TEXT = { start: "start tapped at the crag", tagged: "tagged on a photo", wall: "photo of its wall" };
+
+/**
+ * The help-draw queue (crag admins): climbs with no line that already have a
+ * photo to draw them on, best first. Regular users get a way to ask to help.
+ */
+function renderHelp(data) {
+  const box = document.getElementById("help-draw");
+  box.replaceChildren();
+  if (!data.help_draw) {
+    const ask = document.getElementById("help-ask");
+    ask.replaceChildren("Know a crag well? ", el("a", { href: "/help-out", textContent: "Ask to help draw lines" }), ".");
+    ask.hidden = false;
+    return;
+  }
+  box.append(el("h2", { textContent: "Help draw these" }));
+  const q = data.help_draw;
+  if (!q.length) {
+    box.append(el("p", { className: "muted", textContent: "Every climb with a photo has its line. The walls below still need photos." }));
+    box.hidden = false;
+    return;
+  }
+  box.append(el("p", { className: "muted", textContent: "Climbs with no line yet that already have a photo. Each opens the desk on that photo with the climb picked." }));
+  box.append(el("ol", { className: "help-list" }, ...q.map((h) => el("li", {},
+    el("a", { href: deskLink(h.photo, h.climb_uuid, h.name), textContent: h.grade ? `${h.name} ${h.grade}` : h.name }),
+    el("span", { className: "muted", textContent: ` · ${h.wall} · ${WHY_TEXT[h.why] || h.why}` })))));
+  box.hidden = false;
 }
 
 function pick(uuid) {
@@ -182,6 +219,7 @@ function nearText(walls, near) {
 function render(data, near) {
   const box = document.getElementById("crags");
   box.replaceChildren();
+  renderHelp(data);
   const { walls, totals } = data;
   document.getElementById("empty").hidden = walls.length > 0;
   const t = [];

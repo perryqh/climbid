@@ -342,3 +342,7 @@ body.vf-open { overflow: hidden; }
 .bar { display: block; height: 12px; min-width: 2px; background: var(--pine); border-radius: 0 4px 4px 0; }
 .bar-value { text-align: right; color: var(--muted); }
 @media (prefers-color-scheme: dark) { .bar { background: #7fb894; } }
+/* Coverage: the help-draw queue for crag admins. */
+.help-draw { margin: 14px 0; }
+.help-list { padding-left: 22px; }
+.help-list li { margin: 6px 0; }
