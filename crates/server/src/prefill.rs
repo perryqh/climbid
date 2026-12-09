@@ -133,6 +133,7 @@ fn prefill_now(st: &Server, id: &str) -> anyhow::Result<Vec<Guess>> {
                 approved_by: None,
                 at: at.clone(),
                 seq: 0,
+                method: Some("guess".into()),
             })
             .collect::<Vec<_>>(),
     );

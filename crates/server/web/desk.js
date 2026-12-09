@@ -1863,6 +1863,24 @@ function suggestDone(text) {
   p.hidden = !text;
 }
 
+/**
+ * On the web app (the desk at /desk/), a link back to the signed-in home page,
+ * like the ClimbID link on the app's other pages. The local `desk` command
+ * serves the desk at / with no home page, so it gets none. Leaving keeps the
+ * open photo's unsaved changes as a draft on this device; if the browser won't
+ * keep drafts, the beforeunload check asks first.
+ */
+function addHomeLink() {
+  if (!location.pathname.startsWith('/desk/')) return;
+  const home = document.createElement('a');
+  home.className = 'back';
+  home.id = 'home';
+  home.href = '/app';
+  home.textContent = '‹ ClimbID';
+  home.title = 'Back to the ClimbID home page';
+  $('photos-toggle').before(home);
+}
+
 async function startSuggest() {
   for (const h of document.querySelectorAll('aside h3')) {
     if (h.textContent === 'Tagged on this photo') h.textContent = 'On this wall';
@@ -2004,6 +2022,7 @@ if (SUGGEST) {
   $('consent-send').onclick = () => { if (ticked()) sendSuggestion(); };
   startSuggest();
 } else {
+  addHomeLink();
   // ?photo=<id> opens that photo (the Reports page links here). With
   // &climb=<uuid>&name=<name> (the coverage page's help-draw queue), that
   // climb is picked too, ready to draw.

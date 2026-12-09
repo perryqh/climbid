@@ -1619,6 +1619,8 @@ async fn confirm_guesses(
                         approved_by: None,
                         at: at.clone(),
                         seq: 0,
+                        // Confirming doesn't move the line: it keeps the method it was made by.
+                        method: None,
                     })
                     .collect::<Vec<_>>(),
             )
@@ -4614,10 +4616,9 @@ mod tests {
         let e2 = edited.clone();
         f.state
             .set_on_edit(Arc::new(move |_, climbs| e2.lock().unwrap().push(climbs)));
-        // The Flatiron is left of Big Flat Iron in OpenBeta: starts tapped that way round.
         let body = starts_body(&[
-            (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.7, 0.9]),
-            (pk::THE_FLATIRON, "  The   Flatiron ", [0.3, 0.85]),
+            (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.3, 0.9]),
+            (pk::THE_FLATIRON, "  The   Flatiron ", [0.2, 0.85]),
         ]);
         let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body.clone()).await;
         assert_eq!(s, StatusCode::OK, "{out}");
@@ -4641,9 +4642,9 @@ mod tests {
             (Some(30), Some(40))
         );
         assert_eq!(sc["photo"]["area_uuid"], pk::FLATIRON);
-        assert_eq!(sc["lines"][0]["points"], serde_json::json!([[0.7, 0.9]]));
+        assert_eq!(sc["lines"][0]["points"], serde_json::json!([[0.3, 0.9]]));
         assert_eq!(sc["lines"][1]["climb_name"], "The Flatiron", "name tidied");
-        assert_eq!(sc["lines"][1]["points"], serde_json::json!([[0.3, 0.85]]));
+        assert_eq!(sc["lines"][1]["points"], serde_json::json!([[0.2, 0.85]]));
         assert_eq!(sc["lines"][1]["start"], "ground");
 
         // The desk list counts them as starts, not lines.
@@ -4697,7 +4698,7 @@ mod tests {
             "/api/photos/flat_1/starts",
             starts_body(&[
                 (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.1, 0.1]),
-                (pk::THE_FLATIRON, "The Flatiron", [0.7, 0.85]),
+                (pk::THE_FLATIRON, "The Flatiron", [0.2, 0.85]),
             ]),
         )
         .await;
@@ -4710,7 +4711,7 @@ mod tests {
             drawn,
             "drawn line untouched"
         );
-        assert_eq!(sc.lines[1].points, vec![[0.7, 0.85]]);
+        assert_eq!(sc.lines[1].points, vec![[0.2, 0.85]]);
 
         // Tapped again somewhere else: the start moves, nothing else does.
         let (_, out) = call(
