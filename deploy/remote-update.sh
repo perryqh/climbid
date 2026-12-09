@@ -57,8 +57,16 @@ snapshot_dbs() {
 
 # Puts the snapshots back, with the server stopped. Writing into the existing
 # file keeps its owner and mode; the old WAL belongs to the new contents, so it
-# goes. A database the new version created is left: the old one ignores it.
+# goes. A database the new version created (one with no snapshot) is removed:
+# the old version ignores it, but the next deploy of the new one would take it
+# for current and skip building it from the data the old version kept writing.
 restore_dbs() {
+  for db in "$DATA"/*.db; do
+    [ -f "$db" ] || continue
+    name=$(basename "$db")
+    [ "$name" = pack.db ] && continue
+    [ -f "$PREV/databases/$name" ] || rm -f "$db" "$db-wal" "$db-shm"
+  done
   for snap in "$PREV"/databases/*.db; do
     [ -f "$snap" ] || continue
     db="$DATA/$(basename "$snap")"

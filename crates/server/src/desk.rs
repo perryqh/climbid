@@ -5352,6 +5352,10 @@ mod tests {
                 .unwrap()
                 .with_history(),
         );
+        // The people the tests act as.
+        for e in ["crag@x", "perry@x"] {
+            climbid_engine_topo::db::add_test_user(&st.store().raw(), e).unwrap();
+        }
         Crag {
             dir,
             photos,

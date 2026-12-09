@@ -50,7 +50,7 @@ pub fn routes() -> Router<Arc<Server>> {
 pub(crate) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS digest_prefs (
-            email TEXT PRIMARY KEY,
+            user_id INTEGER PRIMARY KEY REFERENCES users(id),
             daily INTEGER NOT NULL DEFAULT 1,
             token TEXT NOT NULL UNIQUE,
             last_slot_unix INTEGER,
@@ -95,7 +95,8 @@ pub struct Pref {
 fn pref(conn: &Connection, email: &str) -> Result<Pref> {
     let read = |conn: &Connection| {
         conn.query_row(
-            "SELECT daily, token, last_slot_unix, last_sent_unix FROM digest_prefs WHERE email = ?1",
+            "SELECT daily, token, last_slot_unix, last_sent_unix FROM digest_prefs \
+             WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
             [email],
             |r| {
                 Ok(Pref {
@@ -112,7 +113,8 @@ fn pref(conn: &Connection, email: &str) -> Result<Pref> {
         return Ok(p);
     }
     conn.execute(
-        "INSERT OR IGNORE INTO digest_prefs (email, daily, token) VALUES (?1, 1, ?2)",
+        "INSERT OR IGNORE INTO digest_prefs (user_id, daily, token) \
+         VALUES ((SELECT id FROM users WHERE email = ?1), 1, ?2)",
         params![email, new_token()?],
     )?;
     read(conn)?.ok_or_else(|| anyhow::anyhow!("digest choice for {email} not kept"))
@@ -121,7 +123,8 @@ fn pref(conn: &Connection, email: &str) -> Result<Pref> {
 fn set_daily(conn: &Connection, email: &str, daily: bool) -> Result<()> {
     pref(conn, email)?;
     conn.execute(
-        "UPDATE digest_prefs SET daily = ?2 WHERE email = ?1",
+        "UPDATE digest_prefs SET daily = ?2 \
+         WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
         params![email, daily],
     )?;
     Ok(())
@@ -135,7 +138,8 @@ fn opt_out(conn: &Connection, token: &str) -> Result<Option<String>> {
     }
     let email: Option<String> = conn
         .query_row(
-            "UPDATE digest_prefs SET daily = 0 WHERE token = ?1 RETURNING email",
+            "UPDATE digest_prefs SET daily = 0 WHERE token = ?1 \
+             RETURNING (SELECT email FROM users WHERE id = user_id)",
             [token],
             |r| r.get(0),
         )
@@ -149,7 +153,7 @@ fn mark(conn: &Connection, email: &str, slot: i64, sent: Option<i64>) -> Result<
     conn.execute(
         "UPDATE digest_prefs SET last_slot_unix = ?2,
                 last_sent_unix = COALESCE(?3, last_sent_unix)
-         WHERE email = ?1",
+         WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
         params![email, slot, sent],
     )?;
     Ok(())
@@ -365,7 +369,8 @@ pub async fn run_once(st: &Arc<Server>, now: i64) -> usize {
 
 fn mark_sent(accounts: &Accounts, email: &str, now: i64) -> Result<()> {
     accounts.conn().execute(
-        "UPDATE digest_prefs SET last_sent_unix = ?2 WHERE email = ?1",
+        "UPDATE digest_prefs SET last_sent_unix = ?2 \
+         WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
         params![email, now],
     )?;
     Ok(())
@@ -609,8 +614,12 @@ mod tests {
 
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
+        climbid_engine_topo::db::prepare(&c).unwrap();
         create_tables(&c).unwrap();
         create_tables(&c).unwrap(); // twice is fine
+        for e in ["a@example.com", "b@example.com", "new@example.com"] {
+            climbid_engine_topo::db::add_test_user(&c, e).unwrap();
+        }
         c
     }
 
@@ -637,6 +646,8 @@ mod tests {
         assert!(!pref(&c, "new@example.com").unwrap().daily);
         set_daily(&c, "a@example.com", true).unwrap();
         assert!(pref(&c, "a@example.com").unwrap().daily);
+        // A choice belongs to a user: there is none for an address that is nobody's.
+        assert!(pref(&c, "stranger@example.com").is_err());
     }
 
     #[test]

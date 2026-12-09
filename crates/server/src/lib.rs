@@ -14,6 +14,7 @@
 //! - [`waitlist`]: the waiting list and crag admin requests.
 //! - [`digest`]: the daily email to crag admins.
 //! - [`limit`]: rate limits.
+//! - [`merge`]: merges the older separate database files into the one database.
 //! - [`health`]: identify counters and the health page for super admins.
 //! - [`coverage`]: which walls have reference photos and lines.
 //! - [`storage`]: the free-space floor for uploads, and photo retention.
@@ -30,6 +31,7 @@ pub mod email_link;
 pub mod health;
 pub mod invites;
 pub mod limit;
+pub mod merge;
 pub mod pieces;
 pub mod prefill;
 pub mod reports;

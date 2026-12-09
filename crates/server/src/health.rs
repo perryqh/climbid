@@ -187,6 +187,8 @@ impl Metrics {
     /// Opens (or creates) the counters database. `:memory:` keeps them in memory.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        // It shares the one database file with everything else.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS identify_hours (
                hour_unix INTEGER PRIMARY KEY,
@@ -603,12 +605,7 @@ pub(crate) mod testing {
 
     /// PERRY super admin, CRAG crag admin of `crag_areas`, FRIEND regular.
     pub(crate) fn accounts(crag_areas: &[&str]) -> Accounts {
-        let a = Accounts::open(
-            Path::new(":memory:"),
-            &[PERRY.into(), CRAG.into(), FRIEND.into()],
-            &[PERRY.into()],
-        )
-        .unwrap();
+        let a = Accounts::temp(&[PERRY.into(), CRAG.into(), FRIEND.into()], &[PERRY.into()]);
         a.set_role(PERRY, CRAG, crate::auth::Role::CragAdmin)
             .unwrap();
         let areas: Vec<String> = crag_areas.iter().map(|x| x.to_string()).collect();
@@ -623,6 +620,8 @@ pub(crate) mod testing {
         desk: Option<(crate::desk::State, &Path)>,
         reports: bool,
     ) -> Arc<Server> {
+        let accounts = accounts(crag_areas);
+        let db = accounts.path().to_path_buf();
         let s = Server::new(
             index,
             &["app-key".into()],
@@ -630,7 +629,7 @@ pub(crate) mod testing {
             150.0,
             1,
             None,
-            Some((verifier(), accounts(crag_areas))),
+            Some((verifier(), accounts)),
         )
         .unwrap()
         // A taken slot answers busy at once, so tests needn't wait.
@@ -638,7 +637,7 @@ pub(crate) mod testing {
         .with_web(WebConfig::new(vec![ORIGIN.into()], CLIENT_ID.into()))
         .unwrap();
         let s = if reports {
-            s.with_reports(crate::reports::Reports::open(Path::new(":memory:"), None).unwrap())
+            s.with_reports(crate::reports::Reports::open(&db, None).unwrap())
                 .unwrap()
         } else {
             s

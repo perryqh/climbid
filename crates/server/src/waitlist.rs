@@ -840,7 +840,10 @@ mod tests {
         assert_eq!(role(&a, NEW).as_deref(), Some("crag_admin"));
         let areas: Vec<String> = a
             .conn()
-            .prepare("SELECT area_uuid FROM user_areas WHERE email = ?1 ORDER BY area_uuid")
+            .prepare(
+                "SELECT area_uuid FROM user_areas \
+                 WHERE user_id = (SELECT id FROM users WHERE email = ?1) ORDER BY area_uuid",
+            )
             .unwrap()
             .query_map(params![NEW], |r| r.get(0))
             .unwrap()

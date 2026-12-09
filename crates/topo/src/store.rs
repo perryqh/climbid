@@ -1,7 +1,9 @@
 //! The annotations database: every photo's sidecar, its earlier versions, and
 //! what the desk keeps about photos (display names, areas set by hand, deleted
-//! photos). One SQLite file, `annotations.db`, beside the server's other
-//! databases.
+//! photos, line origins and checks, who uploaded it). These tables live in the
+//! server's one database file ([`crate::db`]); wherever they name a person they
+//! hold a user id, and the structs here carry that user's email, looked up as
+//! rows are read and written.
 //!
 //! Sidecars are stored as the same `climbid-engine/topo@1` JSON as before, byte
 //! for byte, so validation and the format don't change. A save that replaces a
@@ -31,8 +33,12 @@ pub const NAMES_FILE: &str = ".desk/names.json";
 pub const AREAS_FILE: &str = ".desk/areas.json";
 
 /// The schema version this code writes, kept in SQLite's `user_version`.
-const SCHEMA_VERSION: i64 = 1;
+/// Version 1 was a file of annotations alone (`annotations.db`), with people
+/// named by email; version 2 is the one database ([`crate::db`]), with people
+/// named by user id. A version 1 file is merged, not opened.
+const SCHEMA_VERSION: i64 = 2;
 
+/// Every table, as version 2 makes them. People are `users(id)`.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sidecars (
     photo_id   TEXT PRIMARY KEY,
@@ -57,37 +63,81 @@ CREATE TABLE IF NOT EXISTS photo_areas (
 CREATE TABLE IF NOT EXISTS trash (
     photo_id   TEXT PRIMARY KEY,
     deleted_at TEXT NOT NULL,
-    deleted_by TEXT,
+    deleted_by INTEGER REFERENCES users(id),
     sidecar    TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-";
-
-/// Where each photo's line for a climb came from. Added after schema version 1
-/// without a version bump, so older builds still open the file (they ignore it).
-const ORIGINS: &str = "
+-- Where each photo's line for a climb came from, and how it was made
+-- (`method`, one of LINE_METHODS).
 CREATE TABLE IF NOT EXISTS line_origins (
     photo_id    TEXT NOT NULL,
     climb_uuid  TEXT NOT NULL,
     kind        TEXT NOT NULL,
     from_photo  TEXT,
-    by_email    TEXT,
-    approved_by TEXT,
+    by_user     INTEGER REFERENCES users(id),
+    approved_by INTEGER REFERENCES users(id),
     at          TEXT NOT NULL,
     seq         INTEGER NOT NULL,
+    method      TEXT,
     PRIMARY KEY (photo_id, climb_uuid)
 );
 CREATE INDEX IF NOT EXISTS line_origins_climb ON line_origins(climb_uuid);
+-- Notes about a photo, typed or spoken at the crag or on the desk, so it's
+-- clear later which rock it shows. The voice clip is kept apart so listing
+-- notes never reads the audio.
+CREATE TABLE IF NOT EXISTS photo_notes (
+    photo_id   TEXT PRIMARY KEY,
+    note       TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS photo_voice (
+    photo_id    TEXT PRIMARY KEY,
+    mime        TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    bytes       BLOB NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+-- Lines someone confirmed standing at the base of the climb. One row per photo
+-- and climb: the latest check. `line_hash` is the line as it was when checked,
+-- so a line changed since reads as no longer checked.
+CREATE TABLE IF NOT EXISTS line_checks (
+    photo_id   TEXT NOT NULL,
+    climb_uuid TEXT NOT NULL,
+    checked_on TEXT NOT NULL,
+    by_user    INTEGER REFERENCES users(id),
+    line_hash  TEXT NOT NULL,
+    at         TEXT NOT NULL,
+    PRIMARY KEY (photo_id, climb_uuid)
+);
+-- Climbs drawn as `local:<slug>` (missing from OpenBeta at the time) that have
+-- since appeared upstream, with the id OpenBeta gave them.
+CREATE TABLE IF NOT EXISTS climb_aliases (
+    local_uuid TEXT PRIMARY KEY,
+    climb_uuid TEXT NOT NULL,
+    by_user    INTEGER REFERENCES users(id),
+    at         TEXT NOT NULL
+);
+-- Rock pieces: a photo split into pieces by a segmentation model (MobileSAM, run
+-- as a nightly batch on the home box), each with a guess of whether it is rock.
+-- One row per photo; a new run replaces it.
+CREATE TABLE IF NOT EXISTS rock_pieces (
+    photo_id TEXT PRIMARY KEY,
+    model    TEXT NOT NULL,
+    pieces   TEXT NOT NULL,
+    made_at  TEXT NOT NULL
+);
+-- Who uploaded each reference photo: the signed-in account that took it on the
+-- capture page, or whose suggestion became it. Photos from before uploaders were
+-- kept, and photos imported from a field export, have no row.
+CREATE TABLE IF NOT EXISTS photo_uploaders (
+    photo_id    TEXT PRIMARY KEY,
+    by_user     INTEGER NOT NULL REFERENCES users(id),
+    uploaded_at TEXT NOT NULL
+);
 ";
-
-/// How each line was made (see [`LINE_METHODS`]). A column added to
-/// `line_origins` later still, again without a version bump: an older build
-/// names its columns, so it reads and writes the table as before and leaves
-/// this one alone (a line it saves keeps the method recorded before).
-const ORIGIN_METHOD: &str = "ALTER TABLE line_origins ADD COLUMN method TEXT";
 
 /// How a line was made, recorded beside its origin so it can be measured later
 /// which help saves time and which gets lines wrong:
@@ -118,82 +168,6 @@ pub const CLIENT_LINE_METHODS: &[&str] = &[
     "named_by_order",
     "manual_aligned",
 ];
-
-/// Notes about a photo, typed or spoken at the crag or on the desk, so it's
-/// clear later which rock it shows. Added after schema version 1 without a
-/// version bump, like `line_origins`. The voice clip is kept apart so listing
-/// notes never reads the audio.
-const NOTES: &str = "
-CREATE TABLE IF NOT EXISTS photo_notes (
-    photo_id   TEXT PRIMARY KEY,
-    note       TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS photo_voice (
-    photo_id    TEXT PRIMARY KEY,
-    mime        TEXT NOT NULL,
-    duration_ms INTEGER NOT NULL,
-    bytes       BLOB NOT NULL,
-    recorded_at TEXT NOT NULL
-);
-";
-
-/// Lines someone confirmed standing at the base of the climb, as against lines
-/// drawn from memory or carried by the matcher. One row per photo and climb:
-/// the latest check. `line_hash` is the line as it was when checked, so a line
-/// changed since reads as no longer checked. Added after schema version 1
-/// without a version bump, like `line_origins`.
-const CHECKS: &str = "
-CREATE TABLE IF NOT EXISTS line_checks (
-    photo_id   TEXT NOT NULL,
-    climb_uuid TEXT NOT NULL,
-    checked_on TEXT NOT NULL,
-    by_email   TEXT,
-    line_hash  TEXT NOT NULL,
-    at         TEXT NOT NULL,
-    PRIMARY KEY (photo_id, climb_uuid)
-);
-";
-
-/// Climbs drawn as `local:<slug>` (missing from OpenBeta at the time) that have
-/// since appeared upstream, with the id OpenBeta gave them. Lines move over to
-/// the new id, and anything still sending the local id is mapped on save.
-/// Added after schema version 1 without a version bump, like `line_origins`.
-const ALIASES: &str = "
-CREATE TABLE IF NOT EXISTS climb_aliases (
-    local_uuid TEXT PRIMARY KEY,
-    climb_uuid TEXT NOT NULL,
-    by_email   TEXT,
-    at         TEXT NOT NULL
-);
-";
-
-/// Rock pieces: a photo split into pieces by a segmentation model (MobileSAM, run
-/// as a nightly batch on the home box), each with a guess of whether it is rock.
-/// The desk shows them so a person can flip the wrong ones and use the rock
-/// pieces as the photo's rock mask. One row per photo; a new run replaces it.
-/// Added after schema version 1 without a version bump, like `line_origins`.
-const ROCK_PIECES: &str = "
-CREATE TABLE IF NOT EXISTS rock_pieces (
-    photo_id TEXT PRIMARY KEY,
-    model    TEXT NOT NULL,
-    pieces   TEXT NOT NULL,
-    made_at  TEXT NOT NULL
-);
-";
-
-/// Who uploaded each reference photo: the signed-in account that took it on the
-/// capture page, or whose suggestion became it. `by_email` is cleared (the row
-/// and its time stay) by "Delete my data". Photos from before this table, and
-/// photos imported from a field export, have no row. Added after schema
-/// version 1 without a version bump, like `line_origins`.
-const UPLOADERS: &str = "
-CREATE TABLE IF NOT EXISTS photo_uploaders (
-    photo_id    TEXT PRIMARY KEY,
-    by_email    TEXT,
-    uploaded_at TEXT NOT NULL
-);
-";
 
 /// A photo's rock pieces as stored: `pieces` is the JSON the batch sent, already
 /// checked by the server.
@@ -379,31 +353,19 @@ impl Store {
         if path.is_dir() {
             bail!(
                 "{} is a folder; annotations now live in a database file. \
-                 Import it with `climbid-engine annotations import {} annotations.db`",
+                 Import it with `climbid-engine annotations import {} climbid.db`",
                 path.display(),
                 path.display()
             );
         }
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        // Backups and the CLI read it while the server runs.
-        conn.busy_timeout(Duration::from_secs(5))?;
-        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            conn.pragma_update(None, "journal_mode", "WAL")?;
-        }
-        Self::init(conn, path.to_path_buf(), false)
+        Self::init(crate::db::open(path)?, path.to_path_buf(), false)
     }
 
     /// An empty database in memory, for tests.
     pub fn in_memory() -> Result<Self> {
-        Self::init(
-            Connection::open_in_memory()?,
-            PathBuf::from(":memory:"),
-            false,
-        )
+        let conn = Connection::open_in_memory()?;
+        crate::db::prepare(&conn)?;
+        Self::init(conn, PathBuf::from(":memory:"), false)
     }
 
     /// Opens a database file, or reads a folder of sidecars in the older layout
@@ -423,6 +385,14 @@ impl Store {
 
     fn init(conn: Connection, source: PathBuf, read_only: bool) -> Result<Self> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 1 {
+            bail!(
+                "{} is an annotations database from before the merge into one \
+                 database (people named by email); merge it with \
+                 `climbid-engine db merge --from <folder> --to climbid.db`",
+                source.display()
+            );
+        }
         if version > SCHEMA_VERSION {
             bail!(
                 "{} has schema version {version}; this build knows up to {SCHEMA_VERSION}",
@@ -435,32 +405,17 @@ impl Store {
             conn.execute_batch(SCHEMA)?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        let has_origins = conn
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'line_origins'")?
-            .exists([])?;
-        if !has_origins && !read_only {
-            conn.execute_batch(ORIGINS)?;
-        }
-        if !read_only && !has_column(&conn, "line_origins", "method")? {
-            conn.execute_batch(ORIGIN_METHOD)?;
-        }
-        let has_notes = conn
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'photo_voice'")?
-            .exists([])?;
-        if !has_notes && !read_only {
-            conn.execute_batch(NOTES)?;
-        }
-        if !read_only {
-            conn.execute_batch(CHECKS)?;
-            conn.execute_batch(ALIASES)?;
-            conn.execute_batch(ROCK_PIECES)?;
-            conn.execute_batch(UPLOADERS)?;
-        }
         Ok(Self {
             conn: Mutex::new(conn),
             source,
             read_only,
         })
+    }
+
+    /// A connection to the same database, for code that needs the rows as
+    /// stored (the merge, tests).
+    pub fn raw(&self) -> MutexGuard<'_, Connection> {
+        self.conn()
     }
 
     /// The database file (or, opened read-only, the folder it was read from).
@@ -602,12 +557,12 @@ impl Store {
             }
             tx.execute(
                 "INSERT INTO line_origins
-                   (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq, method)
+                   (photo_id, climb_uuid, kind, from_photo, by_user, approved_by, at, seq, method)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
                          (SELECT COALESCE(MAX(seq), 0) + 1 FROM line_origins), ?8)
                  ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
                    kind = excluded.kind, from_photo = excluded.from_photo,
-                   by_email = excluded.by_email, approved_by = excluded.approved_by,
+                   by_user = excluded.by_user, approved_by = excluded.approved_by,
                    at = excluded.at, seq = excluded.seq,
                    method = COALESCE(excluded.method, line_origins.method)",
                 params![
@@ -615,8 +570,8 @@ impl Store {
                     o.climb_uuid,
                     o.kind,
                     o.from_photo,
-                    o.by,
-                    o.approved_by,
+                    crate::db::opt_user_id(&tx, o.by.as_deref())?,
+                    crate::db::opt_user_id(&tx, o.approved_by.as_deref())?,
                     o.at,
                     o.method
                 ],
@@ -626,24 +581,27 @@ impl Store {
         Ok(())
     }
 
-    /// Takes `email` off every line it drew or suggested, for "Delete my data".
-    /// The lines and the rest of their record stay. Returns how many changed.
-    pub fn forget_author(&self, email: &str) -> Result<usize> {
-        let conn = self.writable()?;
-        Ok(conn.execute(
-            "UPDATE line_origins SET by_email = NULL WHERE by_email = ?1",
-            params![email],
-        )?)
-    }
-
-    /// Takes `email` off every line check it made, for "Delete my data". The
-    /// checks stay. Returns how many changed.
-    pub fn forget_checker(&self, email: &str) -> Result<usize> {
-        let conn = self.writable()?;
-        Ok(conn.execute(
-            "UPDATE line_checks SET by_email = NULL WHERE by_email = ?1",
-            params![email],
-        )?)
+    /// How many records name `email`, for "Delete my data" to say what stops
+    /// naming them once their users row is retired: (lines drawn or suggested,
+    /// line checks, photos uploaded). Nothing here is changed.
+    pub fn named(&self, email: &str) -> Result<(usize, usize, usize)> {
+        let conn = self.conn();
+        let Some(user) = crate::db::find_user(&conn, email)? else {
+            return Ok((0, 0, 0));
+        };
+        let count = |table: &str| -> Result<usize> {
+            let n: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE by_user = ?1"),
+                [user],
+                |r| r.get(0),
+            )?;
+            Ok(n as usize)
+        };
+        Ok((
+            count("line_origins")?,
+            count("line_checks")?,
+            count("photo_uploaders")?,
+        ))
     }
 
     // ---- Who uploaded each photo ----
@@ -653,36 +611,21 @@ impl Store {
     /// nothing. Whether this call recorded it.
     pub fn set_uploader(&self, id: &str, email: &str) -> Result<bool> {
         let conn = self.writable()?;
+        let user = crate::db::user_id(&conn, email)?;
         Ok(conn.execute(
-            "INSERT INTO photo_uploaders (photo_id, by_email, uploaded_at) VALUES (?1, ?2, ?3)
+            "INSERT INTO photo_uploaders (photo_id, by_user, uploaded_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(photo_id) DO NOTHING",
-            params![id, email, crate::folder::now_rfc3339()],
+            params![id, user, crate::folder::now_rfc3339()],
         )? > 0)
     }
 
     /// Who uploaded each photo, by photo id. Photos with no record, or whose
     /// uploader deleted their data, aren't listed.
     pub fn uploaders(&self) -> Result<BTreeMap<String, String>> {
-        let conn = self.conn();
-        if !has_table(&conn, "photo_uploaders")? {
-            return Ok(BTreeMap::new());
-        }
-        let mut q = conn
-            .prepare("SELECT photo_id, by_email FROM photo_uploaders WHERE by_email IS NOT NULL")?;
-        let rows = q
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        Ok(rows)
-    }
-
-    /// Takes `email` off every photo it uploaded, for "Delete my data". The
-    /// photos stay. Returns how many changed.
-    pub fn forget_uploader(&self, email: &str) -> Result<usize> {
-        let conn = self.writable()?;
-        Ok(conn.execute(
-            "UPDATE photo_uploaders SET by_email = NULL WHERE by_email = ?1",
-            params![email],
-        )?)
+        self.map(
+            "SELECT p.photo_id, u.email FROM photo_uploaders p
+             JOIN users u ON u.id = p.by_user WHERE u.email IS NOT NULL",
+        )
     }
 
     // ---- Local climbs that appeared in OpenBeta ----
@@ -696,12 +639,13 @@ impl Store {
             bail!("an alias maps a local: climb to an OpenBeta climb");
         }
         let conn = self.writable()?;
+        let by = crate::db::opt_user_id(&conn, a.by.as_deref())?;
         conn.execute(
-            "INSERT INTO climb_aliases (local_uuid, climb_uuid, by_email, at)
+            "INSERT INTO climb_aliases (local_uuid, climb_uuid, by_user, at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(local_uuid) DO UPDATE SET
-               climb_uuid = excluded.climb_uuid, by_email = excluded.by_email, at = excluded.at",
-            params![a.local_uuid, a.climb_uuid, a.by, a.at],
+               climb_uuid = excluded.climb_uuid, by_user = excluded.by_user, at = excluded.at",
+            params![a.local_uuid, a.climb_uuid, by, a.at],
         )?;
         Ok(())
     }
@@ -777,14 +721,9 @@ impl Store {
 
     pub fn aliases(&self) -> Result<BTreeMap<String, Alias>> {
         let conn = self.conn();
-        let has = conn
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'climb_aliases'")?
-            .exists([])?;
-        if !has {
-            return Ok(BTreeMap::new());
-        }
         let mut q = conn.prepare(
-            "SELECT local_uuid, climb_uuid, by_email, at FROM climb_aliases ORDER BY local_uuid",
+            "SELECT a.local_uuid, a.climb_uuid, u.email, a.at FROM climb_aliases a
+             LEFT JOIN users u ON u.id = a.by_user ORDER BY a.local_uuid",
         )?;
         let rows = q
             .query_map([], |r| {
@@ -809,31 +748,23 @@ impl Store {
         Ok(conn.execute("DELETE FROM climb_aliases WHERE local_uuid = ?1", [local])? > 0)
     }
 
-    /// Takes `email` off every alias it set, for "Delete my data".
-    pub fn forget_alias_author(&self, email: &str) -> Result<usize> {
-        let conn = self.writable()?;
-        Ok(conn.execute(
-            "UPDATE climb_aliases SET by_email = NULL WHERE by_email = ?1",
-            params![email],
-        )?)
-    }
-
     // ---- Lines checked at the crag ----
 
     /// Records a check, replacing any earlier one for the same photo and climb.
     pub fn set_check(&self, c: &Check) -> Result<()> {
         let conn = self.writable()?;
+        let by = crate::db::opt_user_id(&conn, c.by.as_deref())?;
         conn.execute(
-            "INSERT INTO line_checks (photo_id, climb_uuid, checked_on, by_email, line_hash, at)
+            "INSERT INTO line_checks (photo_id, climb_uuid, checked_on, by_user, line_hash, at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
-               checked_on = excluded.checked_on, by_email = excluded.by_email,
+               checked_on = excluded.checked_on, by_user = excluded.by_user,
                line_hash = excluded.line_hash, at = excluded.at",
             params![
                 c.photo_id,
                 c.climb_uuid,
                 c.checked_on,
-                c.by,
+                by,
                 c.line_hash,
                 c.at
             ],
@@ -853,15 +784,9 @@ impl Store {
     /// The checks on photo `id`'s lines, by climb.
     pub fn checks_of_photo(&self, id: &str) -> Result<BTreeMap<String, Check>> {
         let conn = self.conn();
-        let has = conn
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'line_checks'")?
-            .exists([])?;
-        if !has {
-            return Ok(BTreeMap::new());
-        }
         let mut q = conn.prepare(
-            "SELECT photo_id, climb_uuid, checked_on, by_email, line_hash, at
-             FROM line_checks WHERE photo_id = ?1",
+            "SELECT c.photo_id, c.climb_uuid, c.checked_on, u.email, c.line_hash, c.at
+             FROM line_checks c LEFT JOIN users u ON u.id = c.by_user WHERE c.photo_id = ?1",
         )?;
         let rows = q
             .query_map([id], |r| {
@@ -883,31 +808,23 @@ impl Store {
 
     /// What's recorded for photo `id`'s lines.
     pub fn origins_of_photo(&self, id: &str) -> Result<Vec<Origin>> {
-        self.origins("WHERE photo_id = ?1", id)
+        self.origins("WHERE o.photo_id = ?1", id)
     }
 
     /// What's recorded for every photo's line for `climb`, newest first.
     pub fn origins_of_climb(&self, climb: &str) -> Result<Vec<Origin>> {
-        self.origins("WHERE climb_uuid = ?1", climb)
+        self.origins("WHERE o.climb_uuid = ?1", climb)
     }
 
     fn origins(&self, filter: &str, key: &str) -> Result<Vec<Origin>> {
         let conn = self.conn();
-        let has = conn
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'line_origins'")?
-            .exists([])?;
-        if !has {
-            return Ok(vec![]);
-        }
-        // A file opened read-only may predate the method column.
-        let method = if has_column(&conn, "line_origins", "method")? {
-            "method"
-        } else {
-            "NULL"
-        };
         let mut q = conn.prepare(&format!(
-            "SELECT photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq, {method}
-             FROM line_origins {filter} ORDER BY seq DESC"
+            "SELECT o.photo_id, o.climb_uuid, o.kind, o.from_photo, b.email, a.email, o.at,
+                    o.seq, o.method
+             FROM line_origins o
+             LEFT JOIN users b ON b.id = o.by_user
+             LEFT JOIN users a ON a.id = o.approved_by
+             {filter} ORDER BY o.seq DESC"
         ))?;
         let rows = q
             .query_map([key], |r| {
@@ -1081,7 +998,8 @@ impl Store {
     pub fn trash(&self) -> Result<Vec<Trashed>> {
         let conn = self.conn();
         let mut q = conn.prepare(
-            "SELECT photo_id, deleted_at, deleted_by, sidecar FROM trash ORDER BY photo_id",
+            "SELECT t.photo_id, t.deleted_at, u.email, t.sidecar FROM trash t
+             LEFT JOIN users u ON u.id = t.deleted_by ORDER BY t.photo_id",
         )?;
         let rows = q
             .query_map([], |r| {
@@ -1117,7 +1035,7 @@ impl Store {
             deleted_by: deleted_by.map(str::to_string),
             sidecar,
         };
-        insert_trash(&tx, &record)?;
+        insert_trash(&tx, &record, true)?;
         tx.execute("DELETE FROM sidecars WHERE photo_id = ?1", [id])?;
         tx.commit()?;
         Ok(record)
@@ -1130,7 +1048,8 @@ impl Store {
         let tx = conn.transaction()?;
         let record = tx
             .query_row(
-                "SELECT photo_id, deleted_at, deleted_by, sidecar FROM trash WHERE photo_id = ?1",
+                "SELECT t.photo_id, t.deleted_at, u.email, t.sidecar FROM trash t
+                 LEFT JOIN users u ON u.id = t.deleted_by WHERE t.photo_id = ?1",
                 [id],
                 |r| {
                     Ok(Trashed {
@@ -1225,7 +1144,8 @@ impl Store {
             n.areas += 1;
         }
         for t in &trash {
-            insert_trash(&tx, t)?;
+            // Imported from files: a deleter the users table doesn't know is dropped.
+            insert_trash(&tx, t, false)?;
             n.trash += 1;
         }
         let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -1336,12 +1256,18 @@ fn put_sidecar_tx(tx: &Transaction<'_>, id: &str, json: &str, keep_history: bool
     Ok(())
 }
 
-fn insert_trash(tx: &Transaction<'_>, t: &Trashed) -> Result<()> {
+/// `strict`: an unknown deleter is an error; otherwise it's left out.
+fn insert_trash(tx: &Transaction<'_>, t: &Trashed, strict: bool) -> Result<()> {
+    let by = match (&t.deleted_by, strict) {
+        (Some(e), true) => Some(crate::db::user_id(tx, e)?),
+        (Some(e), false) => crate::db::find_user(tx, e)?,
+        (None, _) => None,
+    };
     tx.execute(
         "INSERT INTO trash (photo_id, deleted_at, deleted_by, sidecar) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(photo_id) DO UPDATE SET deleted_at = excluded.deleted_at,
            deleted_by = excluded.deleted_by, sidecar = excluded.sidecar",
-        params![t.id, t.deleted_at, t.deleted_by, t.sidecar],
+        params![t.id, t.deleted_at, by, t.sidecar],
     )?;
     Ok(())
 }
@@ -1427,15 +1353,6 @@ fn has_table(conn: &Connection, table: &str) -> Result<bool> {
     Ok(conn
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
         .exists([table])?)
-}
-
-/// Whether `table` has a column called `column`.
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let mut q = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = q
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(names.iter().any(|n| n == column))
 }
 
 #[cfg(test)]
@@ -1578,30 +1495,14 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_before_notes_gets_their_tables_and_keeps_them_on_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("annotations.db");
-        {
-            let s = Store::open(&path).unwrap();
-            s.set_name("p", Some("P")).unwrap();
-            s.conn()
-                .execute_batch("DROP TABLE photo_notes; DROP TABLE photo_voice;")
-                .unwrap();
-        }
-        let s = Store::open(&path).unwrap();
-        assert!(s.notes().unwrap().is_empty());
-        s.set_note("p", Some("the arete")).unwrap();
-        s.set_voice("p", Some(("audio/webm", 1, b"x"))).unwrap();
-        drop(s);
-        let s = Store::open(&path).unwrap();
-        assert_eq!(s.notes().unwrap()["p"].text.as_deref(), Some("the arete"));
-        assert_eq!(s.names().unwrap()["p"], "P");
-        assert!(s.voice("p").unwrap().is_some());
-    }
-
-    #[test]
     fn delete_moves_the_sidecar_into_the_trash_and_restore_puts_it_back() {
         let s = Store::in_memory().unwrap();
+        users(&s, &["me@x"]);
+        // Nobody the users table knows can't be recorded as the deleter.
+        assert!(
+            s.trash_photo("p", "2026-12-04T00:00:00Z", Some("who@x"))
+                .is_err()
+        );
         s.put_sidecar("p", A, false).unwrap();
         let t = s
             .trash_photo("p", "2026-12-04T00:00:00Z", Some("me@x"))
@@ -1649,6 +1550,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         old_layout(dir.path());
         let s = Store::in_memory().unwrap();
+        users(&s, &["me@x"]);
         let n = s.import_folder(dir.path()).unwrap();
         assert_eq!(
             n,
@@ -1824,9 +1726,10 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_an_author_keeps_the_lines_and_their_approver() {
+    fn a_retired_author_reads_as_nobody_and_an_unknown_one_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("a.db")).unwrap();
+        users(&s, &["gone@x", "stays@x", "crag@x"]);
         let o = |climb: &str, by: &str| Origin {
             photo_id: "p".into(),
             climb_uuid: climb.into(),
@@ -1840,7 +1743,13 @@ mod tests {
         };
         s.set_origins(&[o("c1", "gone@x"), o("c2", "gone@x"), o("c3", "stays@x")])
             .unwrap();
-        assert_eq!(s.forget_author("gone@x").unwrap(), 2);
+        // "Delete my data" retires the row: it keeps its id and loses the address.
+        s.raw()
+            .execute(
+                "UPDATE users SET email = NULL, role = 'retired' WHERE email = 'gone@x'",
+                [],
+            )
+            .unwrap();
         let rows = s.origins_of_photo("p").unwrap();
         assert_eq!(rows.len(), 3, "every line's record stays");
         for r in &rows {
@@ -1848,7 +1757,12 @@ mod tests {
             let want = (r.climb_uuid == "c3").then_some("stays@x");
             assert_eq!(r.by.as_deref(), want, "{}", r.climb_uuid);
         }
-        assert_eq!(s.forget_author("gone@x").unwrap(), 0);
+        // Someone the users table doesn't know: refused, and the batch is not written.
+        let e = s
+            .set_origins(&[o("c4", "stays@x"), o("c5", "who@x")])
+            .unwrap_err();
+        assert!(e.to_string().contains("no user"), "{e}");
+        assert_eq!(s.origins_of_photo("p").unwrap().len(), 3);
     }
 
     #[test]
@@ -1856,6 +1770,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.db");
         let s = Store::open(&path).unwrap();
+        users(&s, &["a@x"]);
         let o = |photo: &str, climb: &str, kind: &str, from: Option<&str>| Origin {
             photo_id: photo.into(),
             climb_uuid: climb.into(),
@@ -1882,19 +1797,9 @@ mod tests {
         assert!(c1[0].seq > c1[1].seq);
         assert_eq!(s.origins_of_photo("p").unwrap().len(), 2);
         drop(s);
-        // A file from before the table existed gets it on open; reopening keeps rows.
+        // Reopening keeps rows.
         let s = Store::open(&path).unwrap();
         assert_eq!(s.origins_of_climb("c1").unwrap().len(), 2);
-        let old = dir.path().join("old.db");
-        {
-            let c = Connection::open(&old).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .unwrap();
-        }
-        let s = Store::open(&old).unwrap();
-        assert!(s.origins_of_climb("c1").unwrap().is_empty());
-        s.set_origins(&[o("p", "c1", "drawn", None)]).unwrap();
     }
 
     #[test]
@@ -1974,79 +1879,10 @@ mod tests {
     }
 
     #[test]
-    fn a_database_from_before_line_methods_gets_the_column_and_keeps_its_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("old.db");
-        {
-            // As PR 60 to 100 left it: line_origins without method, one row in it.
-            let c = Connection::open(&path).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.execute_batch(ORIGINS).unwrap();
-            c.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .unwrap();
-            c.execute(
-                "INSERT INTO line_origins (photo_id, climb_uuid, kind, at, seq)
-                 VALUES ('p', 'c1', 'drawn', '2026-12-04T20:00:00Z', 1)",
-                [],
-            )
-            .unwrap();
-        }
-        // Read-only, it isn't changed, and the row reads with no method.
-        let ro = Store::init(Connection::open(&path).unwrap(), path.clone(), true).unwrap();
-        let rows = ro.origins_of_photo("p").unwrap();
-        assert_eq!((rows.len(), rows[0].method.clone()), (1, None));
-        drop(ro);
-        {
-            let c = Connection::open(&path).unwrap();
-            assert!(!has_column(&c, "line_origins", "method").unwrap());
-        }
-        // Opened for writing, it gains the column; the old row keeps no method.
-        let s = Store::open(&path).unwrap();
-        let rows = s.origins_of_photo("p").unwrap();
-        assert_eq!((rows.len(), rows[0].method.clone()), (1, None));
-        s.set_origins(&[Origin {
-            photo_id: "p".into(),
-            climb_uuid: "c2".into(),
-            kind: "drawn".into(),
-            from_photo: None,
-            by: None,
-            approved_by: None,
-            at: "2026-12-08T20:00:00Z".into(),
-            seq: 0,
-            method: Some("hand".into()),
-        }])
-        .unwrap();
-        drop(s);
-        // An older build (rollback) writes the table the way it always did, naming
-        // its columns, and the method it doesn't know stays put.
-        let c = Connection::open(&path).unwrap();
-        c.execute(
-            "INSERT INTO line_origins
-               (photo_id, climb_uuid, kind, from_photo, by_email, approved_by, at, seq)
-             VALUES ('p', 'c2', 'drawn', NULL, NULL, NULL, '2026-12-09T00:00:00Z', 9)
-             ON CONFLICT(photo_id, climb_uuid) DO UPDATE SET
-               kind = excluded.kind, at = excluded.at, seq = excluded.seq",
-            [],
-        )
-        .unwrap();
-        let m: Option<String> = c
-            .query_row(
-                "SELECT method FROM line_origins WHERE climb_uuid = 'c2'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(m.as_deref(), Some("hand"));
-        // And reopening with this build changes nothing more.
-        drop(c);
-        let s = Store::open(&path).unwrap();
-        assert_eq!(s.origins_of_photo("p").unwrap().len(), 2);
-    }
-
-    #[test]
     fn line_checks_replace_per_photo_and_climb_clear_and_forget_the_checker() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("a.db")).unwrap();
+        users(&s, &["a@x", "b@x"]);
         let c = |climb: &str, on: &str, by: &str| Check {
             photo_id: "p".into(),
             climb_uuid: climb.into(),
@@ -2065,46 +1901,10 @@ mod tests {
         assert!(s.checks_of_photo("q").unwrap().is_empty());
         assert!(s.clear_check("p", "c2").unwrap());
         assert!(!s.clear_check("p", "c2").unwrap(), "nothing left to clear");
-        assert_eq!(s.forget_checker("a@x").unwrap(), 1);
+        retire(&s, "a@x");
         let got = s.checks_of_photo("p").unwrap();
         assert_eq!(got["c1"].by, None, "the check stays, without the name");
         assert_eq!(got["c1"].checked_on, "2026-12-08");
-    }
-
-    #[test]
-    fn a_database_from_before_line_checks_gets_the_table_and_a_read_only_one_reads_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("old.db");
-        {
-            let c = Connection::open(&path).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.execute_batch(ORIGINS).unwrap();
-            c.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .unwrap();
-        }
-        let ro = Store::init(Connection::open(&path).unwrap(), path.clone(), true).unwrap();
-        assert!(ro.checks_of_photo("p").unwrap().is_empty());
-        drop(ro);
-        let s = Store::open(&path).unwrap();
-        s.set_check(&Check {
-            photo_id: "p".into(),
-            climb_uuid: "c1".into(),
-            checked_on: "2026-12-08".into(),
-            by: None,
-            line_hash: "abc".into(),
-            at: "2026-12-08T20:00:00Z".into(),
-        })
-        .unwrap();
-        drop(s);
-        // Reopening keeps the row; the user_version is unchanged, so an older
-        // build still opens the file.
-        let s = Store::open(&path).unwrap();
-        assert_eq!(s.checks_of_photo("p").unwrap().len(), 1);
-        let v: i64 = s
-            .conn()
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, SCHEMA_VERSION);
     }
 
     #[test]
@@ -2167,6 +1967,7 @@ mod tests {
     fn aliases_and_moving_a_photos_records_to_the_openbeta_id() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("a.db")).unwrap();
+        users(&s, &["crag@x"]);
         let o = |photo: &str, climb: &str, kind: &str| Origin {
             photo_id: photo.into(),
             climb_uuid: climb.into(),
@@ -2235,7 +2036,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.aliases().unwrap()["local:pedestal"].climb_uuid, "ob-2");
-        assert_eq!(s.forget_alias_author("crag@x").unwrap(), 1);
+        retire(&s, "crag@x");
         assert_eq!(s.aliases().unwrap()["local:pedestal"].by, None);
         assert!(s.remove_alias("local:pedestal").unwrap());
         assert!(!s.remove_alias("local:pedestal").unwrap());
@@ -2284,25 +2085,10 @@ mod tests {
     }
 
     #[test]
-    fn an_older_database_without_rock_pieces_reads_as_none_and_gains_the_table() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("old.db");
-        {
-            let c = Connection::open(&path).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .unwrap();
-        }
-        let st = Store::open(&path).unwrap();
-        assert_eq!(st.rock_pieces("p1").unwrap(), None);
-        st.set_rock_pieces("p1", "m", "[]").unwrap();
-        assert!(st.rock_pieces("p1").unwrap().is_some());
-    }
-
-    #[test]
-    fn the_first_uploader_stands_and_delete_my_data_clears_only_theirs() {
+    fn the_first_uploader_stands_and_a_retired_one_reads_as_nobody() {
         let dir = tempfile::tempdir().unwrap();
         let st = Store::open(&dir.path().join("a.db")).unwrap();
+        users(&st, &["a@example.com", "b@example.com"]);
         assert!(st.uploaders().unwrap().is_empty());
         assert!(st.set_uploader("p1", "a@example.com").unwrap());
         assert!(st.set_uploader("p2", "b@example.com").unwrap());
@@ -2310,41 +2096,47 @@ mod tests {
         // A retry, or someone else sending the same photo, changes nothing.
         assert!(!st.set_uploader("p1", "a@example.com").unwrap());
         assert!(!st.set_uploader("p1", "b@example.com").unwrap());
+        // Someone the users table doesn't know can't be an uploader.
+        assert!(st.set_uploader("p4", "who@example.com").is_err());
         let up = st.uploaders().unwrap();
         assert_eq!(up.len(), 3);
         assert_eq!(up["p1"], "a@example.com");
         assert_eq!(up["p2"], "b@example.com");
 
-        assert_eq!(st.forget_uploader("a@example.com").unwrap(), 2);
-        assert_eq!(st.forget_uploader("a@example.com").unwrap(), 0);
+        assert_eq!(st.named("a@example.com").unwrap(), (0, 0, 2));
+        assert_eq!(st.named("who@example.com").unwrap(), (0, 0, 0));
+        retire(&st, "a@example.com");
+        assert_eq!(st.named("a@example.com").unwrap(), (0, 0, 0));
         let up = st.uploaders().unwrap();
         assert_eq!(up.len(), 1);
         assert_eq!(up["p2"], "b@example.com");
-        // Forgotten stays forgotten: a later retry doesn't bring the name back.
-        assert!(!st.set_uploader("p1", "a@example.com").unwrap());
-        assert!(!st.uploaders().unwrap().contains_key("p1"));
     }
 
     #[test]
-    fn an_older_database_without_uploaders_lists_none_and_gains_the_table() {
+    fn a_version_1_annotations_file_is_refused_with_how_to_merge_it() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("old.db");
-        {
-            let c = Connection::open(&path).unwrap();
-            c.execute_batch(SCHEMA).unwrap();
-            c.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .unwrap();
-        }
-        // A read-only copy (as `check` opens a folder) has no table and lists none.
-        let ro = Store::in_memory().unwrap();
-        ro.conn()
-            .execute_batch("DROP TABLE photo_uploaders")
+        let path = dir.path().join("annotations.db");
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 1)
             .unwrap();
-        assert!(ro.uploaders().unwrap().is_empty());
+        let e = Store::open(&path).err().unwrap().to_string();
+        assert!(e.contains("db merge"), "{e}");
+    }
 
-        let st = Store::open(&path).unwrap();
-        assert!(st.uploaders().unwrap().is_empty());
-        st.set_uploader("p1", "a@example.com").unwrap();
-        assert_eq!(st.uploaders().unwrap()["p1"], "a@example.com");
+    fn users(s: &Store, emails: &[&str]) {
+        for e in emails {
+            crate::db::add_test_user(&s.raw(), e).unwrap();
+        }
+    }
+
+    /// What "Delete my data" does to the users row.
+    fn retire(s: &Store, email: &str) {
+        s.raw()
+            .execute(
+                "UPDATE users SET email = NULL, role = 'retired' WHERE email = ?1",
+                [email],
+            )
+            .unwrap();
     }
 }

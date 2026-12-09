@@ -6,9 +6,11 @@
 //! - [`validate`]: checks a sidecar alone, against its photo, and against a pack.
 //! - [`check`]: validates every sidecar in a folder.
 //! - [`folder`]: a folder of field photos.
+//! - [`db`]: the one database file and its users table.
 //! - [`store`]: the annotations database (sidecars, history, desk names, areas, trash).
 
 pub mod check;
+pub mod db;
 pub mod folder;
 pub mod format;
 pub mod pack;

@@ -162,12 +162,14 @@ impl NewReport {
 impl Reports {
     /// Opens (or creates) the reports database. `photos`: where shared photos go.
     pub fn open(db: &std::path::Path, photos: Option<PathBuf>) -> Result<Self> {
-        let conn = Connection::open(db).with_context(|| format!("opening {}", db.display()))?;
+        // In the one database file, so people are `users(id)`.
+        let conn = climbid_engine_topo::db::open(db)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS reports (
                id            TEXT PRIMARY KEY,
                created_unix  INTEGER NOT NULL,
-               reporter      TEXT NOT NULL,
+               -- NULL: ClimbID filed it itself.
+               reporter      INTEGER REFERENCES users(id),
                request_id    TEXT NOT NULL,
                what          TEXT NOT NULL,
                note          TEXT NOT NULL,
@@ -179,8 +181,9 @@ impl Reports {
                accuracy_m    REAL,
                has_photo     INTEGER NOT NULL,
                resolved_unix INTEGER,
-               resolved_by   TEXT
-             );",
+               resolved_by   INTEGER REFERENCES users(id)
+             );
+             CREATE INDEX IF NOT EXISTS reports_reporter ON reports(reporter);",
         )?;
         Ok(Self {
             db: Mutex::new(conn),
@@ -213,14 +216,21 @@ impl Reports {
             std::fs::rename(&tmp, dir.join(format!("{id}.jpg")))?;
             kept = true;
         }
-        self.conn().execute(
+        let conn = self.conn();
+        // ClimbID's own reports have no person behind them.
+        let reporter = if r.reporter == CLIMBID {
+            None
+        } else {
+            Some(climbid_engine_topo::db::user_id(&conn, &r.reporter)?)
+        };
+        conn.execute(
             "INSERT INTO reports (id, created_unix, reporter, request_id, what, note, status,
                                   area_uuid, climbs, lat, lng, accuracy_m, has_photo)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 now_unix(),
-                r.reporter,
+                reporter,
                 r.request_id,
                 r.what,
                 r.note,
@@ -245,11 +255,11 @@ impl Reports {
         let mut stmt = conn.prepare(
             "SELECT area_uuid, ?1 + ((created_unix - ?1) / 604800) * 604800 AS week, COUNT(*)
              FROM reports
-             WHERE created_unix >= ?1 AND area_uuid IS NOT NULL AND reporter != ?2
+             WHERE created_unix >= ?1 AND area_uuid IS NOT NULL AND reporter IS NOT NULL
              GROUP BY area_uuid, week ORDER BY area_uuid, week",
         )?;
         let rows = stmt
-            .query_map(params![since_unix, CLIMBID], |r| {
+            .query_map(params![since_unix], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -269,13 +279,16 @@ impl Reports {
 
     /// Newest first; resolved ones too when `all`.
     pub fn list(&self, all: bool) -> Result<Vec<Report>> {
-        self.select("WHERE ?1 OR resolved_unix IS NULL", rusqlite::params![all])
+        self.select(
+            "WHERE ?1 OR r.resolved_unix IS NULL",
+            rusqlite::params![all],
+        )
     }
 
     /// One report, resolved or not.
     pub fn get(&self, id: &str) -> Result<Option<Report>> {
         Ok(self
-            .select("WHERE id = ?1", rusqlite::params![id])?
+            .select("WHERE r.id = ?1", rusqlite::params![id])?
             .into_iter()
             .next())
     }
@@ -283,10 +296,19 @@ impl Reports {
     fn select(&self, filter: &str, args: impl rusqlite::Params) -> Result<Vec<Report>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, created_unix, reporter, request_id, what, note, status, area_uuid,
-                    climbs, lat, lng, accuracy_m, has_photo, resolved_unix, resolved_by
-             FROM reports {filter}
-             ORDER BY created_unix DESC, rowid DESC LIMIT 500"
+            "SELECT r.id, r.created_unix,
+                    CASE WHEN r.reporter IS NULL THEN '{CLIMBID}'
+                         ELSE COALESCE(u.email, '{deleted}') END,
+                    r.request_id, r.what, r.note, r.status, r.area_uuid,
+                    r.climbs, r.lat, r.lng, r.accuracy_m, r.has_photo, r.resolved_unix,
+                    CASE WHEN r.resolved_by IS NULL THEN NULL
+                         ELSE COALESCE(b.email, '{deleted}') END
+             FROM reports r
+             LEFT JOIN users u ON u.id = r.reporter
+             LEFT JOIN users b ON b.id = r.resolved_by
+             {filter}
+             ORDER BY r.created_unix DESC, r.rowid DESC LIMIT 500",
+            deleted = crate::auth::DELETED_ACCOUNT
         ))?;
         let rows = stmt.query_map(args, |r| {
             let climbs: String = r.get(8)?;
@@ -323,7 +345,8 @@ impl Reports {
     pub fn resolve(&self, id: &str, by: &str, resolved: bool) -> Result<bool> {
         let n = if resolved {
             self.conn().execute(
-                "UPDATE reports SET resolved_unix = ?2, resolved_by = ?3 WHERE id = ?1",
+                "UPDATE reports SET resolved_unix = ?2, \
+                   resolved_by = (SELECT id FROM users WHERE email = ?3) WHERE id = ?1",
                 params![id, now_unix(), by],
             )?
         } else {
@@ -363,21 +386,25 @@ impl Reports {
     }
 
     /// "Delete my data" for `email`: deletes the photos it shared with reports,
-    /// and takes its address, notes and location off them. What the answer was
-    /// and what was wrong stay, for the crag admins. Returns (reports, photos).
+    /// and takes its notes and location off them. What the answer was and what
+    /// was wrong stay, for the crag admins; they stop naming the person when the
+    /// account's users row is retired. Returns (reports, photos).
     pub fn forget(&self, email: &str) -> Result<(usize, usize)> {
+        let Some(user) = climbid_engine_topo::db::find_user(&self.conn(), email)? else {
+            return Ok((0, 0));
+        };
         let with_photo: Vec<String> = self
             .conn()
             .prepare("SELECT id FROM reports WHERE reporter = ?1 AND has_photo = 1")?
-            .query_map([email], |r| r.get(0))?
+            .query_map([user], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in &with_photo {
             self.drop_photo(id)?;
         }
         let n = self.conn().execute(
-            "UPDATE reports SET reporter = ?2, note = '', lat = NULL, lng = NULL, \
-             accuracy_m = NULL WHERE reporter = ?1",
-            params![email, crate::auth::DELETED_ACCOUNT],
+            "UPDATE reports SET note = '', lat = NULL, lng = NULL, accuracy_m = NULL \
+             WHERE reporter = ?1",
+            params![user],
         )?;
         Ok((n, with_photo.len()))
     }
@@ -664,6 +691,15 @@ async fn photo(
 mod tests {
     use super::*;
 
+    /// Opens the store with the people these tests act as in its users table.
+    fn open_with_people(db: &std::path::Path, photos: Option<PathBuf>) -> Reports {
+        let s = Reports::open(db, photos).unwrap();
+        for e in ["crag@example.com", "friend@example.com"] {
+            climbid_engine_topo::db::add_test_user(&s.conn(), e).unwrap();
+        }
+        s
+    }
+
     fn report() -> NewReport {
         NewReport {
             reporter: "friend@example.com".into(),
@@ -699,7 +735,7 @@ mod tests {
 
     #[test]
     fn counts_climbers_reports_per_wall_per_week() {
-        let s = Reports::open(std::path::Path::new(":memory:"), None).unwrap();
+        let s = open_with_people(std::path::Path::new(":memory:"), None);
         let since = 1_000_000_000;
         let week = 7 * 86_400;
         let wall = report().area_uuid.unwrap();
@@ -736,7 +772,7 @@ mod tests {
     #[test]
     fn stores_lists_and_resolves() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Reports::open(&dir.path().join("reports.db"), Some(dir.path().join("p"))).unwrap();
+        let s = open_with_people(&dir.path().join("reports.db"), Some(dir.path().join("p")));
         let (a, kept) = s.add(&report(), None).unwrap();
         assert!(!kept);
         let (b, kept) = s.add(&report(), Some(b"\xFF\xD8\xFFjpeg")).unwrap();
@@ -776,7 +812,7 @@ mod tests {
         use crate::storage::Retention;
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
-        let s = Reports::open(&dir.path().join("reports.db"), Some(photos.clone())).unwrap();
+        let s = open_with_people(&dir.path().join("reports.db"), Some(photos.clone()));
         let jpeg = &b"\xFF\xD8\xFFjpeg"[..];
         let day = 24 * 3600;
         let now = 1_900_000_000;
@@ -821,7 +857,7 @@ mod tests {
     fn an_expired_photo_already_gone_from_disk_is_still_marked() {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("p");
-        let s = Reports::open(&dir.path().join("reports.db"), Some(photos.clone())).unwrap();
+        let s = open_with_people(&dir.path().join("reports.db"), Some(photos.clone()));
         let (id, _) = s.add(&report(), Some(b"\xFF\xD8\xFFjpeg")).unwrap();
         backdate(&s, &id, 0, None);
         std::fs::remove_file(photos.join(format!("{id}.jpg"))).unwrap();
@@ -833,10 +869,14 @@ mod tests {
     #[test]
     fn without_a_photo_folder_no_photo_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Reports::open(&dir.path().join("reports.db"), None).unwrap();
+        let s = open_with_people(&dir.path().join("reports.db"), None);
         let (id, kept) = s.add(&report(), Some(b"\xFF\xD8\xFFjpeg")).unwrap();
         assert!(!kept);
         assert_eq!(s.photo(&id).unwrap(), None);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1); // just the db
+        // Just the database (and its write-ahead files).
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let name = f.unwrap().file_name().into_string().unwrap();
+            assert!(name.starts_with("reports.db"), "{name}");
+        }
     }
 }

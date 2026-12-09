@@ -21,7 +21,8 @@ for c in journalctl sleep; do printf '#!/bin/sh\nexit 0\n' > "$T/stub/$c"; done
 # systemctl logs its calls and tracks whether the server runs. A started server
 # "migrates" accounts.db (and leaves a WAL) when it's the version named in $T/migrate, like a new
 # version whose migration the old one can't read, and deletes annotations.db
-# too while $T/lose exists.
+# too while $T/lose exists. While $T/create exists it also creates climbid.db,
+# like a version that merges the old databases into a new one.
 cat > "$T/stub/systemctl" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/systemctl.log"
@@ -29,6 +30,7 @@ case "\$1 \$2" in
   "start climbid-engine"|"restart climbid-engine")
     touch "$T/running"
     if [ "\$(sed -n 2p "$T/bin/climbid-engine")" = "# \$(cat "$T/migrate" 2>/dev/null)" ]; then echo migrated >> "$T/data/accounts.db"; echo wal > "$T/data/accounts.db-wal"
+      if [ -f "$T/create" ]; then echo merged > "$T/data/climbid.db"; echo wal > "$T/data/climbid.db-wal"; fi
       if [ -f "$T/lose" ]; then rm -f "$T/data/annotations.db"; fi
     fi ;;
   "stop climbid-engine") rm -f "$T/running" ;;
@@ -154,6 +156,17 @@ if run v7 >/dev/null 2>&1; then fail "unhealthy deploy reported success"; fi
 rm "$T/migrate" "$T/lose"; touch "$T/healthy"
 [ "$(cat "$T/data/annotations.db" 2>/dev/null)" = "annotations before" ] || fail "lost annotations.db not restored"
 [ "$(stat -c %a "$T/data/annotations.db")" = 640 ] || fail "restored annotations.db isn't 640"
+
+echo "-- a database the failed version created is removed, so the next try builds it afresh"
+echo v7 > "$T/migrate"; touch "$T/create"; rm "$T/healthy"
+echo "pack before" > "$T/data/pack.db"
+if run v7 >/dev/null 2>&1; then fail "unhealthy deploy reported success"; fi
+rm "$T/migrate" "$T/create"; touch "$T/healthy"
+[ -e "$T/data/climbid.db" ] && fail "the failed version's new database was left for the next deploy to trust"
+[ -e "$T/data/climbid.db-wal" ] && fail "the failed version's new database left its WAL"
+[ "$(cat "$T/data/accounts.db")" = "accounts before" ] || fail "accounts.db not put back"
+[ "$(cat "$T/data/annotations.db")" = "annotations before" ] || fail "annotations.db changed"
+[ "$(cat "$T/data/pack.db")" = "pack before" ] || fail "rollback touched pack.db"
 
 echo "-- a database that can't be snapshotted stops the deploy, and the old version runs"
 echo BROKEN > "$T/data/reports.db"
