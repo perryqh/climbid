@@ -12,6 +12,8 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px;
   border-bottom: 1px solid var(--line); background: var(--panel); }
 header .spacer { flex: 1; }
+/* The way back: ‹ ClimbID on the web desk, ‹ Identify in suggest mode. */
+header a.back { color: var(--accent); text-decoration: none; font-weight: 600; }
 #photo-name { color: var(--quiet); font-family: ui-monospace, monospace; font-size: 12px; }
 #dirty { color: var(--warn); font-weight: 600; }
 /* The save result sits in the header: on a phone the Check list is below the fold. */
@@ -161,7 +163,6 @@ nav#photos .trashed button { grid-column: 2; grid-row: 1 / span 2; }
 body[data-mode=suggest] #photos-toggle, body[data-mode=suggest] nav#photos,
 body[data-mode=suggest] #photo-props, body[data-mode=suggest] .desk-only { display: none !important; }
 body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr) 320px; }
-body[data-mode=suggest] header a.back { color: var(--accent); text-decoration: none; font-weight: 600; }
 @media (max-width: 900px), (orientation: portrait) and (max-width: 1300px) {
   body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr); }
 }
