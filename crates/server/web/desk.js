@@ -23,6 +23,11 @@ const lineMethods = new Map();
 let climbs = { tagged: [], areas: [], area_name: null };
 let sel = { line: -1, point: -1, mask: -1 };
 let maskMode = false;
+// Rock pieces: the open photo split into pieces by the nightly model, each
+// flagged rock or not. In piece mode a tap flips the piece under it, and the
+// rock pieces become the photo's rock mask (the server outlines them).
+let pieces = null;         // { id, list: [{ rings, rock }], areas: [number], flags: [bool] } or null
+let pieceMode = false;
 let dirty = false;
 let undoStack = [], redoStack = [];
 let view = { s: 1, tx: 0, ty: 0 };
@@ -151,6 +156,8 @@ async function openPhoto(id) {
   sel = { line: -1, point: -1, mask: -1 };
   lastErrors = new Map();
   undoStack = []; redoStack = []; maskMode = false; tool = null;
+  pieces = null; pieceMode = false; renderPieces();
+  loadPieces(id);
   next = null; walkSkipped = new Set(); order = null;
   setDirty(changed());
   saveStatus('');
@@ -957,6 +964,11 @@ function onDown(e) {
   const px = imagePoint(e);
   const touch = e.pointerType === 'touch';
 
+  if (pieceMode) {
+    if (touch) drag = { kind: 'tap', at: stagePoint(e), px };
+    else flipPiece(px);
+    return;
+  }
   if (maskMode) {
     const k = hitMask(px);
     if (k >= 0) { sel.mask = k; startDrag('mask', { k }, false, e); render(); return; }
@@ -973,6 +985,7 @@ function onDown(e) {
 
 /** What a click or tap on the photo does, away from an existing point. */
 function act(px, shift, e) {
+  if (pieceMode) { flipPiece(px); return; }
   if (maskMode) {
     edit(() => {
       cur.sidecar.rock_mask = cur.sidecar.rock_mask || [];
@@ -1378,6 +1391,7 @@ function onKey(e) {
   if (mod && k === 'z') { e.preventDefault(); undo(!e.shiftKey); return; }
   if (mod) return;
   if (k === ' ') { spaceDown = true; $('stage').classList.add('panning'); e.preventDefault(); return; }
+  if (pieceMode && (k === 'enter' || k === 'escape')) { leavePieces(); return; }
   if (k === 'enter' || k === 'escape') { finishLine(); return; }
   if (k === 'f') { fit(); return; }
   if (k === 'm') { toggleMask(); return; }
@@ -1399,10 +1413,115 @@ function onKey(e) {
 }
 
 function toggleMask() {
+  if (pieceMode) leavePieces();
   maskMode = !maskMode; tool = null;
   if (maskMode) { sel = { line: -1, point: -1, mask: -1 }; next = null; }
   hint(maskMode ? 'Tap or click around the rock. Drag to adjust, Delete removes, M when done.' : '');
   render(); renderSide();
+}
+
+// ---------- rock pieces ----------
+
+/** Area of a piece in photo pixels (even-odd rings), for picking the smallest under a tap. */
+function pieceArea(rings) {
+  let a = 0;
+  for (const r of rings) {
+    let s = 0;
+    for (let k = 0; k < r.length; k++) {
+      const p = r[k], q = r[(k + 1) % r.length];
+      s += p[0] * q[1] - q[0] * p[1];
+    }
+    a += Math.abs(s) / 2;
+  }
+  return a;
+}
+
+function insidePiece(rings, u, v) {
+  let c = false;
+  for (const r of rings) {
+    for (let k = 0, j = r.length - 1; k < r.length; j = k++) {
+      const a = r[k], b = r[j];
+      if ((a[1] > v) !== (b[1] > v) && u < a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])) c = !c;
+    }
+  }
+  return c;
+}
+
+async function loadPieces(id) {
+  if (SUGGEST) return;
+  const r = await api('GET', `api/photos/${encodeURIComponent(id)}/pieces`);
+  if (!cur || cur.id !== id || r.status !== 200 || !Array.isArray(r.json?.pieces) || !r.json.pieces.length) return;
+  const list = r.json.pieces;
+  pieces = { id, list, areas: list.map((p) => pieceArea(p.rings)), flags: list.map((p) => !!p.rock) };
+  renderPieces();
+}
+
+function enterPieces() {
+  if (!pieces || !cur || pieces.id !== cur.id) return;
+  maskMode = false; tool = null; next = null;
+  sel = { line: -1, point: -1, mask: -1 };
+  pieceMode = true;
+  hint('Tap a piece to switch it between rock (green) and not rock. Then Use as rock mask.');
+  render(); renderSide(); renderPieces();
+}
+
+function leavePieces() {
+  pieceMode = false;
+  hint('');
+  render(); renderPieces();
+}
+
+/** Flips the smallest piece under image point `px`. */
+function flipPiece(px) {
+  if (!pieces) return;
+  const u = px[0] / W(), v = px[1] / H();
+  let best = -1;
+  pieces.list.forEach((p, i) => {
+    if (insidePiece(p.rings, u, v) && (best < 0 || pieces.areas[i] < pieces.areas[best])) best = i;
+  });
+  if (best < 0) return;
+  pieces.flags[best] = !pieces.flags[best];
+  render(); renderPieces();
+}
+
+async function usePieces() {
+  if (!pieces || !cur) return;
+  const id = cur.id;
+  $('pieces-use').disabled = true;
+  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/pieces/mask`, JSON.stringify({ rock: pieces.flags }));
+  $('pieces-use').disabled = false;
+  if (!cur || cur.id !== id) return;
+  if (r.status !== 200 || !Array.isArray(r.json?.rock_mask)) {
+    hint(`Couldn't make the mask: ${failText(r)}`);
+    return;
+  }
+  edit(() => { cur.sidecar.rock_mask = r.json.rock_mask; sel.mask = -1; });
+  leavePieces();
+  const kept = Number(r.json.kept);
+  hint(kept < 0.95
+    ? `Rock mask set from the biggest group of rock pieces (${Math.round(kept * 100)}% of what you picked). Trace the rest by hand if it matters.`
+    : 'Rock mask set from the rock pieces. Save to keep it.');
+}
+
+function renderPieces() {
+  const has = !!pieces && !!cur && pieces.id === cur.id;
+  $('pieces-mode').hidden = !has || SUGGEST;
+  $('pieces-mode').classList.toggle('on', pieceMode);
+  $('pieces-bar').hidden = !pieceMode;
+  if (has) {
+    const n = pieces.flags.filter(Boolean).length;
+    $('pieces-count').textContent = `${n} of ${pieces.list.length} pieces are rock`;
+  }
+}
+
+function drawPieces(svg, u) {
+  pieces.list.forEach((p, i) => {
+    const d = p.rings.map((r) => 'M' + r.map((q) => `${q[0] * W()},${q[1] * H()}`).join('L') + 'Z').join('');
+    const rock = pieces.flags[i];
+    el('path', { d, 'fill-rule': 'evenodd', 'data-piece': i, 'data-rock': rock ? '1' : '0',
+      fill: rock ? 'rgba(52,199,89,.35)' : 'rgba(0,0,0,.45)',
+      stroke: rock ? '#34c759' : 'rgba(255,255,255,.55)', 'stroke-width': 1.2 * u }, svg);
+  });
 }
 
 // ---------- drawing ----------
@@ -1420,6 +1539,7 @@ function render() {
   if (!cur) return;
   const u = 1 / view.s;  // one screen pixel in image px
 
+  if (pieceMode && pieces) drawPieces(svg, u);
   const mask = cur.sidecar.rock_mask;
   if (mask && mask.length) {
     const pts = mask.map(toPx).map((p) => p.join(',')).join(' ');
@@ -1470,7 +1590,7 @@ function render() {
       fill: '#fff', stroke: '#000', 'stroke-width': 3 * u, 'paint-order': 'stroke', class: 'order-preview' }, svg);
     t.textContent = c ? c.name : '?';
   }
-  $('mode').textContent = maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
+  $('mode').textContent = pieceMode ? 'Rock pieces' : maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
   $('mask-mode').classList.toggle('on', maskMode);
   renderTools();
   renderNext();
@@ -1958,6 +2078,9 @@ function wire() {
   $('fit').onclick = fit;
   $('help-toggle').onclick = () => { $('help').hidden = !$('help').hidden; };
   $('mask-mode').onclick = toggleMask;
+  $('pieces-mode').onclick = () => (pieceMode ? leavePieces() : enterPieces());
+  $('pieces-use').onclick = usePieces;
+  $('pieces-cancel').onclick = leavePieces;
   $('mask-clear').onclick = () => cur && edit(() => { delete cur.sidecar.rock_mask; sel.mask = -1; });
   $('role-test').onchange = (e) => cur && edit(() => { cur.sidecar.photo.role = e.target.checked ? 'test' : 'reference'; });
   $('start').onchange = (e) => edit(() => { lines()[sel.line].start = e.target.value; });

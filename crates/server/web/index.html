@@ -51,6 +51,11 @@
       <button id="next-order" hidden title="Name the unnamed lines by their left-to-right order (O)">Name by order</button>
       <button id="next-stop" title="Stop walking the climbs (Esc)">Stop</button>
     </div>
+    <div id="pieces-bar" hidden role="status">
+      <span id="pieces-count"></span>
+      <button id="pieces-use" title="Make the rock mask from the green pieces">Use as rock mask</button>
+      <button id="pieces-cancel" title="Leave the pieces as they were (Esc)">Cancel</button>
+    </div>
     <div id="hint"></div>
   </section>
   <aside>
@@ -110,6 +115,7 @@
     <div class="row desk-only">
       <button id="mask-mode" title="Trace the rock (M)">Trace rock mask</button>
       <button id="mask-clear">Clear mask</button>
+      <button id="pieces-mode" hidden title="The photo split into pieces overnight: tap pieces to mark rock, then use them as the mask">Pick rock pieces</button>
     </div>
 
     <details class="desk-only" id="history">
@@ -175,6 +181,7 @@
     <tr><td>B A L P C</td><td>bolt, anchor, belay, piton, crux marker at the cursor</td></tr>
     <tr><td>R</td><td>Follow rock on or off: each new segment follows the crack or edge between your taps (Ctrl+Z straightens it)</td></tr>
     <tr><td>M</td><td>rock mask mode on or off</td></tr>
+    <tr><td>Pick rock pieces</td><td>tap pieces to switch rock (green) and not rock, then Use as rock mask; Esc cancels</td></tr>
     <tr><td>Wheel, pinch</td><td>zoom</td></tr>
     <tr><td>Tap (finger or pen)</td><td>add or insert a point, like a click</td></tr>
     <tr><td>One-finger drag</td><td>on a point moves it, elsewhere pans</td></tr>

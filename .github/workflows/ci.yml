@@ -143,6 +143,8 @@ jobs:
         run: node crates/server/web/tests/desk_walk.cjs
       - name: Desk name unnamed lines by left-to-right order tests
         run: node crates/server/web/tests/desk_name_order.cjs
+      - name: Desk rock pieces (tap to fix, then use as the rock mask)
+        run: node crates/server/web/tests/desk_pieces.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests
