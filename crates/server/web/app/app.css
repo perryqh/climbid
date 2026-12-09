@@ -339,9 +339,9 @@ body.vf-open { overflow: hidden; }
 .bars { list-style: none; padding: 0; margin: 8px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
 .bars li { display: grid; grid-template-columns: 5.5em 1fr 3em; align-items: center; gap: 8px; padding: 3px 0; }
 .bar-track { height: 12px; }
-.bar { display: block; height: 12px; min-width: 2px; background: var(--pine); border-radius: 0 4px 4px 0; }
+.bar-fill { display: block; height: 12px; min-width: 2px; background: var(--pine); border-radius: 0 4px 4px 0; }
 .bar-value { text-align: right; color: var(--muted); }
-@media (prefers-color-scheme: dark) { .bar { background: #7fb894; } }
+@media (prefers-color-scheme: dark) { .bar-fill { background: #7fb894; } }
 /* Coverage: the help-draw queue for crag admins. */
 .help-draw { margin: 14px 0; }
 .help-list { padding-left: 22px; }
