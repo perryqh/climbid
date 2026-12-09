@@ -4,9 +4,10 @@
 //! carries lines onto a climber's photo. Where the two photos don't match well
 //! enough to place it, the old line can't be trusted to agree, so it is set aside.
 
+use crate::homography::Homography;
 use crate::identify::{Index, Reference, identify_with};
 use crate::matcher::Extracted;
-use crate::transfer::{PairGeometry, Params, Tier, project_line};
+use crate::transfer::{PairGeometry, Params, Tier, densify, project_line, to_norm, to_px};
 use climbid_engine_topo::format::{Line, Pt};
 
 /// A carried line has to land at least this much inside the target photo.
@@ -98,6 +99,187 @@ pub fn guesses(
             })
         })
         .collect()
+}
+
+/// Fewest and most matching spots a person can pick to carry lines by hand.
+pub const MIN_PICKS: usize = 4;
+pub const MAX_PICKS: usize = 12;
+/// With more than four spots, each must land within this share of the target
+/// photo's diagonal of where the fit puts it, or one was picked wrong.
+pub const MAX_PICK_ERROR: f64 = 0.03;
+/// The spots must cover at least this share of each photo...
+const MIN_PICK_AREA: f64 = 0.01;
+/// ...and with exactly four, no three may be this close to a line (triangle
+/// area as a share of the photo).
+const MIN_PICK_TRIANGLE: f64 = 0.002;
+
+/// Why spots a person picked can't carry lines.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PickRefusal {
+    TooFew,
+    TooMany,
+    /// A spot outside its photo.
+    OutOfFrame,
+    /// The spots are bunched together or (nearly) in a line on one photo.
+    Bunched,
+    /// The spots don't agree on one view change: the worst is this share of the
+    /// target's diagonal off.
+    Disagree(f64),
+    /// The fit would mirror the photo or throw part of it to infinity.
+    Folds,
+}
+
+impl std::fmt::Display for PickRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooFew => write!(f, "pick at least {MIN_PICKS} matching spots on both photos"),
+            Self::TooMany => write!(f, "pick at most {MAX_PICKS} matching spots"),
+            Self::OutOfFrame => write!(f, "every spot must be on its photo"),
+            Self::Bunched => write!(
+                f,
+                "spread the spots out: they're bunched together, or three are nearly in a line"
+            ),
+            Self::Disagree(e) => write!(
+                f,
+                "the spots don't agree with each other (one is about {:.0}% of the photo off); \
+                 check each pair marks the same spot",
+                e * 100.0
+            ),
+            Self::Folds => write!(
+                f,
+                "those spots would flip or fold the photo; check they're in the same order on both"
+            ),
+        }
+    }
+}
+
+/// Carries `lines` from a photo of `from_size` (pixels, upright) onto one of
+/// `to_size`, by the view change that `picks` (matching spots, as fractions of
+/// each photo: (on from, on to)) give. For when the matcher can't pair two
+/// photos of one wall (a steep shot up the cliff, a big change of angle): a
+/// person taps the same spots on both. Each line comes back like [`carry`]'s,
+/// unplaced when less than [`MIN_IN_FRAME`] of it lands on the target.
+pub fn carry_by_picks(
+    lines: &[&Line],
+    from_size: (f64, f64),
+    to_size: (f64, f64),
+    picks: &[(Pt, Pt)],
+) -> Result<Vec<Carried>, PickRefusal> {
+    if picks.len() < MIN_PICKS {
+        return Err(PickRefusal::TooFew);
+    }
+    if picks.len() > MAX_PICKS {
+        return Err(PickRefusal::TooMany);
+    }
+    let unit = |q: &Pt| q.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v));
+    if !picks.iter().all(|(a, b)| unit(a) && unit(b)) {
+        return Err(PickRefusal::OutOfFrame);
+    }
+    for side in [0, 1] {
+        let pts: Vec<Pt> = picks
+            .iter()
+            .map(|p| if side == 0 { p.0 } else { p.1 })
+            .collect();
+        if hull_area(&pts) < MIN_PICK_AREA {
+            return Err(PickRefusal::Bunched);
+        }
+        if pts.len() == MIN_PICKS {
+            for (i, j, k) in [(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)] {
+                if triangle(pts[i], pts[j], pts[k]) < MIN_PICK_TRIANGLE {
+                    return Err(PickRefusal::Bunched);
+                }
+            }
+        }
+    }
+    let pairs: Vec<(Pt, Pt)> = picks
+        .iter()
+        .map(|(a, b)| (to_px(*a, from_size), to_px(*b, to_size)))
+        .collect();
+    let h = Homography::fit(&pairs, None).ok_or(PickRefusal::Folds)?;
+    if h.warp(from_size).folds {
+        return Err(PickRefusal::Folds);
+    }
+    let diag = to_size.0.hypot(to_size.1);
+    let worst = pairs
+        .iter()
+        .map(|(a, b)| h.error(*a, *b) / diag)
+        .fold(0.0, f64::max);
+    if worst > MAX_PICK_ERROR {
+        return Err(PickRefusal::Disagree(worst));
+    }
+    let step = Params::default().step * from_size.0.hypot(from_size.1);
+    Ok(lines
+        .iter()
+        .map(|l| place(l, &h, from_size, to_size, step).map_or(Carried::Unplaced, Carried::Redrawn))
+        .collect())
+}
+
+/// One line through `h`, as [`carry`] would draw it, or None when it doesn't
+/// land on the target well enough.
+fn place(l: &Line, h: &Homography, from: (f64, f64), to: (f64, f64), step: f64) -> Option<Line> {
+    if l.points.len() < 2 {
+        return None;
+    }
+    let ctrl: Vec<Pt> = l.points.iter().map(|&q| to_px(q, from)).collect();
+    let dense = densify(&ctrl, step);
+    let pts: Vec<Pt> = dense
+        .iter()
+        .map(|d| h.apply(d.0).map(|q| to_norm(q, to)))
+        .collect::<Option<_>>()?;
+    let inside = |q: &&Pt| (0.0..=1.0).contains(&q[0]) && (0.0..=1.0).contains(&q[1]);
+    if (pts.iter().filter(inside).count() as f64) < MIN_IN_FRAME * pts.len() as f64 {
+        return None;
+    }
+    let mut seg = vec![false; l.points.len() - 1];
+    for [a, b] in &l.hidden {
+        for s in *a..*b {
+            if let Some(x) = seg.get_mut(s) {
+                *x = true;
+            }
+        }
+    }
+    let hidden: Vec<bool> = (0..pts.len().saturating_sub(1))
+        .map(|i| seg[dense[i].1.min(seg.len() - 1)])
+        .collect();
+    to_line(l, &pts, &hidden)
+}
+
+fn triangle(a: Pt, b: Pt, c: Pt) -> f64 {
+    ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+}
+
+/// Area of the convex hull of `pts` (monotone chain).
+fn hull_area(pts: &[Pt]) -> f64 {
+    let mut p: Vec<Pt> = pts.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let cross = |o: Pt, a: Pt, b: Pt| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut hull: Vec<Pt> = Vec::new();
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &Pt>> = if pass == 0 {
+            Box::new(p.iter())
+        } else {
+            Box::new(p.iter().rev())
+        };
+        for &q in iter {
+            while hull.len() >= start + 2
+                && cross(hull[hull.len() - 2], hull[hull.len() - 1], q) <= 0.0
+            {
+                hull.pop();
+            }
+            hull.push(q);
+        }
+        hull.pop();
+    }
+    let n = hull.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (hull[i], hull[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
 }
 
 /// A sidecar line from a projected one: the part inside the frame, simplified,
@@ -405,5 +587,132 @@ mod tests {
         });
         let climbs: Vec<&str> = got.iter().map(|g| g.line.climb_uuid.as_str()).collect();
         assert_eq!(climbs, ["c1"]);
+    }
+
+    /// Spots on "from" and where a known view change (half size, moved right
+    /// and down) puts them on "to".
+    fn picks(spots: &[Pt]) -> Vec<(Pt, Pt)> {
+        spots
+            .iter()
+            .map(|&q| (q, [0.25 + 0.5 * q[0], 0.2 + 0.5 * q[1]]))
+            .collect()
+    }
+
+    const CORNERS: [Pt; 4] = [[0.1, 0.1], [0.9, 0.15], [0.85, 0.9], [0.15, 0.85]];
+    const SIZE: (f64, f64) = (480.0, 640.0);
+
+    #[test]
+    fn spots_picked_by_hand_carry_lines_through_their_view_change() {
+        let mut l = line(vec![[0.2, 0.8], [0.25, 0.5], [0.3, 0.2]]);
+        l.hidden = vec![[1, 2]];
+        let out = carry_by_picks(&[&l], SIZE, SIZE, &picks(&CORNERS)).unwrap();
+        let Carried::Redrawn(got) = &out[0] else {
+            panic!("{out:?}")
+        };
+        let want: Vec<Pt> = l
+            .points
+            .iter()
+            .map(|q| [0.25 + 0.5 * q[0], 0.2 + 0.5 * q[1]])
+            .collect();
+        assert!(near(&got.points, &want), "{got:?}");
+        assert_eq!(got.hidden, vec![[1, 2]], "the hidden stretch comes along");
+        assert_eq!(
+            (got.climb_uuid.as_str(), got.note.as_str()),
+            ("c1", "the wide one")
+        );
+
+        // More spots that agree are fine, and so is a different photo size.
+        let mut five = CORNERS.to_vec();
+        five.push([0.5, 0.45]);
+        let wide = (640.0, 480.0);
+        let out = carry_by_picks(&[&l], SIZE, wide, &picks(&five)).unwrap();
+        let Carried::Redrawn(got) = &out[0] else {
+            panic!("{out:?}")
+        };
+        assert!(near(&got.points, &want), "{got:?}");
+    }
+
+    #[test]
+    fn a_line_that_lands_off_the_photo_is_unplaced() {
+        // Twice the size, about the middle: the photo's edges map off the target.
+        let inner: Vec<(Pt, Pt)> = [[0.3, 0.3], [0.7, 0.32], [0.68, 0.7], [0.32, 0.68]]
+            .iter()
+            .map(|&q: &Pt| (q, [q[0] * 2.0 - 0.5, q[1] * 2.0 - 0.5]))
+            .collect();
+        let off = line(vec![[0.05, 0.95], [0.08, 0.6], [0.1, 0.05]]);
+        let on = line(vec![[0.45, 0.6], [0.5, 0.4]]);
+        let out = carry_by_picks(&[&off, &on], SIZE, SIZE, &inner).unwrap();
+        assert_eq!(out[0], Carried::Unplaced);
+        assert!(matches!(out[1], Carried::Redrawn(_)), "{out:?}");
+        // A line with a single point has nothing to carry.
+        let dot = line(vec![[0.5, 0.5]]);
+        assert_eq!(
+            carry_by_picks(&[&dot], SIZE, SIZE, &picks(&CORNERS)).unwrap(),
+            vec![Carried::Unplaced]
+        );
+    }
+
+    #[test]
+    fn spots_that_cant_give_a_view_change_are_refused() {
+        let l = line(vec![[0.2, 0.8], [0.3, 0.2]]);
+        let go = |p: &[(Pt, Pt)]| carry_by_picks(&[&l], SIZE, SIZE, p).unwrap_err();
+        assert_eq!(go(&picks(&CORNERS[..3])), PickRefusal::TooFew);
+        let many: Vec<Pt> = (0..13)
+            .map(|i| [0.1 + 0.06 * i as f64, if i % 2 == 0 { 0.1 } else { 0.9 }])
+            .collect();
+        assert_eq!(go(&picks(&many)), PickRefusal::TooMany);
+        let mut out = picks(&CORNERS);
+        out[2].1 = [1.2, 0.5];
+        assert_eq!(go(&out), PickRefusal::OutOfFrame);
+        let mut nan = picks(&CORNERS);
+        nan[0].0 = [f64::NAN, 0.5];
+        assert_eq!(go(&nan), PickRefusal::OutOfFrame);
+        // Bunched in a corner, or three of four along one crack.
+        let bunch = [[0.1, 0.1], [0.15, 0.1], [0.15, 0.14], [0.1, 0.14]];
+        assert_eq!(go(&picks(&bunch)), PickRefusal::Bunched);
+        let in_line = [[0.1, 0.1], [0.5, 0.5], [0.9, 0.9], [0.9, 0.1]];
+        assert_eq!(go(&picks(&in_line)), PickRefusal::Bunched);
+        // Bunched on the target only.
+        let mut squashed = picks(&CORNERS);
+        for (i, p) in squashed.iter_mut().enumerate() {
+            p.1 = [0.5 + 0.01 * (i % 2) as f64, 0.5 + 0.01 * (i / 2) as f64];
+        }
+        assert_eq!(go(&squashed), PickRefusal::Bunched);
+        // Mirrored: the pairs are in the wrong order on one photo.
+        let mirrored: Vec<(Pt, Pt)> = CORNERS.iter().map(|&q| (q, [1.0 - q[0], q[1]])).collect();
+        assert_eq!(go(&mirrored), PickRefusal::Folds);
+        // A fifth spot picked on the wrong feature.
+        let mut five = picks(&CORNERS);
+        five.push(([0.5, 0.5], [0.75, 0.75]));
+        match go(&five) {
+            PickRefusal::Disagree(e) => assert!(e > MAX_PICK_ERROR, "{e}"),
+            r => panic!("{r:?}"),
+        }
+        // Each refusal says what to do in words.
+        assert!(
+            PickRefusal::Bunched
+                .to_string()
+                .starts_with("spread the spots out")
+        );
+        assert!(
+            PickRefusal::Disagree(0.1)
+                .to_string()
+                .contains("about 10% of the photo off")
+        );
+    }
+
+    #[test]
+    fn hull_area_counts_only_the_outline() {
+        let sq = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [0.5, 0.5],
+            [0.2, 0.7],
+        ];
+        assert!((hull_area(&sq) - 1.0).abs() < 1e-12);
+        assert!((hull_area(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]) - 0.5).abs() < 1e-12);
+        assert_eq!(hull_area(&[[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]]), 0.0);
     }
 }

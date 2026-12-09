@@ -65,6 +65,7 @@
         <audio id="photo-voice-audio" controls preload="none"></audio>
         <button id="photo-voice-delete" class="link danger" title="Remove the voice clip; the typed note stays">Remove clip</button>
       </div>
+      <button id="carry-open" type="button" title="When lines don't carry over by themselves: tap the same spots on both photos">Carry lines from another photo…</button>
       <button id="delete-photo" class="danger" title="Take it off the desk and out of Identify. It can be restored.">Delete photo</button>
     </div>
     <p id="suggest-done" role="status" hidden></p>
@@ -195,6 +196,24 @@
     <div class="buttons">
       <button id="consent-cancel" type="button">Cancel</button>
       <button id="consent-send" type="button" class="primary" disabled>Send</button>
+    </div>
+  </div>
+</div>
+<div id="carry" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="carry-title">
+    <h2 id="carry-title">Carry lines from another photo</h2>
+    <p>Tap a spot on the left photo, then the same spot on this one. Do it at least 4 times, spread
+      across the wall (corners of roofs, ends of cracks, edges of ledges). The lines arrive as guesses to check.</p>
+    <label>From <select id="carry-from"></select></label>
+    <div class="panes">
+      <div class="pane"><div class="pick-wrap" id="carry-src"><img alt="The photo to carry lines from" draggable="false"></div></div>
+      <div class="pane"><div class="pick-wrap" id="carry-dst"><img alt="This photo" draggable="false"></div></div>
+    </div>
+    <p id="carry-status" role="status"></p>
+    <div class="buttons">
+      <button id="carry-undo" type="button">Undo spot</button>
+      <button id="carry-cancel" type="button">Cancel</button>
+      <button id="carry-go" type="button" class="primary" disabled>Carry lines</button>
     </div>
   </div>
 </div>
