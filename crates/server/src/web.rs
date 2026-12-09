@@ -1297,6 +1297,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_page_has_the_tab_icon() {
+        // The desk, join and People pages once shipped without it (blank tab).
+        let icon = LANDING_HTML
+            .lines()
+            .find(|l| l.contains("rel=\"icon\""))
+            .expect("landing favicon")
+            .trim();
+        assert!(
+            icon.contains("href=\"data:image/svg+xml,"),
+            "favicon stays inline"
+        );
+        let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+        let mut pages = 0;
+        for dir in [web.clone(), web.join("app")] {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|e| e == "html") {
+                    let html = std::fs::read_to_string(&path).unwrap();
+                    assert!(html.contains(icon), "{} has no tab icon", path.display());
+                    pages += 1;
+                }
+            }
+        }
+        assert!(pages >= 14, "only found {pages} pages");
+    }
+
+    #[test]
     fn sign_in_copy_offers_google_and_email() {
         // Invites aren't tied to one Google account since email links (PR 57).
         let pages = [

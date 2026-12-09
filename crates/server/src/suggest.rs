@@ -58,7 +58,7 @@ static SUGGEST_HTML: LazyLock<&'static str> = LazyLock::new(|| {
     let html = crate::desk::INDEX_HTML
         .replace("<body>", "<body data-mode=\"suggest\">")
         .replace(
-            "<title>climbid-engine desk</title>",
+            "<title>Desk · ClimbID</title>",
             "<title>Add or fix lines · ClimbID</title>",
         );
     Box::leak(html.into_boxed_str())
