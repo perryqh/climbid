@@ -547,12 +547,16 @@ function markMethod(id, climb, method) {
   if (!was || METHOD_RANK.indexOf(method) > METHOD_RANK.indexOf(was)) m.set(climb, method);
 }
 
-/** The x-line-methods header for a save of `body` on photo `id`: only climbs being sent. */
+/**
+ * The x-line-methods header for a save of `body` on photo `id`: only drawn
+ * climbs being sent. A start only (one point) isn't a drawn line yet, so it
+ * claims no method.
+ */
 function methodsHeader(id, body) {
   const m = lineMethods.get(id);
   if (!m) return {};
   const out = {};
-  for (const l of body.lines) if (m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
+  for (const l of body.lines) if (l.points.length >= 2 && m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
   return Object.keys(out).length ? { 'x-line-methods': JSON.stringify(out) } : {};
 }
 
@@ -2031,6 +2035,24 @@ function suggestDone(text) {
   p.hidden = !text;
 }
 
+/**
+ * On the web app (the desk at /desk/), a link back to the signed-in home page,
+ * like the ClimbID link on the app's other pages. The local `desk` command
+ * serves the desk at / with no home page, so it gets none. Leaving keeps the
+ * open photo's unsaved changes as a draft on this device; if the browser won't
+ * keep drafts, the beforeunload check asks first.
+ */
+function addHomeLink() {
+  if (!location.pathname.startsWith('/desk/')) return;
+  const home = document.createElement('a');
+  home.className = 'back';
+  home.id = 'home';
+  home.href = '/app';
+  home.textContent = '‹ ClimbID';
+  home.title = 'Back to the ClimbID home page';
+  $('photos-toggle').before(home);
+}
+
 async function startSuggest() {
   for (const h of document.querySelectorAll('aside h3')) {
     if (h.textContent === 'Tagged on this photo') h.textContent = 'On this wall';
@@ -2172,6 +2194,7 @@ if (SUGGEST) {
   $('consent-send').onclick = () => { if (ticked()) sendSuggestion(); };
   startSuggest();
 } else {
+  addHomeLink();
   // ?photo=<id> opens that photo (the Reports page links here).
   const want = new URLSearchParams(location.search).get('photo');
   loadPhotos().then(() => {
