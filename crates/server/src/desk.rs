@@ -53,7 +53,7 @@ pub struct Actor(pub String);
 #[derive(Clone, Debug)]
 pub struct Scope(pub Crags);
 
-fn crags(scope: Option<Extension<Scope>>) -> Crags {
+pub(crate) fn crags(scope: Option<Extension<Scope>>) -> Crags {
     scope.map_or(Crags::All, |Extension(Scope(c))| c)
 }
 
@@ -264,7 +264,7 @@ impl State {
 
     /// The photo, if `crags` covers it. A photo outside them is refused, not
     /// hidden: the desk only lists the ones inside.
-    fn entry_in(&self, id: &str, crags: &Crags) -> Result<PhotoEntry, ApiError> {
+    pub(crate) fn entry_in(&self, id: &str, crags: &Crags) -> Result<PhotoEntry, ApiError> {
         let entry = self.entry(id)?;
         self.check_area(&entry, crags)?;
         Ok(entry)
@@ -498,6 +498,10 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         .route(&at("/api/photos"), get(list_photos))
         .route(&at("/api/photos/{id}/image"), get(photo_image))
         .route(
+            &at("/api/photos/{id}/trace"),
+            post(crate::trace::trace_segment),
+        )
+        .route(
             &at("/api/photos/{id}/annotation"),
             get(get_annotation).put(put_annotation),
         )
@@ -546,10 +550,10 @@ impl ApiError {
     fn bad_request(m: String) -> Self {
         Self(StatusCode::BAD_REQUEST, m)
     }
-    fn unprocessable(m: impl Into<String>) -> Self {
+    pub(crate) fn unprocessable(m: impl Into<String>) -> Self {
         Self(StatusCode::UNPROCESSABLE_ENTITY, m.into())
     }
-    fn internal(e: impl std::fmt::Display) -> Self {
+    pub(crate) fn internal(e: impl std::fmt::Display) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
     }
 }
@@ -3911,10 +3915,11 @@ mod tests {
     #[test]
     fn line_methods_reads_only_what_a_person_can_claim() {
         let m = line_methods(
-            r#"{"a": "hand", "b": "snapped", "c": "named_by_order", "d": "manual_aligned"}"#,
+            r#"{"a": "hand", "b": "snapped", "c": "named_by_order", "d": "manual_aligned", "e": "traced"}"#,
         )
         .unwrap();
-        assert_eq!(m.len(), 4);
+        assert_eq!(m.len(), 5);
+        assert_eq!(method_of(&m, "e"), "traced");
         assert_eq!(method_of(&m, "b"), "snapped");
         assert_eq!(method_of(&m, "zzz"), "hand");
         assert!(line_methods("").unwrap().is_empty());

@@ -37,6 +37,15 @@ const LICENCE_VERSION = 'lines-v1';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
+const FOLLOW_KEY = 'climbid-desk-follow';
+// Follow rock: each new segment is routed along the crack or edge between the
+// two taps by the server. Off in suggest mode (no server route there).
+let follow = !SUGGEST && localGet(FOLLOW_KEY) === '1';
+let following = 0;         // trace requests in flight
+const TRACE_TIMEOUT_MS = 8000;
+
+function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function localSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
 // The walk through a photo's climbs: after Done, the next climb with no line is
 // offered, left to right; the next tap on the photo starts its line.
 let next = null;           // { climb } or { unnamed: true } waiting for its first tap, or null
@@ -537,7 +546,7 @@ function toSave(sidecar) {
 // The methods a person's drawing can have (the server's CLIENT_LINE_METHODS),
 // least to most specific: a line keeps the most specific one it has earned.
 // `named_by_order` and `manual_aligned` are for the desk tools that make them.
-const METHOD_RANK = ['hand', 'snapped', 'named_by_order', 'manual_aligned'];
+const METHOD_RANK = ['hand', 'snapped', 'traced', 'named_by_order', 'manual_aligned'];
 
 /** Notes that photo `id`'s line for `climb` was made with `method`. */
 function markMethod(id, climb, method) {
@@ -998,6 +1007,45 @@ function act(px, shift, e) {
     sel.point = l.points.length - 1;
   });
   if (snapped(px, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
+  if (follow && last) followSegment(sel.line, last, pt);
+}
+
+function setFollow(on) {
+  follow = !!on && !SUGGEST;
+  localSet(FOLLOW_KEY, follow ? '1' : '0');
+  hint(follow ? 'Follow rock is on: each new segment follows the crack or edge between your taps.' : '');
+  renderTools();
+}
+
+/**
+ * Asks the server to route the segment from `from` to `to` on line `li` along
+ * the rock, and puts the bends in as their own undo step, so one undo makes the
+ * segment straight again. A reply that arrives after the line changed under it
+ * (undo, another photo, the segment moved) is dropped.
+ */
+async function followSegment(li, from, to) {
+  const id = cur.id, l = lines()[li];
+  following++; renderTools();
+  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/trace`, JSON.stringify({ from, to }), {}, TRACE_TIMEOUT_MS);
+  following--; renderTools();
+  if (!cur || cur.id !== id || lines()[li] !== l) return;
+  const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+  const k = l.points.findIndex((p, i) => i > 0 && same(l.points[i - 1], from) && same(p, to));
+  if (k < 0) return;
+  if (r.status !== 200 || !Array.isArray(r.json?.points)) {
+    hint(`Couldn't follow the rock, so that segment is straight. ${failText(r)}`);
+    return;
+  }
+  if (!r.json.followed) return;
+  const inner = r.json.points.slice(1, -1)
+    .filter((p) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(v) && v >= 0 && v <= 1));
+  if (!inner.length) return;
+  edit(() => {
+    inner.forEach((p, i) => insertPoint(l, k - 1 + i, [round(p[0]), round(p[1])]));
+    if (sel.line === li && sel.point >= k) sel.point += inner.length;
+  });
+  markMethod(id, l.climb_uuid, 'traced');
+  hint('Followed the rock. Undo (Ctrl+Z) makes that segment straight.');
 }
 
 function setTool(t) {
@@ -1333,6 +1381,7 @@ function onKey(e) {
   if (k === 'enter' || k === 'escape') { finishLine(); return; }
   if (k === 'f') { fit(); return; }
   if (k === 'm') { toggleMask(); return; }
+  if (k === 'r' && !SUGGEST) { setFollow(!follow); return; }
   if (k === 'n') { skipNext(); return; }
   if (k === 'u') { offerUnnamed(); return; }
   if (k === 'o') { openOrder(); return; }
@@ -1433,6 +1482,12 @@ function renderTools() {
   bar.hidden = maskMode || sel.line < 0;
   $('tool-delete').disabled = sel.point < 0;
   for (const b of bar.querySelectorAll('[data-tool]')) b.classList.toggle('on', b.dataset.tool === tool);
+  const f = $('tool-follow');
+  f.hidden = SUGGEST;
+  f.classList.toggle('on', follow);
+  f.setAttribute('aria-pressed', String(follow));
+  // Short labels: on a phone a longer one pushes the tools onto a third row over the photo.
+  f.textContent = following ? 'Follow…' : 'Follow';
 }
 
 function renderPhotoProps() {
@@ -1859,6 +1914,7 @@ function wire() {
   $('photos-toggle').onclick = () => document.body.classList.toggle('photos-open');
   $('tool-done').onclick = finishLine;
   $('tool-delete').onclick = deleteSelected;
+  $('tool-follow').onclick = () => setFollow(!follow);
   $('next-skip').onclick = skipNext;
   $('next-stop').onclick = stopWalk;
   $('walk').onclick = skipNext;

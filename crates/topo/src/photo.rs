@@ -140,7 +140,8 @@ pub mod testing {
         panic!("no SOF0/SOF2 frame header");
     }
 
-    fn with_orientation(plain: &[u8], o: u16) -> Vec<u8> {
+    /// Inserts an EXIF APP1 segment carrying orientation `o` after SOI.
+    pub fn with_orientation(plain: &[u8], o: u16) -> Vec<u8> {
         // TIFF, big endian: header, IFD0 with one entry (Orientation, SHORT, 1), next IFD = 0.
         let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
         tiff.extend_from_slice(&[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1]);

@@ -127,6 +127,8 @@ jobs:
         run: node crates/server/web/tests/desk_versions.cjs
       - name: Desk save errors, unsaved marks, drafts and Save all tests
         run: node crates/server/web/tests/desk_save.cjs
+      - name: Desk Follow rock (lines along cracks and edges) tests
+        run: node crates/server/web/tests/desk_follow.cjs
       - name: Desk link back to the home page
         run: node crates/server/web/tests/desk_home.cjs
       - name: Desk records how each line was made
