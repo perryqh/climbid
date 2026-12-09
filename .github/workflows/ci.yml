@@ -129,6 +129,8 @@ jobs:
         run: node crates/server/web/tests/desk_save.cjs
       - name: Desk Follow rock (lines along cracks and edges) tests
         run: node crates/server/web/tests/desk_follow.cjs
+      - name: Desk link back to the home page
+        run: node crates/server/web/tests/desk_home.cjs
       - name: Desk records how each line was made
         run: node crates/server/web/tests/desk_methods.cjs
       - name: Desk lines checked at the crag
