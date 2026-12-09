@@ -610,6 +610,8 @@ pub struct Forgotten {
     pub lines: usize,
     /// Lines checked at the crag that no longer name the account.
     pub checks: usize,
+    /// Reference photos that no longer name the account as their uploader.
+    pub uploads: usize,
     /// Sessions ended, on every device.
     pub sessions: usize,
 }
@@ -627,6 +629,7 @@ pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
     if let Some(d) = &st.desk {
         f.lines = d.store().forget_author(email)?;
         f.checks = d.store().forget_checker(email)?;
+        f.uploads = d.store().forget_uploader(email)?;
         d.store().forget_alias_author(email)?;
     }
     if let Some((_, accounts)) = &st.sign_in {
@@ -653,8 +656,8 @@ async fn delete_me(
     // No address in the log: that's the point.
     eprintln!(
         "web: deleted an account's data ({} suggestion(s), {} report(s), {} report photo(s), \
-         {} line(s), {} check(s), {} session(s))",
-        f.suggestions, f.reports, f.report_photos, f.lines, f.checks, f.sessions
+         {} line(s), {} check(s), {} upload(s), {} session(s))",
+        f.suggestions, f.reports, f.report_photos, f.lines, f.checks, f.uploads, f.sessions
     );
     let mut r = Json(f).into_response();
     r.headers_mut().insert(header::SET_COOKIE, cookie(w, "", 0));
@@ -797,6 +800,8 @@ async fn save_capture(
         Ok(Saved::Created(entry)) => {
             eprintln!("capture: saved {id}");
             desk.add_photo(entry);
+            // If this fails the page tries again, and the retry records it.
+            record_uploader(&desk, &id, &who.email).await?;
             Ok((StatusCode::CREATED, CaptureOut { id, created: true }))
         }
         Ok(Saved::Again(entry)) => {
@@ -804,6 +809,7 @@ async fn save_capture(
             if !desk.has_photo(&id) {
                 desk.add_photo(entry);
             }
+            record_uploader(&desk, &id, &who.email).await?;
             Ok((StatusCode::OK, CaptureOut { id, created: false }))
         }
         Err(SaveError::Conflict) => Err(ApiError::conflict(format!(
@@ -811,6 +817,21 @@ async fn save_capture(
         ))),
         Err(SaveError::Internal(e)) => Err(ApiError::internal(e)),
     }
+}
+
+/// Records that `email` uploaded photo `id`, unless someone already did. The
+/// desk shows it to that crag's desk users; "Delete my data" clears it.
+pub(crate) async fn record_uploader(
+    desk: &Arc<crate::desk::State>,
+    id: &str,
+    email: &str,
+) -> Result<(), ApiError> {
+    let (desk, id, email) = (desk.clone(), id.to_string(), email.to_string());
+    tokio::task::spawn_blocking(move || desk.store().set_uploader(&id, &email))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3323,6 +3344,23 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Who the desk says uploaded each photo, by id, as `cookie` sees the list.
+    async fn desk_uploaders(d: &Desk, cookie: &str) -> Vec<(String, Option<String>)> {
+        let (s, _, body) = send(&d.app, get("/desk/api/photos", Some(cookie))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        json(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["id"].as_str().unwrap().to_string(),
+                    p["uploaded_by"].as_str().map(str::to_string),
+                )
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn capture_saves_a_photo_for_the_desk_and_a_retry_changes_nothing() {
         let d = desk_server_with(true, true);
@@ -3384,7 +3422,82 @@ pub(crate) mod tests {
             desk_photo_ids(&d, &c).await,
             [id.clone(), "wall".to_string()]
         );
-        assert_eq!(captured(&d), [id]);
+        assert_eq!(captured(&d), std::slice::from_ref(&id));
+    }
+
+    #[tokio::test]
+    async fn the_desk_shows_who_uploaded_a_capture_to_desk_users_only() {
+        let d = desk_server_with(true, true);
+        let c = signed_in(&d.app, PERRY).await;
+        let millis = now_ms() - 5_000;
+        let id = format!("web_{millis}_{CLIENT}");
+        let photo = jpeg(21);
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&photo),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        // The new photo names its uploader; the older fixture photo has none.
+        assert_eq!(
+            desk_uploaders(&d, &c).await,
+            [(id.clone(), Some(PERRY.to_string())), ("wall".into(), None)]
+        );
+        let store = d.server.desk.as_ref().unwrap().store();
+        assert_eq!(store.uploaders().unwrap()[&id], PERRY);
+
+        // A retry keeps the first uploader.
+        let (s, _, _) = send(
+            &d.app,
+            capture_req(
+                Some(&c),
+                Some(ORIGIN),
+                Some(&photo),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(store.uploaders().unwrap().len(), 1);
+
+        // A regular climber can't read the desk list, so never sees who it was;
+        // nor can anyone signed out.
+        let friend = signed_in(&d.app, FRIEND).await;
+        let (s, _, body) = send(&d.app, get("/desk/api/photos", Some(&friend))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        assert!(!body.contains(PERRY), "{body}");
+        let (s, _, body) = send(&d.app, get("/desk/api/photos", None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert!(!body.contains(PERRY), "{body}");
+        // The uploader stays out of the photo's own record (the inventory that
+        // field-export tools read and that backups copy as a folder).
+        let inv = std::fs::read_to_string(d.captures.join("inventory.json")).unwrap();
+        assert!(!inv.contains(PERRY), "{inv}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_capture_records_no_uploader() {
+        let d = desk_server_with(true, true);
+        let friend = signed_in(&d.app, FRIEND).await;
+        let millis = now_ms() - 5_000;
+        let (s, _, _) = send(
+            &d.app,
+            capture_req(
+                Some(&friend),
+                Some(ORIGIN),
+                Some(&jpeg(21)),
+                &capture_fields(millis),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let store = d.server.desk.as_ref().unwrap().store();
+        assert!(store.uploaders().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -4593,6 +4706,14 @@ pub(crate) mod tests {
                 .unwrap()
         };
         assert!(origins().iter().any(|o| o.by.as_deref() == Some(FRIEND)));
+        // The approved photo names the climber who sent it, on the crag admin's desk.
+        let uploader_of = |rows: Vec<(String, Option<String>)>| {
+            rows.into_iter().find(|(id, _)| *id == approved).unwrap().1
+        };
+        assert_eq!(
+            uploader_of(desk_uploaders(&d, &crag).await).as_deref(),
+            Some(FRIEND)
+        );
 
         // Refused without our origin or a session, and nothing changes.
         let del = |cookie: Option<&str>, origin: Option<&str>| {
@@ -4622,7 +4743,7 @@ pub(crate) mod tests {
             json(&body),
             serde_json::json!({
                 "suggestions": 1, "reports": 1, "report_photos": 1,
-                "lines": origins().len(), "checks": 0, "sessions": 2
+                "lines": origins().len(), "checks": 0, "uploads": 1, "sessions": 2
             })
         );
         assert!(
@@ -4645,6 +4766,7 @@ pub(crate) mod tests {
         assert_eq!(list[0]["id"], approved.as_str());
         assert_eq!(list[0]["suggester"], crate::auth::DELETED_ACCOUNT);
         assert!(desk_photo_ids(&d, &crag).await.contains(&approved));
+        assert_eq!(uploader_of(desk_uploaders(&d, &crag).await), None);
         assert!(origins().iter().all(|o| o.by.is_none()));
         assert!(
             origins()
@@ -4681,7 +4803,7 @@ pub(crate) mod tests {
             json(&body),
             serde_json::json!({
                 "suggestions": 0, "reports": 0, "report_photos": 0, "lines": 0, "checks": 0,
-                "sessions": 1
+                "uploads": 0, "sessions": 1
             })
         );
     }
@@ -5010,6 +5132,12 @@ pub(crate) mod tests {
         let id = json(&body)["id"].as_str().unwrap().to_string();
         wait_for_index(&d.server, &["Left Crack"]).await;
         assert!(desk_photo_ids(&d, &crag).await.contains(&id));
+        // The crag admin who sent it is its uploader.
+        assert!(
+            desk_uploaders(&d, &crag)
+                .await
+                .contains(&(id.clone(), Some(CRAG.to_string())))
+        );
         // Nothing waits for review, and no pending copy is kept.
         assert_eq!(files_in(&kept), 0);
         let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&crag))).await;

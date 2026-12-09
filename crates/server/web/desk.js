@@ -1749,7 +1749,14 @@ function renderPhotoProps() {
   $('photo-area-from').textContent = row?.area
     ? (AREA_FROM[row.area_from] || '') + (row.area_from === 'desk' ? '. Clear it to go back to the one worked out.' : '')
     : 'No wall yet: only super admins see it until it has one.';
+  $('photo-uploader').textContent = uploaderText(row);
   renderNote(row);
+}
+
+/** Who uploaded the photo, or that nobody recorded it (older photos, field imports, deleted data). */
+function uploaderText(row) {
+  if (!row) return '';
+  return row.uploaded_by ? `Uploaded by ${row.uploaded_by}` : 'Uploader not recorded';
 }
 
 /** The photo's note and voice clip in the side panel. */
