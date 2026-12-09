@@ -182,6 +182,19 @@ CREATE TABLE IF NOT EXISTS rock_pieces (
 );
 ";
 
+/// Who uploaded each reference photo: the signed-in account that took it on the
+/// capture page, or whose suggestion became it. `by_email` is cleared (the row
+/// and its time stay) by "Delete my data". Photos from before this table, and
+/// photos imported from a field export, have no row. Added after schema
+/// version 1 without a version bump, like `line_origins`.
+const UPLOADERS: &str = "
+CREATE TABLE IF NOT EXISTS photo_uploaders (
+    photo_id    TEXT PRIMARY KEY,
+    by_email    TEXT,
+    uploaded_at TEXT NOT NULL
+);
+";
+
 /// A photo's rock pieces as stored: `pieces` is the JSON the batch sent, already
 /// checked by the server.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -441,6 +454,7 @@ impl Store {
             conn.execute_batch(CHECKS)?;
             conn.execute_batch(ALIASES)?;
             conn.execute_batch(ROCK_PIECES)?;
+            conn.execute_batch(UPLOADERS)?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -628,6 +642,45 @@ impl Store {
         let conn = self.writable()?;
         Ok(conn.execute(
             "UPDATE line_checks SET by_email = NULL WHERE by_email = ?1",
+            params![email],
+        )?)
+    }
+
+    // ---- Who uploaded each photo ----
+
+    /// Records that `email` uploaded photo `id`. The first record stands: a
+    /// retried upload, or the same photo sent again by someone else, changes
+    /// nothing. Whether this call recorded it.
+    pub fn set_uploader(&self, id: &str, email: &str) -> Result<bool> {
+        let conn = self.writable()?;
+        Ok(conn.execute(
+            "INSERT INTO photo_uploaders (photo_id, by_email, uploaded_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(photo_id) DO NOTHING",
+            params![id, email, crate::folder::now_rfc3339()],
+        )? > 0)
+    }
+
+    /// Who uploaded each photo, by photo id. Photos with no record, or whose
+    /// uploader deleted their data, aren't listed.
+    pub fn uploaders(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.conn();
+        if !has_table(&conn, "photo_uploaders")? {
+            return Ok(BTreeMap::new());
+        }
+        let mut q = conn
+            .prepare("SELECT photo_id, by_email FROM photo_uploaders WHERE by_email IS NOT NULL")?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        Ok(rows)
+    }
+
+    /// Takes `email` off every photo it uploaded, for "Delete my data". The
+    /// photos stay. Returns how many changed.
+    pub fn forget_uploader(&self, email: &str) -> Result<usize> {
+        let conn = self.writable()?;
+        Ok(conn.execute(
+            "UPDATE photo_uploaders SET by_email = NULL WHERE by_email = ?1",
             params![email],
         )?)
     }
@@ -2244,5 +2297,54 @@ mod tests {
         assert_eq!(st.rock_pieces("p1").unwrap(), None);
         st.set_rock_pieces("p1", "m", "[]").unwrap();
         assert!(st.rock_pieces("p1").unwrap().is_some());
+    }
+
+    #[test]
+    fn the_first_uploader_stands_and_delete_my_data_clears_only_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("a.db")).unwrap();
+        assert!(st.uploaders().unwrap().is_empty());
+        assert!(st.set_uploader("p1", "a@example.com").unwrap());
+        assert!(st.set_uploader("p2", "b@example.com").unwrap());
+        assert!(st.set_uploader("p3", "a@example.com").unwrap());
+        // A retry, or someone else sending the same photo, changes nothing.
+        assert!(!st.set_uploader("p1", "a@example.com").unwrap());
+        assert!(!st.set_uploader("p1", "b@example.com").unwrap());
+        let up = st.uploaders().unwrap();
+        assert_eq!(up.len(), 3);
+        assert_eq!(up["p1"], "a@example.com");
+        assert_eq!(up["p2"], "b@example.com");
+
+        assert_eq!(st.forget_uploader("a@example.com").unwrap(), 2);
+        assert_eq!(st.forget_uploader("a@example.com").unwrap(), 0);
+        let up = st.uploaders().unwrap();
+        assert_eq!(up.len(), 1);
+        assert_eq!(up["p2"], "b@example.com");
+        // Forgotten stays forgotten: a later retry doesn't bring the name back.
+        assert!(!st.set_uploader("p1", "a@example.com").unwrap());
+        assert!(!st.uploaders().unwrap().contains_key("p1"));
+    }
+
+    #[test]
+    fn an_older_database_without_uploaders_lists_none_and_gains_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .unwrap();
+        }
+        // A read-only copy (as `check` opens a folder) has no table and lists none.
+        let ro = Store::in_memory().unwrap();
+        ro.conn()
+            .execute_batch("DROP TABLE photo_uploaders")
+            .unwrap();
+        assert!(ro.uploaders().unwrap().is_empty());
+
+        let st = Store::open(&path).unwrap();
+        assert!(st.uploaders().unwrap().is_empty());
+        st.set_uploader("p1", "a@example.com").unwrap();
+        assert_eq!(st.uploaders().unwrap()["p1"], "a@example.com");
     }
 }
