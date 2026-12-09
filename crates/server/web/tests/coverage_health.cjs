@@ -331,6 +331,15 @@ const tests = {
     // Time buckets: only the span that holds something.
     const bars = await page.$$eval('#times li', (ls) => ls.map((l) => l.querySelector('.bar-label').textContent));
     assert.deepEqual(bars, ['≤ 1 s', '≤ 1.5 s', '≤ 2 s', '≤ 3 s', '≤ 4 s', '≤ 5 s']);
+    assert.equal(await page.locator('#times .bar-fill').count(), 6);
+    // The chart's bar styles must not leak into the page header (`.bar`): that
+    // once squashed the header to a 12px strip on every app page.
+    const header = await page.$eval('header.bar', (h) => {
+      const r = h.getBoundingClientRect(), logo = h.querySelector('.brand').getBoundingClientRect(), who = h.querySelector('#who').getBoundingClientRect();
+      return { height: r.height, logoInside: logo.top >= r.top && logo.bottom <= r.bottom, oneRow: Math.abs(who.top + who.height / 2 - (logo.top + logo.height / 2)) < 4 };
+    });
+    assert.ok(header.height >= 40, `header is ${header.height}px tall`);
+    assert.ok(header.logoInside && header.oneRow, 'logo and email sit inside the header, on one row');
     assert.equal(await page.locator('#days tbody tr').count(), 30);
     assert.equal(await page.locator('#days tbody tr.quiet').count(), 5, 'days with nothing are muted');
     const head = await page.$$eval('#reports thead th', (ths) => ths.length);

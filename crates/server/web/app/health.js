@@ -84,7 +84,7 @@ function times(data) {
   const rows = [];
   for (let i = first; i <= last; i++) {
     const n = data.week_ms[i];
-    const bar = el("span", { className: "bar" });
+    const bar = el("span", { className: "bar-fill" });
     bar.style.width = `${(n / max) * 100}%`;
     rows.push(el("li", { title: `${n} identif${n === 1 ? "y" : "ies"} ${msText(data.ms_bounds[i])}` },
       el("span", { className: "bar-label", textContent: msText(data.ms_bounds[i]) }),
