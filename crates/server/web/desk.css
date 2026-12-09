@@ -78,7 +78,7 @@ aside input[type=text], aside input[type=search], aside select { font: inherit; 
 .state { font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 8px; margin-left: 4px; white-space: nowrap; }
 .state.saved { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
 .state.unsaved { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
-.state.unfinished, .state.refused { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); white-space: normal; }
+.state.unfinished, .state.refused, .state.unnamed { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); white-space: normal; }
 #lines-removed { color: var(--warn); font-size: 12px; margin: 4px 0; }
 nav#photos .unsaved { color: var(--warn); font-weight: 600; }
 .save-mark, #save-mark { font-size: 12px; font-weight: 600; }
@@ -195,3 +195,13 @@ body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr) 320px; }
 #carry .spot.waiting { background: #fff; }
 #carry .buttons { display: flex; gap: 8px; justify-content: flex-end; }
 #carry-status.bad { color: var(--warn); }
+
+/* Name by order: unnamed lines paired with climbs, left to right. */
+#order { margin: 4px 0 12px; padding: 4px 10px 8px; border: 2px solid var(--accent); border-radius: 8px; }
+#order[hidden] { display: none; }
+#order h2 { margin-top: 6px; }
+#order p { font-size: 12px; margin: 4px 0; color: var(--quiet); }
+#order-pairs { padding-left: 4px; list-style: none; margin: 6px 0; }
+#order-pairs li { padding: 3px 0; }
+#order-pairs .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+#order-pairs .muted { color: var(--quiet); font-weight: 400; font-style: italic; }

@@ -37,10 +37,24 @@ const LICENCE_VERSION = 'lines-v1';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
+const FOLLOW_KEY = 'climbid-desk-follow';
+// Follow rock: each new segment is routed along the crack or edge between the
+// two taps by the server. Off in suggest mode (no server route there).
+let follow = !SUGGEST && localGet(FOLLOW_KEY) === '1';
+let following = 0;         // trace requests in flight
+const TRACE_TIMEOUT_MS = 8000;
+
+function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function localSet(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode */ } }
 // The walk through a photo's climbs: after Done, the next climb with no line is
 // offered, left to right; the next tap on the photo starts its line.
-let next = null;           // { climb } waiting for its first tap, or null
+let next = null;           // { climb } or { unnamed: true } waiting for its first tap, or null
 let walkSkipped = new Set(); // climbs skipped on this photo, so the walk doesn't offer them again
+// Lines drawn before they're named (issue 82) carry a desk-only climb id. They
+// stay on this device (drafts) and are never sent to the server until named.
+const UNNAMED = 'unnamed:';
+const isUnnamed = (l) => l.climb_uuid.startsWith(UNNAMED);
+let order = null;          // the Name by order panel: { source, offset } while open
 
 // ---------- server ----------
 
@@ -137,7 +151,7 @@ async function openPhoto(id) {
   sel = { line: -1, point: -1, mask: -1 };
   lastErrors = new Map();
   undoStack = []; redoStack = []; maskMode = false; tool = null;
-  next = null; walkSkipped = new Set();
+  next = null; walkSkipped = new Set(); order = null;
   setDirty(changed());
   saveStatus('');
   document.body.classList.remove('photos-open');
@@ -565,6 +579,7 @@ function changed() { return !!cur && canon(cur.sidecar) !== cur.base; }
  * save) or 'refused'. One point is a start only, which saves like any line.
  */
 function lineState(l) {
+  if (isUnnamed(l)) return 'unnamed';
   if (!l.points.length) return 'unfinished';
   if (lastErrors.has(l.climb_uuid)) return 'refused';
   return cur.savedLines && cur.savedLines.get(l.climb_uuid) === canon(l) ? 'saved' : 'unsaved';
@@ -638,7 +653,7 @@ function toSave(sidecar) {
         if (!l.hidden.length) delete l.hidden;
       }
     }
-    if (l.points.length >= 1) return true;
+    if (l.points.length >= 1 && !isUnnamed(l)) return true;
     held.push(l);
     return false;
   });
@@ -650,7 +665,7 @@ function toSave(sidecar) {
 // The methods a person's drawing can have (the server's CLIENT_LINE_METHODS),
 // least to most specific: a line keeps the most specific one it has earned.
 // `named_by_order` and `manual_aligned` are for the desk tools that make them.
-const METHOD_RANK = ['hand', 'snapped', 'named_by_order', 'manual_aligned'];
+const METHOD_RANK = ['hand', 'snapped', 'traced', 'named_by_order', 'manual_aligned'];
 
 /** Notes that photo `id`'s line for `climb` was made with `method`. */
 function markMethod(id, climb, method) {
@@ -699,8 +714,16 @@ function setSaving(on) {
 
 function heldNote(held) {
   if (!held.length) return '';
-  const names = held.map((l) => l.climb_name).join(', ');
-  return ` Not saved yet: ${names} (no points yet; tap its start or delete it).`;
+  return ` Not saved yet: ${heldWhy(held)}.`;
+}
+
+/** Why lines were held back from a save, in words. */
+function heldWhy(held) {
+  const unnamed = held.filter(isUnnamed), short = held.filter((l) => !isUnnamed(l));
+  const out = [];
+  if (short.length) out.push(`${short.map((l) => l.climb_name).join(', ')} (no points yet; tap its start or delete it)`);
+  if (unnamed.length) out.push(`${unnamed.length} unnamed line${unnamed.length === 1 ? '' : 's'} (name them with Name by order)`);
+  return out.join('; ');
 }
 
 /**
@@ -795,7 +818,7 @@ async function saveAll() {
     const name = photoName(currentRow() || { rel: cur.id });
     const out = await save();
     if (out !== 'failed') done.push(cur.id);
-    if (out === 'held') failed.push(`${name} (unfinished lines need at least 2 points)`);
+    if (out === 'held') failed.push(`${name} (${heldWhy(toSave(cur.sidecar).held)})`);
     if (out === 'failed') failed.push(`${name} (${$('save-status').textContent.replace(/^Not saved: /, '')})`);
   }
   if (others.length) setSaving(true);
@@ -812,7 +835,7 @@ async function saveAll() {
         const sc = r.json.sidecar;
         sc.lines.push(...held);
         writeDraft(p.id, { sidecar: sc, version: r.json.version || null, at: Date.now() });
-        failed.push(`${photoName(p)} (${held.map((l) => l.climb_name).join(', ')} needs at least 2 points)`);
+        failed.push(`${photoName(p)} (${heldWhy(held)})`);
       } else {
         clearDraft(p.id);
       }
@@ -890,6 +913,14 @@ function pickClimb(c) {
   const i = lines().findIndex((l) => l.climb_uuid === c.uuid);
   maskMode = false;
   next = null;
+  // With an unnamed line selected, picking a climb names that line.
+  const picked = sel.line >= 0 ? lines()[sel.line] : null;
+  if (picked && isUnnamed(picked) && !c.uuid.startsWith(UNNAMED)) {
+    if (i >= 0) { hint(`${c.name} already has a line on this photo.`); return; }
+    edit(() => { picked.climb_uuid = c.uuid; picked.climb_name = c.name; });
+    hint(`Named it ${c.name}.`);
+    return;
+  }
   if (i >= 0) {
     sel = { line: i, point: -1, mask: -1 }; render(); renderSide();
     if (lines()[i].points.length === 1) hint(`${c.name} starts at its dot. Tap or click up from there, then Done (Enter).`);
@@ -1095,6 +1126,45 @@ function act(px, shift, e) {
     sel.point = l.points.length - 1;
   });
   if (snapped(px, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
+  if (follow && last) followSegment(sel.line, last, pt);
+}
+
+function setFollow(on) {
+  follow = !!on && !SUGGEST;
+  localSet(FOLLOW_KEY, follow ? '1' : '0');
+  hint(follow ? 'Follow rock is on: each new segment follows the crack or edge between your taps.' : '');
+  renderTools();
+}
+
+/**
+ * Asks the server to route the segment from `from` to `to` on line `li` along
+ * the rock, and puts the bends in as their own undo step, so one undo makes the
+ * segment straight again. A reply that arrives after the line changed under it
+ * (undo, another photo, the segment moved) is dropped.
+ */
+async function followSegment(li, from, to) {
+  const id = cur.id, l = lines()[li];
+  following++; renderTools();
+  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/trace`, JSON.stringify({ from, to }), {}, TRACE_TIMEOUT_MS);
+  following--; renderTools();
+  if (!cur || cur.id !== id || lines()[li] !== l) return;
+  const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+  const k = l.points.findIndex((p, i) => i > 0 && same(l.points[i - 1], from) && same(p, to));
+  if (k < 0) return;
+  if (r.status !== 200 || !Array.isArray(r.json?.points)) {
+    hint(`Couldn't follow the rock, so that segment is straight. ${failText(r)}`);
+    return;
+  }
+  if (!r.json.followed) return;
+  const inner = r.json.points.slice(1, -1)
+    .filter((p) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(v) && v >= 0 && v <= 1));
+  if (!inner.length) return;
+  edit(() => {
+    inner.forEach((p, i) => insertPoint(l, k - 1 + i, [round(p[0]), round(p[1])]));
+    if (sel.line === li && sel.point >= k) sel.point += inner.length;
+  });
+  markMethod(id, l.climb_uuid, 'traced');
+  hint('Followed the rock. Undo (Ctrl+Z) makes that segment straight.');
 }
 
 function setTool(t) {
@@ -1123,7 +1193,8 @@ function finishLine() {
   sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
   // Done on a drawn line walks on to the next climb with no line. Done (or Esc)
   // with nothing being drawn ends the walk.
-  if (done && done.points.length >= 2) offerNext(done.climb_uuid);
+  if (done && done.points.length >= 2 && isUnnamed(done)) offerUnnamed();
+  else if (done && done.points.length >= 2) offerNext(done.climb_uuid);
   else { next = null; hint(''); }
   render(); renderSide();
 }
@@ -1183,6 +1254,7 @@ function offerNext(after) {
 /** Skips the offered climb for the one after it; with none offered, starts the walk. */
 function skipNext() {
   if (!cur) return;
+  if (next && next.unnamed) return;
   if (next) { walkSkipped.add(next.climb.uuid); offerNext(next.climb.uuid); return; }
   sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
   walkSkipped = new Set();
@@ -1194,9 +1266,28 @@ function stopWalk() {
   next = null; hint(''); render();
 }
 
+/** Offers a new unnamed line: the next tap starts it. */
+function offerUnnamed() {
+  if (!cur) return;
+  sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
+  next = { unnamed: true };
+  hint('Tap the start of the next line, then up it and Done. Name them all with Name by order.');
+  render(); renderSide();
+}
+
+/** The next free unnamed id and name on this photo. */
+function newUnnamed() {
+  let n = 1;
+  for (const l of lines()) {
+    const k = isUnnamed(l) ? Number(l.climb_uuid.slice(UNNAMED.length)) : 0;
+    if (k >= n) n = k + 1;
+  }
+  return { uuid: `${UNNAMED}${n}`, name: `Unnamed ${n}` };
+}
+
 /** The first tap with a climb offered starts its line there. */
 function startNext(px) {
-  const c = next.climb;
+  const c = next.unnamed ? newUnnamed() : next.climb;
   next = null;
   edit(() => {
     let i = lines().findIndex((l) => l.climb_uuid === c.uuid);
@@ -1217,10 +1308,121 @@ function startNext(px) {
 function renderNext() {
   const bar = $('next-bar');
   bar.hidden = !next || maskMode || sel.line >= 0;
+  const n = cur ? unnamedLines().length : 0;
+  $('next-order').hidden = !n;
+  $('next-order').textContent = `Name by order (${n})`;
+  $('next-skip').hidden = !!next?.unnamed;
   if (bar.hidden) return;
-  const c = next.climb;
-  $('next-name').textContent = c.name;
-  $('next-grade').textContent = c.grade || '';
+  $('next-name').textContent = next.unnamed ? 'a new line, named later' : next.climb.name;
+  $('next-grade').textContent = next.unnamed ? '' : (next.climb.grade || '');
+}
+
+// ---------- naming lines by order ----------
+
+/** Unnamed lines with a start, left to right by where they start. */
+function unnamedLines() {
+  return lines().map((l, i) => [l, i])
+    .filter(([l]) => isUnnamed(l) && l.points.length)
+    .sort(([a, i], [b, j]) => (a.points[0][0] - b.points[0][0]) || (i - j))
+    .map(([, i]) => i);
+}
+
+/** Where names can come from: the tagged climbs, then each formation, as listed. */
+function orderSources() {
+  const out = [];
+  if (climbs.tagged?.length) out.push({ key: 'tagged', label: 'Tagged on this photo', climbs: climbs.tagged });
+  for (const g of climbs.areas || []) out.push({ key: g.uuid, label: g.name, climbs: g.climbs });
+  return out;
+}
+
+/** A source's climbs that have no line here yet, left to right. */
+function candidates(src) {
+  const used = new Set(lines().filter((l) => !isUnnamed(l)).map((l) => l.climb_uuid));
+  return src ? byLeftToRight(src.climbs).filter((c) => !used.has(c.uuid)) : [];
+}
+
+/** The pairing on show: [line index, climb or null] for each unnamed line, left to right. */
+function orderPairs() {
+  if (!order) return [];
+  const src = orderSources().find((x) => x.key === order.source);
+  const cs = candidates(src);
+  return unnamedLines().map((li, k) => [li, cs[k + order.offset] || null]);
+}
+
+function openOrder() {
+  if (!cur) return;
+  const n = unnamedLines().length;
+  if (!n) { hint('Draw some lines first: New unnamed line (U), then tap up each one.'); return; }
+  const srcs = orderSources();
+  if (!srcs.length) { hint('No climbs listed for this photo to name the lines from.'); return; }
+  // The first source with a climb for every line, else the one with the most.
+  const best = srcs.find((x) => candidates(x).length >= n)
+    || srcs.reduce((a, b) => (candidates(b).length > candidates(a).length ? b : a));
+  order = { source: best.key, offset: 0 };
+  next = null;
+  sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
+  $('order-source').replaceChildren(...srcs.map((x) => new Option(`${x.label} (${candidates(x).length})`, x.key)));
+  $('order-source').value = order.source;
+  renderOrder(); render(); renderSide();
+  $('order').scrollIntoView({ block: 'nearest' });
+}
+
+function closeOrder() { order = null; renderOrder(); render(); }
+
+/** Shifts every pairing by one climb, left (-1) or right (+1). */
+function shiftOrder(d) {
+  if (!order) return;
+  const n = unnamedLines().length;
+  const m = candidates(orderSources().find((x) => x.key === order.source)).length;
+  order.offset = Math.max(-(n - 1), Math.min(Math.max(m - 1, 0), order.offset + d));
+  renderOrder(); render();
+}
+
+function applyOrder() {
+  const pairs = orderPairs().filter(([, c]) => c);
+  if (!pairs.length) { hint('No climb is paired with a line. Shift or pick another formation.'); return; }
+  edit(() => {
+    for (const [li, c] of pairs) { lines()[li].climb_uuid = c.uuid; lines()[li].climb_name = c.name; }
+  });
+  // The server records these as named by order, not picked by hand.
+  for (const [, c] of pairs) markMethod(cur.id, c.uuid, 'named_by_order');
+  const left = unnamedLines().length;
+  order = null;
+  renderOrder(); render();
+  hint(`Named ${pairs.length} line${pairs.length === 1 ? '' : 's'}.${left ? ` ${left} still unnamed.` : ''} Save to keep them.`);
+}
+
+/** 0 -> "1st", 1 -> "2nd", 10 -> "11th", 21 -> "22nd". */
+function ORDINAL(k) {
+  const n = k + 1, t = n % 100;
+  return n + (t >= 11 && t <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'));
+}
+
+function renderOrder() {
+  const box = $('order');
+  box.hidden = !order;
+  if (!order) return;
+  const pairs = orderPairs();
+  const m = candidates(orderSources().find((x) => x.key === order.source)).length;
+  $('order-pairs').replaceChildren(...pairs.map(([li, c], k) => {
+    const item = document.createElement('li');
+    const sw = document.createElement('span');
+    sw.className = 'swatch'; sw.style.background = COLORS[li % COLORS.length];
+    const where = document.createElement('span');
+    where.textContent = `${ORDINAL(k)} from left (line ${li + 1}) → `;
+    const name = document.createElement('strong');
+    name.textContent = c ? c.name : 'stays unnamed';
+    if (!c) name.className = 'muted';
+    const grade = document.createElement('small');
+    grade.textContent = c?.grade ? ` ${c.grade}` : '';
+    item.append(sw, where, name, grade);
+    return item;
+  }));
+  const named = pairs.filter(([, c]) => c).length;
+  $('order-apply').textContent = `Name ${named} line${named === 1 ? '' : 's'}`;
+  $('order-apply').disabled = !named;
+  $('order-left').disabled = order.offset <= -(pairs.length - 1);
+  $('order-right').disabled = order.offset >= m - 1;
 }
 
 function deleteSelected() {
@@ -1300,7 +1502,10 @@ function onKey(e) {
   if (k === 'enter' || k === 'escape') { finishLine(); return; }
   if (k === 'f') { fit(); return; }
   if (k === 'm') { toggleMask(); return; }
+  if (k === 'r' && !SUGGEST) { setFollow(!follow); return; }
   if (k === 'n') { skipNext(); return; }
+  if (k === 'u') { offerUnnamed(); return; }
+  if (k === 'o') { openOrder(); return; }
   if (k === 'delete' || k === 'backspace') {
     e.preventDefault();
     deleteSelected();
@@ -1379,6 +1584,13 @@ function render() {
       t.textContent = String(li + 1);
     }
   });
+  // While naming by order, each unnamed line shows the name it would get.
+  for (const [li, c] of orderPairs()) {
+    const [x, y] = toPx(lines()[li].points[0]);
+    const t = el('text', { x, y: y + 44 * u, 'text-anchor': 'middle', 'font-size': 13 * u, 'font-weight': 700,
+      fill: '#fff', stroke: '#000', 'stroke-width': 3 * u, 'paint-order': 'stroke', class: 'order-preview' }, svg);
+    t.textContent = c ? c.name : '?';
+  }
   $('mode').textContent = maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
   $('mask-mode').classList.toggle('on', maskMode);
   renderTools();
@@ -1391,6 +1603,12 @@ function renderTools() {
   bar.hidden = maskMode || sel.line < 0;
   $('tool-delete').disabled = sel.point < 0;
   for (const b of bar.querySelectorAll('[data-tool]')) b.classList.toggle('on', b.dataset.tool === tool);
+  const f = $('tool-follow');
+  f.hidden = SUGGEST;
+  f.classList.toggle('on', follow);
+  f.setAttribute('aria-pressed', String(follow));
+  // Short labels: on a phone a longer one pushes the tools onto a third row over the photo.
+  f.textContent = following ? 'Follow…' : 'Follow';
 }
 
 function renderPhotoProps() {
@@ -1528,8 +1746,9 @@ async function restorePhoto(id) {
 /** No photo open: an empty stage and side panel. */
 function closePhoto() {
   cur = null; sel = { line: -1, point: -1, mask: -1 }; undoStack = []; redoStack = [];
-  next = null; walkSkipped = new Set();
+  next = null; walkSkipped = new Set(); order = null;
   $('next-bar').hidden = true;
+  $('order').hidden = true;
   $('img').removeAttribute('src');
   $('overlay').replaceChildren();
   $('lines').replaceChildren();
@@ -1630,7 +1849,7 @@ function trashList() {
 }
 
 /** A line's saved state as a small label: saved, unsaved, needs points, or refused. */
-const STATE_TEXT = { saved: 'saved', unsaved: 'unsaved', unfinished: 'not saved: no points yet', refused: 'not saved' };
+const STATE_TEXT = { saved: 'saved', unsaved: 'unsaved', unfinished: 'not saved: no points yet', refused: 'not saved', unnamed: 'not saved: needs a name' };
 function stateEl(l) {
   const s = document.createElement('span');
   const st = lineState(l);
@@ -1708,6 +1927,11 @@ function renderSide() {
     item.onclick = () => { sel = { line: li, point: -1, mask: -1 }; maskMode = false; render(); renderSide(); };
     ol.appendChild(item);
   });
+  const nUnnamed = unnamedLines().length;
+  $('name-order').hidden = !nUnnamed;
+  $('name-order').textContent = `Name by order (${nUnnamed})`;
+  if (order && !nUnnamed) order = null;
+  renderOrder();
   const guesses = lines().filter(isGuess);
   const all = $('confirm-guesses');
   all.hidden = guesses.length < 2;
@@ -1811,9 +2035,18 @@ function wire() {
   $('photos-toggle').onclick = () => document.body.classList.toggle('photos-open');
   $('tool-done').onclick = finishLine;
   $('tool-delete').onclick = deleteSelected;
+  $('tool-follow').onclick = () => setFollow(!follow);
   $('next-skip').onclick = skipNext;
   $('next-stop').onclick = stopWalk;
   $('walk').onclick = skipNext;
+  $('next-order').onclick = openOrder;
+  $('unnamed-new').onclick = offerUnnamed;
+  $('name-order').onclick = openOrder;
+  $('order-left').onclick = () => shiftOrder(-1);
+  $('order-right').onclick = () => shiftOrder(1);
+  $('order-apply').onclick = applyOrder;
+  $('order-cancel').onclick = closeOrder;
+  $('order-source').onchange = (e) => { if (order) { order.source = e.target.value; order.offset = 0; renderOrder(); render(); } };
   for (const b of $('tools').querySelectorAll('[data-tool]')) {
     b.onclick = () => setTool(tool === b.dataset.tool ? null : b.dataset.tool);
   }
@@ -1904,7 +2137,7 @@ function lineShape(l) { return JSON.stringify([l.points, l.hidden || []]); }
 /** Climbs the climber drew or moved; Identify's untouched guesses aren't among them. */
 function editedClimbs() {
   return lines()
-    .filter((l) => l.points.length >= 2 && suggestStart.get(l.climb_uuid) !== lineShape(l))
+    .filter((l) => l.points.length >= 2 && !isUnnamed(l) && suggestStart.get(l.climb_uuid) !== lineShape(l))
     .map((l) => l.climb_uuid);
 }   // the identify history entry: { id, at, blob, resp, lat, lng, ... }
 let suggestMe = null;      // { email, role, editor }
@@ -2068,7 +2301,7 @@ async function startSuggest() {
 
 function askConsent() {
   if (!cur || !suggestEntry) return;
-  if (!lines().some((l) => l.points.length >= 2)) { hint('Draw at least one line first.'); return; }
+  if (!lines().some((l) => l.points.length >= 2 && !isUnnamed(l))) { hint('Draw and name at least one line first.'); return; }
   $('consent-review').hidden = !!suggestMe?.editor;
   $('consent-send').textContent = suggestMe?.editor ? 'Save' : 'Send for review';
   $('consent-tick').checked = false;
@@ -2098,7 +2331,7 @@ async function sendSuggestion() {
   form.append('answer', resp.status);
   if (resp.area_uuid) form.append('area_uuid', resp.area_uuid);
   for (const k of ['lat', 'lng', 'accuracy_m', 'heading_deg']) if (e[k] != null) form.append(k, String(e[k]));
-  form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2)));
+  form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2 && !isUnnamed(l))));
   // Only these become the lines that count; the rest stay Identify's guesses.
   form.append('edited', editedClimbs().join(','));
   // How the climber drew them (snapped onto another line, say); the server
