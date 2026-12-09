@@ -118,7 +118,7 @@ if rs eval 'TOKEN_FILE=/nope; take_token' 2> "$T/out"; then fail "missing token 
 
 echo "-- packages include everything CI calls, and caddy's service is disabled"
 rs install_packages > "$T/out"
-for p in build-essential cmake git age caddy rsync python3 jq gh openssh-client podman uidmap; do has "$T/out" " $p"; done
+for p in build-essential cmake git age caddy rsync python3 python3-venv jq gh openssh-client podman uidmap; do has "$T/out" " $p"; done
 has "$T/out" "RUN systemctl disable --now caddy"
 
 echo "-- rootless podman: linger, cgroupfs, the pinned rust bookworm image"
