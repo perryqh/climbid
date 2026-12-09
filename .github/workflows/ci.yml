@@ -139,6 +139,8 @@ jobs:
         run: node crates/server/web/tests/desk_aliases.cjs
       - name: Desk walk to the next climb with no line tests
         run: node crates/server/web/tests/desk_walk.cjs
+      - name: Desk name unnamed lines by left-to-right order tests
+        run: node crates/server/web/tests/desk_name_order.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Suggest page (one photo, consent before sending) tests
