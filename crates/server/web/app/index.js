@@ -100,7 +100,7 @@ document.getElementById("delete-data").addEventListener("click", async () => {
     "Delete your data from ClimbID?\n\n"
     + "This deletes suggestions waiting for review and their photos, the photos you shared with reports, "
     + "and your name and notes on reports. It signs you out on every device and clears this phone's history. "
-    + "Lines a crag admin already approved stay, without your name. You can still sign in again later.",
+    + "Lines a crag admin already approved, and reference photos you added, stay without your name. You can still sign in again later.",
   );
   if (!sure) return;
   const status = document.getElementById("delete-status");

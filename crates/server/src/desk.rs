@@ -641,6 +641,10 @@ struct PhotoRow {
     voice: Option<VoiceInfo>,
     /// How its area was found, when it has one.
     area_from: Option<AreaFrom>,
+    /// The account that uploaded it, when known. Photos from before uploaders
+    /// were kept, field imports, and uploaders who deleted their data have none.
+    /// Only desk users of the photo's crag see this list.
+    uploaded_by: Option<String>,
     /// "none" (no sidecar), "ok", "warnings" or "invalid".
     status: &'static str,
     /// Lines drawn (2 points or more).
@@ -668,12 +672,17 @@ impl State {
             .filter(|e| self.check_area(e, crags).is_ok())
             .cloned()
             .collect();
+        let mut uploaders = self.store.uploaders().unwrap_or_else(|e| {
+            eprintln!("desk: reading uploaders: {e:#}");
+            BTreeMap::new()
+        });
         newest_first(photos)
             .into_iter()
             .map(|entry| {
                 let (status, lines, starts) = self.status(&entry.id);
                 let Note { text, voice } = self.note(&entry.id);
                 PhotoRow {
+                    uploaded_by: uploaders.remove(&entry.id),
                     name: self.name(&entry.id),
                     note: text,
                     voice,

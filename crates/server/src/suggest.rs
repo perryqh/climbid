@@ -840,7 +840,7 @@ async fn create(
     };
     if theirs {
         let record = origins(&id, &lines, edited.as_deref(), &methods, &who.email, None);
-        let issues = apply(&st, f.capture, photo, lines).await?;
+        let issues = apply(&st, f.capture, photo, lines, &who.email).await?;
         grant(suggestions)?;
         record_origins(&st, &record);
         spread_edited(&st, &id, edited);
@@ -1012,11 +1012,13 @@ fn spread_edited(st: &Arc<Server>, id: &str, edited: Option<Vec<String>>) {
 /// Makes the photo a reference photo with these lines: saved like a capture, then
 /// its sidecar like a desk save, which swaps it into the live index. The caller
 /// then runs [`spread`], so these lines win over older ones for the same climbs.
+/// `uploader` is who sent the photo: the climber who suggested it.
 async fn apply(
     st: &Server,
     capture: NewCapture,
     photo: Vec<u8>,
     lines: Vec<Line>,
+    uploader: &str,
 ) -> Result<Vec<Issue>, ApiError> {
     let (Some(store), Some(desk)) = (st.captures.clone(), st.desk.clone()) else {
         return Err(ApiError::not_found("suggestions are off"));
@@ -1044,6 +1046,7 @@ async fn apply(
             "{id} was deleted on the desk; restore it there"
         )));
     }
+    crate::web::record_uploader(&desk, &id, uploader).await?;
     let d = desk.clone();
     let saved = tokio::task::spawn_blocking(move || d.save_lines(&id, lines))
         .await
@@ -1488,7 +1491,14 @@ async fn approve(
         &pending.suggester,
         Some(&by),
     );
-    apply(&st, pending.capture, photo, pending.lines).await?;
+    apply(
+        &st,
+        pending.capture,
+        photo,
+        pending.lines,
+        &pending.suggester,
+    )
+    .await?;
     if !suggestions.approved(&id, &by).map_err(ApiError::internal)? {
         // Only a restart can take a claim away, and that ends this request too.
         return Err(ApiError::internal(anyhow::anyhow!(

@@ -1,5 +1,5 @@
 // Browser test for photo notes on the desk: a note and voice clip taken at the
-// crag show in the photo list and the side panel, the clip plays from the
+// crag show in the photo list and the side panel (with who uploaded the photo), the clip plays from the
 // server, the note can be edited or cleared, and the clip removed. The server
 // is faked with Playwright routes, so this needs only crates/server/web.
 //
@@ -20,7 +20,8 @@ async function fakeServer(page) {
   const s = {
     photos: [
       { id: 'p1', rel: 'p1.jpg', area: { uuid: 'a-pine', name: 'Pine Wall' }, area_from: 'tagged', name: null,
-        note: 'big roof right of the gully', voice: { ...VOICE }, status: 'none', lines: 0, captured_at: '2026-12-08T19:39:00Z' },
+        note: 'big roof right of the gully', voice: { ...VOICE }, status: 'none', lines: 0, captured_at: '2026-12-08T19:39:00Z',
+        uploaded_by: 'friend@example.com' },
       { id: 'p2', rel: 'p2.jpg', area: null, name: null, note: null, voice: { ...VOICE }, status: 'none', lines: 0, captured_at: '2026-12-08T19:41:00Z' },
       { id: 'p3', rel: 'p3.jpg', area: null, name: null, note: null, voice: null, status: 'none', lines: 0, captured_at: '2026-12-08T19:42:00Z' },
     ],
@@ -89,6 +90,14 @@ async function fakeServer(page) {
     assert.equal(await page.inputValue('#photo-note'), 'big roof right of the gully');
     assert.equal(await page.isVisible('#photo-voice'), true);
     assert.match(await page.getAttribute('#photo-voice-audio', 'src'), /^api\/photos\/p1\/voice\?at=/);
+
+    // Who uploaded it shows beside the wall; a photo with no record says so.
+    assert.equal(await page.textContent('#photo-uploader'), 'Uploaded by friend@example.com');
+    await page.locator('nav#photos > .photo').nth(1).click();
+    await page.waitForFunction(() => cur && cur.id !== 'p1');
+    assert.equal(await page.textContent('#photo-uploader'), 'Uploader not recorded');
+    await page.locator('nav#photos > .photo').first().click();
+    await page.waitForFunction(() => cur && cur.id === 'p1');
 
     // Edit the note: saved when the box loses focus; Escape puts it back.
     await page.fill('#photo-note', 'roof, left of the gully');
