@@ -20,3 +20,20 @@
   const duo = asked === "duo" || (asked !== "gym" && Math.random() < 0.5);
   art.classList.toggle("duo-scene", duo);
 })();
+
+// How it works: the phone plays from the shutter each time it scrolls into
+// view, and rests on the finished photo otherwise (and for reduced motion).
+(function () {
+  const body = document.querySelector(".how-body");
+  if (!body || !("IntersectionObserver" in window)) return;
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+  new IntersectionObserver((seen) => {
+    for (const e of seen) {
+      if (e.isIntersecting && e.intersectionRatio >= 0.35) {
+        if (!still.matches) body.classList.add("play");
+      } else if (!e.isIntersecting) {
+        body.classList.remove("play");
+      }
+    }
+  }, { threshold: [0, 0.35] }).observe(body.querySelector(".phone") || body);
+})();
