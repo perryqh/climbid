@@ -168,6 +168,31 @@ CREATE TABLE IF NOT EXISTS climb_aliases (
 );
 ";
 
+/// Rock pieces: a photo split into pieces by a segmentation model (MobileSAM, run
+/// as a nightly batch on the home box), each with a guess of whether it is rock.
+/// The desk shows them so a person can flip the wrong ones and use the rock
+/// pieces as the photo's rock mask. One row per photo; a new run replaces it.
+/// Added after schema version 1 without a version bump, like `line_origins`.
+const ROCK_PIECES: &str = "
+CREATE TABLE IF NOT EXISTS rock_pieces (
+    photo_id TEXT PRIMARY KEY,
+    model    TEXT NOT NULL,
+    pieces   TEXT NOT NULL,
+    made_at  TEXT NOT NULL
+);
+";
+
+/// A photo's rock pieces as stored: `pieces` is the JSON the batch sent, already
+/// checked by the server.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RockPieces {
+    pub photo_id: String,
+    /// Which model and settings made them, e.g. `mobile_sam-amg16-v1`.
+    pub model: String,
+    pub pieces: String,
+    pub made_at: String,
+}
+
 /// A `local:` climb and the OpenBeta climb it turned out to be.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Alias {
@@ -415,6 +440,7 @@ impl Store {
         if !read_only {
             conn.execute_batch(CHECKS)?;
             conn.execute_batch(ALIASES)?;
+            conn.execute_batch(ROCK_PIECES)?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -650,6 +676,52 @@ impl Store {
     }
 
     /// Every alias, by local id.
+    /// Stores photo `id`'s rock pieces, replacing any earlier ones.
+    pub fn set_rock_pieces(&self, id: &str, model: &str, pieces: &str) -> Result<()> {
+        self.writable()?.execute(
+            "INSERT INTO rock_pieces (photo_id, model, pieces, made_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(photo_id) DO UPDATE SET model = excluded.model,
+                 pieces = excluded.pieces, made_at = excluded.made_at",
+            params![id, model, pieces, crate::folder::now_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Photo `id`'s rock pieces, if a batch has made them.
+    pub fn rock_pieces(&self, id: &str) -> Result<Option<RockPieces>> {
+        let conn = self.conn();
+        if !has_table(&conn, "rock_pieces")? {
+            return Ok(None);
+        }
+        Ok(conn
+            .query_row(
+                "SELECT photo_id, model, pieces, made_at FROM rock_pieces WHERE photo_id = ?1",
+                [id],
+                |r| {
+                    Ok(RockPieces {
+                        photo_id: r.get(0)?,
+                        model: r.get(1)?,
+                        pieces: r.get(2)?,
+                        made_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Which model made each photo's rock pieces, by photo id.
+    pub fn rock_piece_models(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.conn();
+        if !has_table(&conn, "rock_pieces")? {
+            return Ok(BTreeMap::new());
+        }
+        let mut q = conn.prepare("SELECT photo_id, model FROM rock_pieces")?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        Ok(rows)
+    }
+
     pub fn aliases(&self) -> Result<BTreeMap<String, Alias>> {
         let conn = self.conn();
         let has = conn
@@ -1294,6 +1366,14 @@ fn modified_rfc3339(p: &Path) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| crate::folder::rfc3339(d.as_secs() as i64))
         .unwrap_or_else(crate::folder::now_rfc3339)
+}
+
+/// Whether the database has a table called `table` (a read-only copy of an
+/// older database may not).
+fn has_table(conn: &Connection, table: &str) -> Result<bool> {
+    Ok(conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+        .exists([table])?)
 }
 
 /// Whether `table` has a column called `column`.
@@ -2126,5 +2206,43 @@ mod tests {
         assert!(s.set_alias(&a("ob-1", "ob-2")).is_err());
         assert!(s.set_alias(&a("local:x", "local:y")).is_err());
         assert!(s.aliases().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rock_pieces_are_stored_replaced_and_listed_by_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("a.db")).unwrap();
+        assert_eq!(st.rock_pieces("p1").unwrap(), None);
+        assert!(st.rock_piece_models().unwrap().is_empty());
+        st.set_rock_pieces("p1", "m-v1", r#"[{"rings":[],"rock":true}]"#)
+            .unwrap();
+        st.set_rock_pieces("p2", "m-v1", "[]").unwrap();
+        let got = st.rock_pieces("p1").unwrap().unwrap();
+        assert_eq!((got.photo_id.as_str(), got.model.as_str()), ("p1", "m-v1"));
+        assert!(got.pieces.contains("rock"));
+        assert!(!got.made_at.is_empty());
+        st.set_rock_pieces("p1", "m-v2", "[]").unwrap();
+        let got = st.rock_pieces("p1").unwrap().unwrap();
+        assert_eq!((got.model.as_str(), got.pieces.as_str()), ("m-v2", "[]"));
+        let models = st.rock_piece_models().unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models["p1"], "m-v2");
+        assert_eq!(models["p2"], "m-v1");
+    }
+
+    #[test]
+    fn an_older_database_without_rock_pieces_reads_as_none_and_gains_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .unwrap();
+        }
+        let st = Store::open(&path).unwrap();
+        assert_eq!(st.rock_pieces("p1").unwrap(), None);
+        st.set_rock_pieces("p1", "m", "[]").unwrap();
+        assert!(st.rock_pieces("p1").unwrap().is_some());
     }
 }

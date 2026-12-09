@@ -537,6 +537,14 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
             post(crate::trace::trace_segment),
         )
         .route(
+            &at("/api/photos/{id}/pieces"),
+            get(crate::pieces::desk_pieces),
+        )
+        .route(
+            &at("/api/photos/{id}/pieces/mask"),
+            post(crate::pieces::desk_mask),
+        )
+        .route(
             &at("/api/photos/{id}/annotation"),
             get(get_annotation).put(put_annotation),
         )
@@ -577,7 +585,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
 pub struct ApiError(StatusCode, String);
 
 impl ApiError {
-    fn not_found(m: String) -> Self {
+    pub(crate) fn not_found(m: String) -> Self {
         Self(StatusCode::NOT_FOUND, m)
     }
     fn forbidden(m: String) -> Self {

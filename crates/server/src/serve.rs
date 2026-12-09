@@ -50,6 +50,9 @@ pub struct Server {
     pub index: Arc<RwLock<Index>>,
     /// SHA-256 of each accepted API key. The keys themselves aren't kept.
     key_hashes: Vec<[u8; 32]>,
+    /// SHA-256 of each key for batch jobs (the home box's nightly rock pieces).
+    /// Separate from the identify keys: these read reference photos.
+    batch_key_hashes: Vec<[u8; 32]>,
     /// Where opted-in photos and their consent records go. None: never keep photos.
     pub keep_dir: Option<PathBuf>,
     pub radius_m: f64,
@@ -113,12 +116,7 @@ impl Server {
         rate_per_hour: Option<u32>,
         sign_in: Option<(GoogleVerifier, Accounts)>,
     ) -> Result<Self> {
-        let key_hashes: Vec<[u8; 32]> = api_keys
-            .iter()
-            .map(|k| k.trim())
-            .filter(|k| !k.is_empty())
-            .map(|k| Sha256::digest(k.as_bytes()).into())
-            .collect();
+        let key_hashes = hash_keys(api_keys);
         anyhow::ensure!(
             !key_hashes.is_empty() || sign_in.is_some(),
             "no way in: set CLIMBID_ENGINE_API_KEYS, pass --api-keys-file, or set up Google sign-in"
@@ -126,6 +124,7 @@ impl Server {
         Ok(Self {
             index: Arc::new(RwLock::new(index)),
             key_hashes,
+            batch_key_hashes: Vec::new(),
             keep_dir,
             radius_m,
             params: Params::default(),
@@ -153,6 +152,12 @@ impl Server {
             retention: crate::storage::Retention::default(),
             metrics: Arc::new(crate::health::Metrics::memory()),
         })
+    }
+
+    /// Keys that open the batch routes (`/v1/batch/...`): blank ones are skipped.
+    pub fn with_batch_keys(mut self, keys: &[String]) -> Self {
+        self.batch_key_hashes = hash_keys(keys);
+        self
     }
 
     /// Turns on the web pages (sign-in page, web identify) at `web.origins`.
@@ -312,13 +317,12 @@ impl Server {
     /// key. None: not let in. Sessions are the web app's, kept in its cookie, and
     /// don't open the API.
     fn authorised(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
-        let key = bearer(headers)?;
-        let h: [u8; 32] = Sha256::digest(key.as_bytes()).into();
-        // Compare every byte of every key so timing says nothing about near misses.
-        let ok = self.key_hashes.iter().fold(false, |ok, k| {
-            ok | (k.iter().zip(&h).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
-        });
-        ok.then_some(h)
+        key_in(&self.key_hashes, headers)
+    }
+
+    /// Whether the request carries a batch key.
+    pub(crate) fn batch_authorised(&self, headers: &HeaderMap) -> bool {
+        key_in(&self.batch_key_hashes, headers).is_some()
     }
 }
 
@@ -493,6 +497,25 @@ pub(crate) fn index_updater(
     (on_save, on_remove)
 }
 
+fn hash_keys(keys: &[String]) -> Vec<[u8; 32]> {
+    keys.iter()
+        .map(|k| k.trim())
+        .filter(|k| !k.is_empty())
+        .map(|k| Sha256::digest(k.as_bytes()).into())
+        .collect()
+}
+
+/// The SHA-256 of the request's bearer key if it is one of `hashes`.
+fn key_in(hashes: &[[u8; 32]], headers: &HeaderMap) -> Option<[u8; 32]> {
+    let key = bearer(headers)?;
+    let h: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+    // Compare every byte of every key so timing says nothing about near misses.
+    let ok = hashes.iter().fold(false, |ok, k| {
+        ok | (k.iter().zip(&h).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
+    });
+    ok.then_some(h)
+}
+
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
@@ -638,6 +661,7 @@ pub fn app(server: Arc<Server>) -> Router {
         .route("/v1/identify", post(identify_handler))
         .merge(crate::web::routes())
         .merge(crate::web::desk_routes(&server))
+        .merge(crate::pieces::batch_routes())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(axum::middleware::map_response(security_headers))
         .with_state(server)

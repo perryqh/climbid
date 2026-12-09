@@ -15,6 +15,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --import-annotations /srv/climbid-engine/annotations \
   --cache /srv/climbid-engine/cache \
   --api-keys-file /etc/climbid-engine/api-keys \
+  --batch-keys-file /etc/climbid-engine/batch-keys \
   --keep-dir /srv/climbid-engine/kept \
   --captures /srv/climbid-engine/captures \
   --max-inflight 1 \

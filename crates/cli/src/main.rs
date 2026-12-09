@@ -132,6 +132,12 @@ enum Command {
         /// File of API keys, one per line (# comments allowed).
         #[arg(long)]
         api_keys_file: Option<PathBuf>,
+        /// File of keys for batch jobs (the home box's nightly rock pieces), one per
+        /// line; also CLIMBID_ENGINE_BATCH_KEYS (comma-separated). They open only
+        /// /v1/batch/..., which reads reference photos. Skipped with a note if the
+        /// file doesn't exist (deploy/setup-batch-key.sh makes it).
+        #[arg(long)]
+        batch_keys_file: Option<PathBuf>,
         /// Where to keep photos whose request opted in (keep_photo=true), with a consent
         /// record each. Without it no photo is ever written.
         #[arg(long)]
@@ -395,6 +401,7 @@ fn main() -> anyhow::Result<()> {
             cache,
             radius,
             api_keys_file,
+            batch_keys_file,
             keep_dir,
             max_inflight,
             rate_per_hour,
@@ -509,6 +516,21 @@ fn main() -> anyhow::Result<()> {
                 "uploads refused under {min_free_mb} MB free; kept photos {keep_days} days, \
                  report photos {report_photo_days} days after resolving"
             );
+            let mut batch_keys: Vec<String> = std::env::var("CLIMBID_ENGINE_BATCH_KEYS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::to_string)
+                .collect();
+            match &batch_keys_file {
+                Some(f) if f.exists() => batch_keys.extend(serve::read_keys_file(f)?),
+                Some(f) => println!("{} doesn't exist: no batch jobs", f.display()),
+                None => {}
+            }
+            batch_keys.retain(|k| !k.trim().is_empty());
+            if !batch_keys.is_empty() {
+                println!("batch routes on ({} key(s))", batch_keys.len());
+            }
+            let server = server.with_batch_keys(&batch_keys);
             // Identify counters for the health page sit beside the accounts.
             let metrics_db = accounts_db.with_file_name("metrics.db");
             let server =
