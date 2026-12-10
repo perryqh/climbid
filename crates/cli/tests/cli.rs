@@ -1,0 +1,128 @@
+//! The command line itself: flags, defaults and the values each flag refuses.
+
+use clap::{CommandFactory, Parser};
+use climbid_engine::cli::{Cli, Command, UsersAction};
+use climbid_engine_server::auth::Role;
+
+fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+    Cli::try_parse_from(std::iter::once("climbid-engine").chain(args.iter().copied()))
+}
+
+#[test]
+fn the_command_line_is_well_formed() {
+    // Duplicate flags, bad defaults and conflicting names fail here, not in production.
+    Cli::command().debug_assert();
+}
+
+#[test]
+fn serve_needs_photos_and_fills_in_the_defaults() {
+    assert!(parse(&["serve"]).is_err(), "--photos is required");
+    let Command::Serve(a) = parse(&["serve", "--photos", "p"]).unwrap().command else {
+        panic!("not serve");
+    };
+    assert_eq!(a.photos.to_str(), Some("p"));
+    assert_eq!(a.db.to_str(), Some("climbid.db"));
+    assert_eq!((a.host.as_str(), a.port), ("127.0.0.1", 8080));
+    assert_eq!(a.max_inflight, 2);
+    assert_eq!(a.rate_per_hour, 120);
+    assert_eq!(a.radius, climbid_engine_matcher::identify::RADIUS_M);
+    assert_eq!(
+        a.digest_hour,
+        climbid_engine_server::digest::DEFAULT_HOUR_UTC
+    );
+    assert!(a.web_origin.is_empty() && a.google_client_id.is_empty());
+    assert!(a.keep_dir.is_none(), "no photo is kept unless asked");
+    assert!(!a.no_digest);
+}
+
+#[test]
+fn serve_takes_repeated_origins_and_client_ids() {
+    let Command::Serve(a) = parse(&[
+        "serve",
+        "--photos",
+        "p",
+        "--web-origin",
+        "https://climbid.app",
+        "--web-origin",
+        "https://getclimbid.com",
+        "--google-client-id",
+        "a",
+        "--google-client-id",
+        "b",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("not serve");
+    };
+    assert_eq!(
+        a.web_origin,
+        ["https://climbid.app", "https://getclimbid.com"]
+    );
+    assert_eq!(a.google_client_id, ["a", "b"]);
+}
+
+#[test]
+fn serve_refuses_values_out_of_range() {
+    for bad in [
+        ["--digest-hour", "24"],
+        ["--session-max-idle-days", "0"],
+        ["--session-max-age-days", "3651"],
+        ["--keep-days", "0"],
+        ["--report-photo-days", "3651"],
+        ["--port", "70000"],
+    ] {
+        let mut args = vec!["serve", "--photos", "p"];
+        args.extend(bad);
+        assert!(parse(&args).is_err(), "{bad:?} was accepted");
+    }
+    // The edges are allowed.
+    for ok in [
+        ["--digest-hour", "0"],
+        ["--digest-hour", "23"],
+        ["--report-photo-days", "0"],
+        ["--keep-days", "3650"],
+    ] {
+        let mut args = vec!["serve", "--photos", "p"];
+        args.extend(ok);
+        assert!(parse(&args).is_ok(), "{ok:?} was refused");
+    }
+}
+
+#[test]
+fn users_set_parses_the_role() {
+    let Command::Users { db, action } = parse(&["users", "set", "a@example.com", "crag_admin"])
+        .unwrap()
+        .command
+    else {
+        panic!("not users");
+    };
+    assert_eq!(db.to_str(), Some("climbid.db"));
+    assert!(matches!(
+        action,
+        UsersAction::Set { email, role: Role::CragAdmin } if email == "a@example.com"
+    ));
+    assert!(parse(&["users", "set", "a@example.com", "owner"]).is_err());
+}
+
+#[test]
+fn desk_and_check_take_their_folder_first() {
+    let Command::Desk(d) = parse(&["desk", "photos"]).unwrap().command else {
+        panic!("not desk");
+    };
+    assert_eq!((d.photos.to_str(), d.port), (Some("photos"), 8787));
+    assert_eq!(d.annotations.to_str(), Some("climbid.db"));
+    let Command::Check(c) = parse(&["check", "climbid.db", "--json"]).unwrap().command else {
+        panic!("not check");
+    };
+    assert!(c.json && c.photos.is_none() && c.pack.is_none());
+}
+
+#[test]
+fn backup_db_needs_both_paths() {
+    assert!(parse(&["backup-db", "a.db"]).is_err());
+    assert!(matches!(
+        parse(&["backup-db", "a.db", "b.db"]).unwrap().command,
+        Command::BackupDb { .. }
+    ));
+}
