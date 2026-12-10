@@ -34,6 +34,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         mail_from,
         digest_hour,
         no_digest,
+        staging,
         session_max_idle_days,
         session_max_age_days,
         min_free_mb,
@@ -259,6 +260,10 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         }
         (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
     };
+    if staging {
+        println!("staging: Staging badge on, pretend locations allowed in Field Mode");
+    }
+    let server = server.with_staging(staging);
     serve::runtime()?.block_on(serve::serve(server, &host, port))
 }
 

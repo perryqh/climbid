@@ -109,6 +109,7 @@ function referenceForm(entry, lines) {
   form.append("answer", resp.status);
   if (resp.area_uuid) form.append("area_uuid", resp.area_uuid);
   for (const k of ["lat", "lng", "accuracy_m", "heading_deg"]) if (entry[k] != null) form.append(k, String(entry[k]));
+  if (entry.pretend) form.append("pretend", "1"); // the real server turns these away
   form.append("lines", JSON.stringify(lines));
   // None drawn by the climber: these stay Identify's guesses and never
   // overwrite the lines on other reference photos.
