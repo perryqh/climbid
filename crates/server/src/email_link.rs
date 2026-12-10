@@ -560,8 +560,8 @@ mod tests {
     use crate::auth::testing::verifier;
     use crate::auth::{Role, testing::CLIENT_ID};
     use crate::invites::NewInvite;
+    use crate::testing::http::{FRIEND, ORIGIN, PERRY, get, json, send, session_cookie};
     use crate::web::WebConfig;
-    use crate::web::tests::{FRIEND, ORIGIN, PERRY, get, json, send, session_cookie};
     use axum::body::Body;
     use axum::http::{Request, header};
     use climbid_engine_matcher::identify::Index;
@@ -1078,7 +1078,7 @@ mod tests {
     async fn invite_page_lets_a_new_address_join_by_email() {
         let (app, outbox) = app(true);
         // Make an invite link the way the people page does.
-        let (s, h, body) = send(&app, crate::web::tests::sign_in_req(PERRY, Some(ORIGIN))).await;
+        let (s, h, body) = send(&app, crate::testing::http::sign_in_req(PERRY, Some(ORIGIN))).await;
         assert_eq!(s, StatusCode::OK, "{body}");
         let perry = session_cookie(&h);
         let mut req = post(

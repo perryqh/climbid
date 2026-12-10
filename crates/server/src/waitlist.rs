@@ -692,8 +692,8 @@ mod tests {
     use super::*;
     use crate::auth::testing::{CLIENT_ID, id_token, verifier};
     use crate::email_link::Outbox;
+    use crate::testing::http::{FRIEND, ORIGIN, PERRY, get, json, send, session_cookie, signed_in};
     use crate::web::WebConfig;
-    use crate::web::tests::{FRIEND, ORIGIN, PERRY, get, json, send, session_cookie, signed_in};
     use axum::body::Body;
     use axum::http::Request;
     use climbid_engine_matcher::identify::Index;
@@ -1044,7 +1044,7 @@ mod tests {
         let v = json(&body);
         assert_eq!(v["error"]["code"], "not_allowed");
         assert_eq!(v["waitlisted"], true);
-        crate::serve::tests::assert_fits("Error", &v);
+        crate::testing::photos::assert_fits("Error", &v);
         assert_eq!(v["email"], NEW);
         let perry = signed_in(&app, PERRY).await;
         let (s, list) = waitlist_as(&app, &perry).await;

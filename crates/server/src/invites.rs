@@ -582,7 +582,7 @@ mod tests {
     use super::*;
     use crate::auth::SignInError;
     use crate::auth::testing::id_token;
-    use crate::web::tests::{
+    use crate::testing::http::{
         CRAG, EVIL, FRIEND, ORIGIN, PERRY, admin_req, get, json, send, server, session_cookie,
         sign_in_body, sign_in_req, signed_in,
     };

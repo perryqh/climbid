@@ -42,8 +42,9 @@ pub mod reports;
 pub mod serve;
 pub mod storage;
 pub mod suggest;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod testing;
 pub mod trace;
 pub mod waitlist;
 pub mod web;

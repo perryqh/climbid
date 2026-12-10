@@ -474,7 +474,7 @@ impl Suggestions {
     /// reject it while its lines are applied. False when it isn't pending (already
     /// decided, or another admin got there first). Follow with [`Self::approved`]
     /// or, if applying failed, [`Self::release`].
-    pub(crate) fn claim(&self, id: &str, by: UserId) -> Result<bool> {
+    pub fn claim(&self, id: &str, by: UserId) -> Result<bool> {
         let n = self.conn().execute(
             "UPDATE suggestions SET state = 'applying', decided_by = ?2
              WHERE id = ?1 AND state = 'pending'",
@@ -484,7 +484,7 @@ impl Suggestions {
     }
 
     /// Puts a claimed suggestion back to waiting, after applying it failed.
-    pub(crate) fn release(&self, id: &str) -> Result<bool> {
+    pub fn release(&self, id: &str) -> Result<bool> {
         let n = self.conn().execute(
             "UPDATE suggestions SET state = 'pending', decided_by = NULL
              WHERE id = ?1 AND state = 'applying'",
@@ -1563,9 +1563,9 @@ async fn reject(
 }
 
 /// For tests: the id of the user signed in as `email`, added if they aren't one yet.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl Suggestions {
-    pub(crate) fn uid(&self, email: &str) -> UserId {
+    pub fn uid(&self, email: &str) -> UserId {
         climbid_engine_topo::db::add_test_user(&self.conn(), email)
             .unwrap()
             .id

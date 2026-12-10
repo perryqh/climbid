@@ -377,10 +377,10 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serve::tests::{AT, form, jpeg};
-    use crate::web::tests::{
+    use crate::testing::http::{
         CRAG, EVIL, FRIEND, ORIGIN, Opts, PERRY, build, get, json, send, signed_in,
     };
+    use crate::testing::photos::{AT, form, jpeg};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
 

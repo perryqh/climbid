@@ -67,7 +67,7 @@ impl<K: Hash + Eq> Limiter<K> {
         (b.tokens + now.saturating_duration_since(b.at).as_secs_f64() * self.per_s).min(self.burst)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn tracked(&self) -> usize {
         self.buckets.lock().unwrap().len()
     }
