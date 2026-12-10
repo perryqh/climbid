@@ -100,7 +100,7 @@ async fn set_role(
         ApiError::bad_request("send {\"role\": \"super_admin\" | \"crag_admin\" | \"regular\"}")
     })?;
     let email = accounts(&st)?
-        .set_role(&who.email, &email, role)
+        .set_role(&who, &email, role)
         .map_err(users_error)?;
     eprintln!("admin: role set to {role}");
     Ok(Json(serde_json::json!({ "email": email, "role": role })).into_response())
@@ -116,7 +116,7 @@ async fn remove(
     }
     let who = web_super_admin(&st, &headers, true)?;
     accounts(&st)?
-        .remove_user(&who.email, &email)
+        .remove_user(&who, &email)
         .map_err(users_error)?;
     eprintln!("admin: removed a person");
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -153,7 +153,7 @@ async fn set_crags(
         }
     }
     let (email, areas) = accounts(&st)?
-        .set_areas(&who.email, &email, &areas)
+        .set_areas(&who, &email, &areas)
         .map_err(users_error)?;
     eprintln!("admin: crags set ({} areas)", areas.len());
     Ok(Json(serde_json::json!({ "email": email, "areas": areas })).into_response())

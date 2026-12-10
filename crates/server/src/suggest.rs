@@ -40,6 +40,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use climbid_engine_topo::db::{Person, UserId};
 use climbid_engine_topo::folder;
 use climbid_engine_topo::format::{Line, Photo, Role};
 use climbid_engine_topo::photo::PhotoFacts;
@@ -117,7 +118,9 @@ pub struct Suggestion {
     /// Also the reference photo's id once approved.
     pub id: String,
     pub created_unix: i64,
-    pub suggester: String,
+    /// Goes out as their address, or as a deleted account.
+    #[serde(serialize_with = "crate::auth::email_or_deleted")]
+    pub suggester: Person,
     pub request_id: String,
     /// What identify answered: match, no_match or no_coverage.
     pub answer: String,
@@ -155,7 +158,7 @@ struct Pending {
     lines: Vec<Line>,
     edited: Option<Vec<String>>,
     methods: BTreeMap<String, String>,
-    suggester: String,
+    suggester: Person,
 }
 
 /// The licence a climber grants for lines they draw, as the page shows it.
@@ -252,8 +255,8 @@ impl Suggestions {
         }
         let waiting: i64 = conn.query_row(
             "SELECT COUNT(*) FROM suggestions \
-             WHERE suggester = (SELECT id FROM users WHERE email = ?1) AND state = 'pending'",
-            [&s.suggester],
+             WHERE suggester = ?1 AND state = 'pending'",
+            [s.suggester.id],
             |r| r.get(0),
         )?;
         if waiting >= MAX_PENDING_PER_ACCOUNT {
@@ -269,12 +272,12 @@ impl Suggestions {
             "INSERT INTO suggestions (id, created_unix, suggester, request_id, answer, area_uuid,
                                       capture, width, height, lines, state, edited, reason,
                                       methods)
-             VALUES (?1, ?2, (SELECT id FROM users WHERE email = ?3), ?4, ?5, ?6, ?7, ?8, ?9,
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
                      ?10, 'pending', ?11, ?12, ?13)",
             params![
                 s.id,
                 s.created_unix,
-                s.suggester,
+                s.suggester.id,
                 s.request_id,
                 s.answer,
                 s.area_uuid,
@@ -296,10 +299,10 @@ impl Suggestions {
     pub fn list(&self, all: bool) -> Result<Vec<Suggestion>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT s.id, s.created_unix, COALESCE(u.email, ?2), s.request_id, s.answer,
+            "SELECT s.id, s.created_unix, u.email, s.request_id, s.answer,
                     s.area_uuid, s.width, s.height, s.lines, s.state, s.decided_unix,
                     CASE WHEN s.decided_by IS NULL THEN NULL ELSE COALESCE(d.email, ?2) END,
-                    s.capture, s.edited, s.reason, s.methods
+                    s.capture, s.edited, s.reason, s.methods, s.suggester
              FROM suggestions s
              JOIN users u ON u.id = s.suggester
              LEFT JOIN users d ON d.id = s.decided_by
@@ -319,7 +322,10 @@ impl Suggestions {
                 gps,
                 id: r.get(0)?,
                 created_unix: r.get(1)?,
-                suggester: r.get(2)?,
+                suggester: Person {
+                    id: r.get(16)?,
+                    email: r.get(2)?,
+                },
                 request_id: r.get(3)?,
                 answer: r.get(4)?,
                 area_uuid: r.get(5)?,
@@ -343,18 +349,35 @@ impl Suggestions {
     /// A pending suggestion's capture details and lines (also while it's being
     /// approved, so a second decision gets a conflict rather than "not found").
     fn pending(&self, id: &str) -> Result<Option<Pending>> {
-        type Row = (String, String, Option<String>, String, Option<String>);
+        type Row = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            UserId,
+        );
         let row: Option<Row> = self
             .conn()
             .query_row(
-                "SELECT s.capture, s.lines, s.edited, u.email, s.methods FROM suggestions s
+                "SELECT s.capture, s.lines, s.edited, u.email, s.methods, s.suggester
+                 FROM suggestions s
                  JOIN users u ON u.id = s.suggester
                  WHERE s.id = ?1 AND s.state IN ('pending', 'applying')",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((capture, lines, edited, suggester, methods)) = row else {
+        let Some((capture, lines, edited, email, methods, id)) = row else {
             return Ok(None);
         };
         Ok(Some(Pending {
@@ -365,7 +388,7 @@ impl Suggestions {
                 .map(|m| serde_json::from_str(&m))
                 .transpose()?
                 .unwrap_or_default(),
-            suggester,
+            suggester: Person { id, email },
         }))
     }
 
@@ -394,11 +417,8 @@ impl Suggestions {
     /// one's photo and lines are a reference photo now), as do the grants for
     /// lines in use (given for good); they stop naming the person when the
     /// account's users row is retired. Returns how many pending went.
-    pub fn forget(&self, email: &str) -> Result<usize> {
+    pub fn forget(&self, user: UserId) -> Result<usize> {
         let mut conn = self.conn();
-        let Some(user) = climbid_engine_topo::db::find_user(&conn, email)? else {
-            return Ok(0);
-        };
         let pending: Vec<String> = conn
             .prepare("SELECT id FROM suggestions WHERE suggester = ?1 AND state = 'pending'")?
             .query_map([user], |r| r.get(0))?
@@ -429,11 +449,10 @@ impl Suggestions {
         Ok(pending.len())
     }
 
-    /// Records `email`'s grant of `licence` for the lines sent with photo `id`.
+    /// Records `user`'s grant of `licence` for the lines sent with photo `id`.
     /// A retry of the same photo keeps the first grant's time.
-    pub fn grant(&self, id: &str, email: &str, licence: &str) -> Result<()> {
+    pub fn grant(&self, id: &str, user: UserId, licence: &str) -> Result<()> {
         let conn = self.conn();
-        let user = climbid_engine_topo::db::user_id(&conn, email)?;
         conn.execute(
             "INSERT OR IGNORE INTO licence_grants (photo_id, user_id, licence, at_unix)
              VALUES (?1, ?2, ?3, ?4)",
@@ -461,10 +480,9 @@ impl Suggestions {
     /// reject it while its lines are applied. False when it isn't pending (already
     /// decided, or another admin got there first). Follow with [`Self::approved`]
     /// or, if applying failed, [`Self::release`].
-    pub(crate) fn claim(&self, id: &str, by: &str) -> Result<bool> {
+    pub(crate) fn claim(&self, id: &str, by: UserId) -> Result<bool> {
         let n = self.conn().execute(
-            "UPDATE suggestions SET state = 'applying',
-                    decided_by = (SELECT id FROM users WHERE email = ?2)
+            "UPDATE suggestions SET state = 'applying', decided_by = ?2
              WHERE id = ?1 AND state = 'pending'",
             params![id, by],
         )?;
@@ -483,13 +501,13 @@ impl Suggestions {
 
     /// Records the approval of a claimed suggestion and deletes its pending photo,
     /// which now lives with the reference photos.
-    fn approved(&self, id: &str, by: &str) -> Result<bool> {
+    fn approved(&self, id: &str, by: UserId) -> Result<bool> {
         self.decide_from(id, by, "approved", "applying")
     }
 
     /// Rejects a pending suggestion and deletes its photo. False when it isn't
     /// pending, including while someone is approving it.
-    fn reject(&self, id: &str, by: &str) -> Result<bool> {
+    fn reject(&self, id: &str, by: UserId) -> Result<bool> {
         let done = self.decide_from(id, by, "rejected", "pending")?;
         if done {
             // Its lines are never used, so the grant for them goes with the photo.
@@ -500,10 +518,9 @@ impl Suggestions {
     }
 
     /// Records the decision and deletes the pending photo.
-    fn decide_from(&self, id: &str, by: &str, state: &str, from: &str) -> Result<bool> {
+    fn decide_from(&self, id: &str, by: UserId, state: &str, from: &str) -> Result<bool> {
         let n = self.conn().execute(
-            "UPDATE suggestions SET state = ?2, decided_unix = ?3,
-                    decided_by = (SELECT id FROM users WHERE email = ?4)
+            "UPDATE suggestions SET state = ?2, decided_unix = ?3, decided_by = ?4
              WHERE id = ?1 AND state = ?5",
             params![id, state, now_unix(), by, from],
         )?;
@@ -830,14 +847,21 @@ async fn create(
     let grant = |suggestions: &Suggestions| -> Result<(), ApiError> {
         if theirs_drawn {
             suggestions
-                .grant(&id, &who.email, LICENCE_VERSION)
+                .grant(&id, who.id, LICENCE_VERSION)
                 .map_err(ApiError::internal)?;
         }
         Ok(())
     };
     if theirs {
-        let record = origins(&id, &lines, edited.as_deref(), &methods, &who.email, None);
-        let issues = apply(&st, f.capture, photo, lines, &who.email).await?;
+        let record = origins(
+            &id,
+            &lines,
+            edited.as_deref(),
+            &methods,
+            &who.person(),
+            None,
+        );
+        let issues = apply(&st, f.capture, photo, lines, who.id).await?;
         grant(suggestions)?;
         record_origins(&st, &record);
         spread_edited(&st, &id, edited);
@@ -862,7 +886,7 @@ async fn create(
     let s = Suggestion {
         id: id.clone(),
         created_unix: now_unix(),
-        suggester: who.email.clone(),
+        suggester: who.person(),
         request_id: f.request_id,
         answer: f.answer,
         area_uuid: f.area_uuid,
@@ -962,8 +986,8 @@ fn origins(
     lines: &[Line],
     edited: Option<&[String]>,
     methods: &BTreeMap<String, String>,
-    by: &str,
-    approved_by: Option<&str>,
+    by: &Person,
+    approved_by: Option<&Person>,
 ) -> Vec<Origin> {
     let at = folder::now_rfc3339();
     lines
@@ -976,8 +1000,8 @@ fn origins(
                 climb_uuid: l.climb_uuid.clone(),
                 kind: if theirs { "suggested" } else { "identify" }.into(),
                 from_photo: None,
-                by: Some(by.to_string()),
-                approved_by: approved_by.map(String::from),
+                by: Some(by.clone()),
+                approved_by: approved_by.cloned(),
                 at: at.clone(),
                 seq: 0,
                 method: Some(if theirs {
@@ -1015,7 +1039,7 @@ async fn apply(
     capture: NewCapture,
     photo: Vec<u8>,
     lines: Vec<Line>,
-    uploader: &str,
+    uploader: UserId,
 ) -> Result<Vec<Issue>, ApiError> {
     let (Some(store), Some(desk)) = (st.captures.clone(), st.desk.clone()) else {
         return Err(ApiError::not_found("suggestions are off"));
@@ -1269,7 +1293,7 @@ fn spread_now(
                 )
             };
             let r = crate::reports::NewReport {
-                reporter: crate::reports::CLIMBID.into(),
+                reporter: None,
                 request_id: s.photo.clone(),
                 what: if s.what == "kept" {
                     crate::reports::LINE_KEPT
@@ -1463,10 +1487,10 @@ async fn approve(
     };
     let who = editor(&st, &headers, true)?;
     let pending = pending_for(&st, suggestions, &who, &id)?;
-    let by = who.email;
+    let by = who.person();
     // Claim it first: a second approve, or a reject, that arrives while this one
     // applies is refused rather than racing it.
-    if !suggestions.claim(&id, &by).map_err(ApiError::internal)? {
+    if !suggestions.claim(&id, by.id).map_err(ApiError::internal)? {
         return Err(ApiError::conflict(
             "someone else is deciding this suggestion; reload the list",
         ));
@@ -1493,10 +1517,13 @@ async fn approve(
         pending.capture,
         photo,
         pending.lines,
-        &pending.suggester,
+        pending.suggester.id,
     )
     .await?;
-    if !suggestions.approved(&id, &by).map_err(ApiError::internal)? {
+    if !suggestions
+        .approved(&id, by.id)
+        .map_err(ApiError::internal)?
+    {
         // Only a restart can take a claim away, and that ends this request too.
         return Err(ApiError::internal(anyhow::anyhow!(
             "suggestion {id} lost its claim while being approved"
@@ -1524,7 +1551,7 @@ async fn reject(
     let who = editor(&st, &headers, true)?;
     pending_for(&st, suggestions, &who, &id)?;
     if !suggestions
-        .reject(&id, &who.email)
+        .reject(&id, who.id)
         .map_err(ApiError::internal)?
     {
         return Err(ApiError::conflict(
@@ -1537,6 +1564,16 @@ async fn reject(
         state: "rejected",
     })
     .into_response())
+}
+
+/// For tests: the id of the user signed in as `email`, added if they aren't one yet.
+#[cfg(test)]
+impl Suggestions {
+    pub(crate) fn uid(&self, email: &str) -> UserId {
+        climbid_engine_topo::db::add_test_user(&self.conn(), email)
+            .unwrap()
+            .id
+    }
 }
 
 #[cfg(test)]
@@ -1555,14 +1592,25 @@ mod tests {
         ] {
             climbid_engine_topo::db::add_test_user(&s.conn(), e).unwrap();
         }
+        // `person` below counts on this order.
+        assert_eq!(s.uid("friend@example.com"), UserId(2));
+        assert_eq!(s.uid("other@example.com"), UserId(4));
         s
+    }
+
+    /// One of [`open_with_people`]'s people, by their row and address.
+    fn person(id: i64, email: &str) -> Person {
+        Person {
+            id: UserId(id),
+            email: Some(email.into()),
+        }
     }
 
     fn suggestion(id: &str) -> Suggestion {
         Suggestion {
             id: id.into(),
             created_unix: now_unix(),
-            suggester: "friend@example.com".into(),
+            suggester: person(2, "friend@example.com"),
             request_id: "3f9c2a7e61b04d0c".into(),
             answer: "no_match".into(),
             area_uuid: None,
@@ -1619,13 +1667,13 @@ mod tests {
         );
         // Someone else isn't held up.
         let mut theirs = suggestion("theirs");
-        theirs.suggester = "other@example.com".into();
+        theirs.suggester = person(4, "other@example.com");
         assert_eq!(
             s.add(&theirs, &capture(), b"\xFF\xD8\xFFa").unwrap(),
             Added::New
         );
         // Once one is decided (either way), there's room again.
-        assert!(s.reject("s0", "crag@example.com").unwrap());
+        assert!(s.reject("s0", s.uid("crag@example.com")).unwrap());
         assert_eq!(
             s.add(&suggestion("one-more"), &capture(), b"\xFF\xD8\xFFa")
                 .unwrap(),
@@ -1660,10 +1708,10 @@ mod tests {
         );
         assert!(s.pending("a").unwrap().is_some());
 
-        assert!(s.reject("a", "crag@example.com").unwrap());
-        assert!(!s.reject("a", "crag@example.com").unwrap());
-        assert!(!s.claim("a", "crag@example.com").unwrap());
-        assert!(!s.approved("a", "crag@example.com").unwrap());
+        assert!(s.reject("a", s.uid("crag@example.com")).unwrap());
+        assert!(!s.reject("a", s.uid("crag@example.com")).unwrap());
+        assert!(!s.claim("a", s.uid("crag@example.com")).unwrap());
+        assert!(!s.approved("a", s.uid("crag@example.com")).unwrap());
         assert!(!photos.join("a.jpg").exists());
         assert_eq!(s.photo("a").unwrap(), None);
         assert!(s.pending("a").unwrap().is_none());
@@ -1749,11 +1797,11 @@ mod tests {
         );
 
         // Approval without a claim records nothing.
-        assert!(!s.approved("a", "one@example.com").unwrap());
-        assert!(s.claim("a", "one@example.com").unwrap());
+        assert!(!s.approved("a", s.uid("one@example.com")).unwrap());
+        assert!(s.claim("a", s.uid("one@example.com")).unwrap());
         // A second admin can neither claim nor reject it now...
-        assert!(!s.claim("a", "two@example.com").unwrap());
-        assert!(!s.reject("a", "two@example.com").unwrap());
+        assert!(!s.claim("a", s.uid("two@example.com")).unwrap());
+        assert!(!s.reject("a", s.uid("two@example.com")).unwrap());
         // ...but the photo and lines stay readable while it is applied,
         assert!(s.photo("a").unwrap().is_some());
         assert!(s.pending("a").unwrap().is_some());
@@ -1768,14 +1816,14 @@ mod tests {
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].decided_by, None);
         assert!(photos.join("a.jpg").is_file());
-        assert!(!s.approved("a", "one@example.com").unwrap());
+        assert!(!s.approved("a", s.uid("one@example.com")).unwrap());
 
         // Claimed again and approved: the photo moves out, nothing more to decide.
-        assert!(s.claim("a", "two@example.com").unwrap());
-        assert!(s.approved("a", "two@example.com").unwrap());
-        assert!(!s.approved("a", "two@example.com").unwrap());
+        assert!(s.claim("a", s.uid("two@example.com")).unwrap());
+        assert!(s.approved("a", s.uid("two@example.com")).unwrap());
+        assert!(!s.approved("a", s.uid("two@example.com")).unwrap());
         assert!(!s.release("a").unwrap());
-        assert!(!s.reject("a", "one@example.com").unwrap());
+        assert!(!s.reject("a", s.uid("one@example.com")).unwrap());
         assert!(!photos.join("a.jpg").exists());
         let a = &s.list(true).unwrap()[0];
         assert_eq!(a.state, "approved");
@@ -1798,8 +1846,8 @@ mod tests {
                 .unwrap(),
             Added::New
         );
-        assert!(s.claim("a", "one@example.com").unwrap());
-        assert!(s.reject("b", "one@example.com").unwrap());
+        assert!(s.claim("a", s.uid("one@example.com")).unwrap());
+        assert!(s.reject("b", s.uid("one@example.com")).unwrap());
         drop(s);
 
         let s = open_with_people(&db, Some(photos));
@@ -1808,7 +1856,7 @@ mod tests {
         assert_eq!(state("a"), "pending");
         assert_eq!(state("b"), "rejected", "decided ones stay decided");
         assert_eq!(all.iter().find(|x| x.id == "a").unwrap().decided_by, None);
-        assert!(s.claim("a", "two@example.com").unwrap());
+        assert!(s.claim("a", s.uid("two@example.com")).unwrap());
     }
 
     #[test]
@@ -1826,16 +1874,19 @@ mod tests {
             Added::New
         );
 
-        assert!(s.claim("a", "one@example.com").unwrap());
+        assert!(s.claim("a", s.uid("one@example.com")).unwrap());
         drop(Claim {
             suggestions: &s,
             id: "a",
             done: false,
         });
-        assert!(s.claim("a", "two@example.com").unwrap(), "released on drop");
+        assert!(
+            s.claim("a", s.uid("two@example.com")).unwrap(),
+            "released on drop"
+        );
 
-        assert!(s.claim("b", "one@example.com").unwrap());
-        assert!(s.approved("b", "one@example.com").unwrap());
+        assert!(s.claim("b", s.uid("one@example.com")).unwrap());
+        assert!(s.approved("b", s.uid("one@example.com")).unwrap());
         Claim {
             suggestions: &s,
             id: "b",
@@ -1863,16 +1914,19 @@ mod tests {
                     .unwrap(),
                 Added::New
             );
-            s.grant(id, "friend@example.com", LICENCE_VERSION).unwrap();
+            s.grant(id, s.uid("friend@example.com"), LICENCE_VERSION)
+                .unwrap();
         }
         // A second grant for the same photo by the same person is the same grant.
-        s.grant("a", "friend@example.com", LICENCE_VERSION).unwrap();
+        s.grant("a", s.uid("friend@example.com"), LICENCE_VERSION)
+            .unwrap();
         // Someone else's grant on the same photo is theirs to keep.
-        s.grant("a", "other@example.com", LICENCE_VERSION).unwrap();
-        assert!(s.claim("b", "crag@example.com").unwrap());
-        assert!(s.approved("b", "crag@example.com").unwrap());
+        s.grant("a", s.uid("other@example.com"), LICENCE_VERSION)
+            .unwrap();
+        assert!(s.claim("b", s.uid("crag@example.com")).unwrap());
+        assert!(s.approved("b", s.uid("crag@example.com")).unwrap());
 
-        assert_eq!(s.forget("friend@example.com").unwrap(), 1);
+        assert_eq!(s.forget(s.uid("friend@example.com")).unwrap(), 1);
         let pair = |e: &str| (e.to_string(), LICENCE_VERSION.to_string());
         assert_eq!(s.grants("a").unwrap(), vec![pair("other@example.com")]);
         // The approved photo's lines are in use, so the grant stays. It names
@@ -1890,10 +1944,10 @@ mod tests {
         );
         let kept = s.list(true).unwrap();
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].suggester, crate::auth::DELETED_ACCOUNT);
+        assert_eq!(kept[0].suggester.email, None, "kept, without the name");
         assert_eq!(kept[0].decided_by.as_deref(), Some("crag@example.com"));
         // Nobody to forget: nothing happens.
-        assert_eq!(s.forget("friend@example.com").unwrap(), 0);
+        assert_eq!(s.forget(s.uid("friend@example.com")).unwrap(), 0);
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //! first and last, how many times, and a request's crags and note. Removed
 //! people never join the list; they stay out.
 
-use crate::auth::{Accounts, REMOVED, Role, normalize_email, now_unix, random_hex, sha_hex};
+use crate::auth::{Accounts, By, REMOVED, Role, normalize_email, now_unix, random_hex, sha_hex};
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, cookie_token, page, web, web_super_admin};
 use anyhow::Result;
@@ -349,7 +349,7 @@ impl Accounts {
 
     /// Lets someone in from the list: as regular, or as crag admin of the crags
     /// they asked for. Takes them off the list. Returns their email.
-    pub fn approve(&self, by: &str, email: &str, role: Role) -> Result<String, ApproveError> {
+    pub fn approve(&self, by: By, email: &str, role: Role) -> Result<String, ApproveError> {
         let email = normalize_email(email).ok_or(ApproveError::NotWaiting)?;
         let (crags, had): (Option<String>, Option<String>) = {
             let conn = self.conn();
@@ -634,7 +634,7 @@ async fn approve(
             "super admin is given on the People list, not from here",
         ));
     }
-    let email = match accounts(&st)?.approve(&who.email, &email, role) {
+    let email = match accounts(&st)?.approve(By::from(&who), &email, role) {
         Ok(e) => e,
         Err(ApproveError::NotWaiting) => {
             return Err(ApiError::not_found("not on the waiting list"));
@@ -710,7 +710,7 @@ mod tests {
             &[PERRY.into()],
         )
         .unwrap();
-        a.set_role(PERRY, CRAG, Role::CragAdmin).unwrap();
+        a.set_role(a.by(PERRY), CRAG, Role::CragAdmin).unwrap();
         a
     }
 
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn removed_and_invited_people_never_join_the_list() {
         let a = accounts();
-        a.remove_user(PERRY, FRIEND).unwrap();
+        a.remove_user(a.by(PERRY), FRIEND).unwrap();
         assert_eq!(
             a.add_to_waitlist_at(FRIEND, None, Via::Google, T0).unwrap(),
             None
@@ -836,7 +836,7 @@ mod tests {
             (r.crags.clone(), r.note.as_str(), r.unix),
             (want.clone(), "I climb there", T0 + 5)
         );
-        assert_eq!(a.approve(PERRY, NEW, Role::CragAdmin).unwrap(), NEW);
+        assert_eq!(a.approve(a.by(PERRY), NEW, Role::CragAdmin).unwrap(), NEW);
         assert_eq!(role(&a, NEW).as_deref(), Some("crag_admin"));
         let areas: Vec<String> = a
             .conn()
@@ -852,7 +852,7 @@ mod tests {
         assert_eq!(areas, want, "scoped to the crags they asked for");
         assert!(a.waitlist().unwrap().is_empty(), "off the list");
         assert_eq!(
-            a.approve(PERRY, NEW, Role::Regular),
+            a.approve(a.by(PERRY), NEW, Role::Regular),
             Err(ApproveError::NotWaiting)
         );
     }
@@ -871,7 +871,7 @@ mod tests {
             a.request_crag_admin_at(Asker::Member(CRAG), &[AREA.into()], "", T0),
             Err(RequestError::AlreadyEditor)
         );
-        a.approve(PERRY, FRIEND, Role::CragAdmin).unwrap();
+        a.approve(a.by(PERRY), FRIEND, Role::CragAdmin).unwrap();
         assert_eq!(role(&a, FRIEND).as_deref(), Some("crag_admin"));
     }
 
@@ -909,10 +909,10 @@ mod tests {
         );
         // A request with no crags can be let in as regular, not as crag admin.
         assert_eq!(
-            a.approve(PERRY, NEW, Role::CragAdmin),
+            a.approve(a.by(PERRY), NEW, Role::CragAdmin),
             Err(ApproveError::NoCragsAsked)
         );
-        a.approve(PERRY, NEW, Role::Regular).unwrap();
+        a.approve(a.by(PERRY), NEW, Role::Regular).unwrap();
         assert_eq!(role(&a, NEW).as_deref(), Some("regular"));
     }
 
@@ -923,13 +923,13 @@ mod tests {
         a.add_to_waitlist_at("gone@example.com", None, Via::Google, T0)
             .unwrap();
         // Invited another way (People list, invite link): no longer waiting.
-        a.set_role(PERRY, NEW, Role::Regular).unwrap();
-        a.set_role(PERRY, "gone@example.com", Role::Regular)
+        a.set_role(a.by(PERRY), NEW, Role::Regular).unwrap();
+        a.set_role(a.by(PERRY), "gone@example.com", Role::Regular)
             .unwrap();
-        a.remove_user(PERRY, "gone@example.com").unwrap();
+        a.remove_user(a.by(PERRY), "gone@example.com").unwrap();
         assert!(a.waitlist().unwrap().is_empty());
         assert_eq!(
-            a.approve(PERRY, "gone@example.com", Role::Regular),
+            a.approve(a.by(PERRY), "gone@example.com", Role::Regular),
             Err(ApproveError::Removed)
         );
         assert!(a.dismiss(NEW).unwrap());

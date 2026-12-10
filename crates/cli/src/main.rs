@@ -698,11 +698,13 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 UsersAction::Set { email, role } => {
-                    let email = accounts.set_role("cli", &email, role)?;
+                    let email =
+                        accounts.set_role(climbid_engine_server::auth::By::CLI, &email, role)?;
                     println!("{email} is now {role}");
                 }
                 UsersAction::Crags { email, areas } => {
-                    let (email, areas) = accounts.set_areas("cli", &email, &areas)?;
+                    let (email, areas) =
+                        accounts.set_areas(climbid_engine_server::auth::By::CLI, &email, &areas)?;
                     println!(
                         "{email} crags: {}",
                         if areas.is_empty() {
@@ -713,7 +715,8 @@ fn main() -> anyhow::Result<()> {
                     );
                 }
                 UsersAction::Remove { email } => {
-                    let email = accounts.remove_user("cli", &email)?;
+                    let email =
+                        accounts.remove_user(climbid_engine_server::auth::By::CLI, &email)?;
                     println!("Removed {email} and ended their sessions");
                 }
             }

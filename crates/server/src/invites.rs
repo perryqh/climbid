@@ -24,6 +24,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use axum::{Json, Router};
+use climbid_engine_topo::db::{Person, UserId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -194,7 +195,7 @@ impl Accounts {
     /// Makes a link. Returns it and its code, which is never shown again.
     pub fn create_invite(
         &self,
-        by: &str,
+        by: &Person,
         new: &NewInvite,
     ) -> Result<(Invite, String), InviteError> {
         self.create_invite_at(by, new, now_unix())
@@ -202,7 +203,7 @@ impl Accounts {
 
     fn create_invite_at(
         &self,
-        by: &str,
+        by: &Person,
         new: &NewInvite,
         now: i64,
     ) -> Result<(Invite, String), InviteError> {
@@ -239,15 +240,15 @@ impl Accounts {
         let conn = self.conn();
         conn.execute(
             "INSERT INTO invites (code_sha256, role, note, created_by, created_unix, expires_unix, max_uses) \
-             VALUES (?1, ?2, ?3, (SELECT id FROM users WHERE email = ?4), ?5, ?6, ?7)",
-            params![sha_hex(&code), new.role.as_str(), note, by, now, expires, max_uses],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![sha_hex(&code), new.role.as_str(), note, by.id, now, expires, max_uses],
         )?;
         let id = conn.last_insert_rowid();
         let invite = Invite {
             id,
             role: new.role,
             note,
-            created_by: by.into(),
+            created_by: by.email.clone().unwrap_or_default(),
             created_unix: now,
             expires_unix: expires,
             max_uses,
@@ -321,7 +322,7 @@ impl Accounts {
     }
 
     /// Turns a link off for good. Turning off one already off is fine.
-    pub fn turn_off_invite(&self, by: &str, id: i64) -> Result<(), InviteError> {
+    pub fn turn_off_invite(&self, by: UserId, id: i64) -> Result<(), InviteError> {
         let conn = self.conn();
         let found: Option<Option<i64>> = conn
             .query_row(
@@ -336,7 +337,7 @@ impl Accounts {
             Some(None) => {
                 conn.execute(
                     "UPDATE invites SET revoked_unix = ?2, \
-                       revoked_by = (SELECT id FROM users WHERE email = ?3) WHERE id = ?1",
+                       revoked_by = ?3 WHERE id = ?1",
                     params![id, now_unix(), by],
                 )?;
                 Ok(())
@@ -548,7 +549,7 @@ async fn create(
         )
     })?;
     let (invite, code) = accounts(&st)?
-        .create_invite(&who.email, &new)
+        .create_invite(&who.person(), &new)
         .map_err(invite_error)?;
     eprintln!("admin: made invite link #{} ({})", invite.id, invite.role);
     Ok(no_store(
@@ -569,7 +570,7 @@ async fn turn_off(
         .parse()
         .map_err(|_| ApiError::not_found("no invite link with that id"))?;
     accounts(&st)?
-        .turn_off_invite(&who.email, id)
+        .turn_off_invite(who.id, id)
         .map_err(invite_error)?;
     eprintln!("admin: turned off invite link #{id}");
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -633,7 +634,11 @@ mod tests {
     fn a_link_lets_a_new_person_in_with_its_role_and_counts_the_use() {
         let a = accounts();
         let (inv, code) = a
-            .create_invite_at(PERRY, &new(Role::CragAdmin, Some(7), Some(2)), T0)
+            .create_invite_at(
+                &a.person(PERRY),
+                &new(Role::CragAdmin, Some(7), Some(2)),
+                T0,
+            )
             .unwrap();
         assert_eq!(code.len(), 32);
         assert!(code.chars().all(|c| c.is_ascii_hexdigit()));
@@ -667,7 +672,7 @@ mod tests {
     fn only_the_hash_of_a_code_is_kept() {
         let a = accounts();
         let (_, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, None))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         let stored: String = a
             .conn()
@@ -697,7 +702,7 @@ mod tests {
         let a = accounts();
         let codes: std::collections::HashSet<String> = (0..20)
             .map(|_| {
-                a.create_invite(PERRY, &new(Role::Regular, None, None))
+                a.create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
                     .unwrap()
                     .1
             })
@@ -709,7 +714,7 @@ mod tests {
     fn a_link_stops_at_its_use_limit() {
         let a = accounts();
         let (_, code) = a
-            .create_invite_at(PERRY, &new(Role::Regular, None, Some(2)), T0)
+            .create_invite_at(&a.person(PERRY), &new(Role::Regular, None, Some(2)), T0)
             .unwrap();
         assert!(a.join_at(&claims("a@example.com"), &code, T0).is_ok());
         assert!(a.join_at(&claims("b@example.com"), &code, T0).is_ok());
@@ -725,7 +730,7 @@ mod tests {
     fn a_link_stops_when_it_expires() {
         let a = accounts();
         let (_, code) = a
-            .create_invite_at(PERRY, &new(Role::Regular, Some(1), None), T0)
+            .create_invite_at(&a.person(PERRY), &new(Role::Regular, Some(1), None), T0)
             .unwrap();
         assert!(
             a.join_at(&claims("a@example.com"), &code, T0 + DAY - 1)
@@ -737,7 +742,7 @@ mod tests {
         );
         assert_eq!(a.invites_at(T0 + DAY).unwrap()[0].status, Status::Expired);
         let (_, forever) = a
-            .create_invite_at(PERRY, &new(Role::Regular, None, None), T0)
+            .create_invite_at(&a.person(PERRY), &new(Role::Regular, None, None), T0)
             .unwrap();
         assert!(
             a.join_at(&claims("c@example.com"), &forever, T0 + 3650 * DAY)
@@ -750,11 +755,11 @@ mod tests {
     fn a_turned_off_link_lets_nobody_else_in_but_keeps_who_joined() {
         let a = accounts();
         let (inv, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, None))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         a.join(&claims("a@example.com"), &code).unwrap();
-        a.turn_off_invite(PERRY, inv.id).unwrap();
-        a.turn_off_invite(PERRY, inv.id)
+        a.turn_off_invite(a.uid(PERRY), inv.id).unwrap();
+        a.turn_off_invite(a.uid(PERRY), inv.id)
             .expect("turning off twice is fine");
         assert_eq!(
             a.join(&claims("b@example.com"), &code),
@@ -768,13 +773,16 @@ mod tests {
             Some(Role::Regular),
             "people already in stay in"
         );
-        assert_eq!(a.turn_off_invite(PERRY, 999), Err(InviteError::NotFound));
+        assert_eq!(
+            a.turn_off_invite(a.uid(PERRY), 999),
+            Err(InviteError::NotFound)
+        );
     }
 
     #[test]
     fn unknown_codes_and_unverified_emails_get_nobody_in() {
         let a = accounts();
-        a.create_invite(PERRY, &new(Role::Regular, None, None))
+        a.create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         let long = "a".repeat(500);
         for code in ["", "   ", "0123456789abcdef0123456789abcdef", long.as_str()] {
@@ -785,7 +793,7 @@ mod tests {
             );
         }
         let (_, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, None))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         let mut c = claims(NEW);
         c.email_verified = Some(false);
@@ -803,7 +811,7 @@ mod tests {
     fn someone_already_in_keeps_their_role_and_doesnt_use_the_link() {
         let a = accounts();
         let (_, code) = a
-            .create_invite(PERRY, &new(Role::CragAdmin, None, Some(1)))
+            .create_invite(&a.person(PERRY), &new(Role::CragAdmin, None, Some(1)))
             .unwrap();
         assert_eq!(a.join(&claims(FRIEND), &code), Ok(Joining::AlreadyIn));
         assert_eq!(a.join(&claims(PERRY), &code), Ok(Joining::AlreadyIn));
@@ -818,9 +826,9 @@ mod tests {
     #[test]
     fn a_removed_person_cant_come_back_through_a_link() {
         let a = accounts();
-        a.remove_user(PERRY, FRIEND).unwrap();
+        a.remove_user(a.by(PERRY), FRIEND).unwrap();
         let (_, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, None))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         assert_eq!(a.join(&claims(FRIEND), &code), Err(JoinError::Removed));
         assert_eq!(a.sign_in(&claims(FRIEND)), Err(SignInError::NotAllowed));
@@ -847,14 +855,17 @@ mod tests {
         ];
         for n in bad {
             assert!(
-                matches!(a.create_invite(PERRY, &n), Err(InviteError::Bad(_))),
+                matches!(
+                    a.create_invite(&a.person(PERRY), &n),
+                    Err(InviteError::Bad(_))
+                ),
                 "{n:?}"
             );
         }
         assert!(a.invites().unwrap().is_empty());
         // A row that somehow says super admin still lets nobody in as one.
         let (inv, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, None))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         a.conn()
             .execute(
@@ -871,7 +882,7 @@ mod tests {
         let a = accounts();
         let (first, _) = a
             .create_invite(
-                PERRY,
+                &a.person(PERRY),
                 &NewInvite {
                     note: Some("  Tuesday crew ".into()),
                     ..new(Role::Regular, None, None)
@@ -880,7 +891,7 @@ mod tests {
             .unwrap();
         assert_eq!(first.note, "Tuesday crew");
         let (second, _) = a
-            .create_invite(PERRY, &new(Role::Regular, None, None))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))
             .unwrap();
         let ids: Vec<i64> = a.invites().unwrap().iter().map(|i| i.id).collect();
         assert_eq!(ids, vec![second.id, first.id]);
@@ -893,7 +904,7 @@ mod tests {
         let invited = [PERRY.into()];
         let a = Accounts::open(&db, &invited, &invited).unwrap();
         let (_, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, Some(5)))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, Some(5)))
             .unwrap();
         a.join(&claims(NEW), &code).unwrap();
         drop(a);
@@ -909,7 +920,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = Arc::new(Accounts::open(&dir.path().join("a.db"), &[PERRY.into()], &[]).unwrap());
         let (_, code) = a
-            .create_invite(PERRY, &new(Role::Regular, None, Some(1)))
+            .create_invite(&a.person(PERRY), &new(Role::Regular, None, Some(1)))
             .unwrap();
         let ok: usize = std::thread::scope(|s| {
             let hs: Vec<_> = (0..8)

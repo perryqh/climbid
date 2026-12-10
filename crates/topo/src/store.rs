@@ -14,6 +14,7 @@
 //! `.desk/{names.json,areas.json,trash/}`, can be imported ([`Store::import_folder`]),
 //! exported ([`Store::export_folder`]), or opened read-only ([`Store::open_any`]).
 
+use crate::db::{Person, UserId};
 use crate::format::Sidecar;
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -181,26 +182,34 @@ pub struct RockPieces {
 }
 
 /// A `local:` climb and the OpenBeta climb it turned out to be.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Alias {
     /// `local:<slug>`.
     pub local_uuid: String,
     /// The OpenBeta climb UUID.
     pub climb_uuid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
+    /// Goes out as their address; left out when nobody, or a deleted account.
+    #[serde(
+        serialize_with = "crate::db::serialize_email",
+        skip_serializing_if = "crate::db::unnamed"
+    )]
+    pub by: Option<Person>,
     pub at: String,
 }
 
 /// A line confirmed at the crag.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Check {
     pub photo_id: String,
     pub climb_uuid: String,
     /// The day it was checked at the crag, `YYYY-MM-DD` in the checker's own time zone.
     pub checked_on: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
+    /// Goes out as their address; left out when nobody, or a deleted account.
+    #[serde(
+        serialize_with = "crate::db::serialize_email",
+        skip_serializing_if = "crate::db::unnamed"
+    )]
+    pub by: Option<Person>,
     /// [`line_hash`] of the line as it was when checked.
     pub line_hash: String,
     /// When it was recorded (RFC 3339, UTC).
@@ -241,7 +250,7 @@ pub struct VoiceInfo {
 }
 
 /// Where one photo's line for one climb came from, as last recorded.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Origin {
     pub photo_id: String,
     pub climb_uuid: String,
@@ -255,10 +264,17 @@ pub struct Origin {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_photo: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approved_by: Option<String>,
+    /// Goes out as their address; left out when nobody, or a deleted account.
+    #[serde(
+        serialize_with = "crate::db::serialize_email",
+        skip_serializing_if = "crate::db::unnamed"
+    )]
+    pub by: Option<Person>,
+    #[serde(
+        serialize_with = "crate::db::serialize_email",
+        skip_serializing_if = "crate::db::unnamed"
+    )]
+    pub approved_by: Option<Person>,
     pub at: String,
     /// Order of recording: higher is later. Set by [`Store::set_origins`].
     #[serde(default)]
@@ -293,12 +309,15 @@ impl Origin {
 }
 
 /// A deleted photo's record: when and by whom, and its sidecar as it was.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Trashed {
     pub id: String,
     pub deleted_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deleted_by: Option<String>,
+    #[serde(
+        serialize_with = "crate::db::serialize_email",
+        skip_serializing_if = "crate::db::unnamed"
+    )]
+    pub deleted_by: Option<Person>,
     /// The sidecar as it was, byte for byte, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidecar: Option<String>,
@@ -570,8 +589,8 @@ impl Store {
                     o.climb_uuid,
                     o.kind,
                     o.from_photo,
-                    crate::db::opt_user_id(&tx, o.by.as_deref())?,
-                    crate::db::opt_user_id(&tx, o.approved_by.as_deref())?,
+                    crate::db::id_of(&o.by),
+                    crate::db::id_of(&o.approved_by),
                     o.at,
                     o.method
                 ],
@@ -581,14 +600,11 @@ impl Store {
         Ok(())
     }
 
-    /// How many records name `email`, for "Delete my data" to say what stops
+    /// How many records name `user`, for "Delete my data" to say what stops
     /// naming them once their users row is retired: (lines drawn or suggested,
     /// line checks, photos uploaded). Nothing here is changed.
-    pub fn named(&self, email: &str) -> Result<(usize, usize, usize)> {
+    pub fn named(&self, user: UserId) -> Result<(usize, usize, usize)> {
         let conn = self.conn();
-        let Some(user) = crate::db::find_user(&conn, email)? else {
-            return Ok((0, 0, 0));
-        };
         let count = |table: &str| -> Result<usize> {
             let n: i64 = conn.query_row(
                 &format!("SELECT COUNT(*) FROM {table} WHERE by_user = ?1"),
@@ -606,12 +622,11 @@ impl Store {
 
     // ---- Who uploaded each photo ----
 
-    /// Records that `email` uploaded photo `id`. The first record stands: a
+    /// Records that `user` uploaded photo `id`. The first record stands: a
     /// retried upload, or the same photo sent again by someone else, changes
     /// nothing. Whether this call recorded it.
-    pub fn set_uploader(&self, id: &str, email: &str) -> Result<bool> {
+    pub fn set_uploader(&self, id: &str, user: UserId) -> Result<bool> {
         let conn = self.writable()?;
-        let user = crate::db::user_id(&conn, email)?;
         Ok(conn.execute(
             "INSERT INTO photo_uploaders (photo_id, by_user, uploaded_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(photo_id) DO NOTHING",
@@ -639,7 +654,7 @@ impl Store {
             bail!("an alias maps a local: climb to an OpenBeta climb");
         }
         let conn = self.writable()?;
-        let by = crate::db::opt_user_id(&conn, a.by.as_deref())?;
+        let by = crate::db::id_of(&a.by);
         conn.execute(
             "INSERT INTO climb_aliases (local_uuid, climb_uuid, by_user, at)
              VALUES (?1, ?2, ?3, ?4)
@@ -722,7 +737,7 @@ impl Store {
     pub fn aliases(&self) -> Result<BTreeMap<String, Alias>> {
         let conn = self.conn();
         let mut q = conn.prepare(
-            "SELECT a.local_uuid, a.climb_uuid, u.email, a.at FROM climb_aliases a
+            "SELECT a.local_uuid, a.climb_uuid, a.at, a.by_user, u.email FROM climb_aliases a
              LEFT JOIN users u ON u.id = a.by_user ORDER BY a.local_uuid",
         )?;
         let rows = q
@@ -730,8 +745,8 @@ impl Store {
                 Ok(Alias {
                     local_uuid: r.get(0)?,
                     climb_uuid: r.get(1)?,
-                    by: r.get(2)?,
-                    at: r.get(3)?,
+                    at: r.get(2)?,
+                    by: Person::from_row(r, 3)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -753,7 +768,7 @@ impl Store {
     /// Records a check, replacing any earlier one for the same photo and climb.
     pub fn set_check(&self, c: &Check) -> Result<()> {
         let conn = self.writable()?;
-        let by = crate::db::opt_user_id(&conn, c.by.as_deref())?;
+        let by = crate::db::id_of(&c.by);
         conn.execute(
             "INSERT INTO line_checks (photo_id, climb_uuid, checked_on, by_user, line_hash, at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -785,7 +800,7 @@ impl Store {
     pub fn checks_of_photo(&self, id: &str) -> Result<BTreeMap<String, Check>> {
         let conn = self.conn();
         let mut q = conn.prepare(
-            "SELECT c.photo_id, c.climb_uuid, c.checked_on, u.email, c.line_hash, c.at
+            "SELECT c.photo_id, c.climb_uuid, c.checked_on, c.line_hash, c.at, c.by_user, u.email
              FROM line_checks c LEFT JOIN users u ON u.id = c.by_user WHERE c.photo_id = ?1",
         )?;
         let rows = q
@@ -794,9 +809,9 @@ impl Store {
                     photo_id: r.get(0)?,
                     climb_uuid: r.get(1)?,
                     checked_on: r.get(2)?,
-                    by: r.get(3)?,
-                    line_hash: r.get(4)?,
-                    at: r.get(5)?,
+                    line_hash: r.get(3)?,
+                    at: r.get(4)?,
+                    by: Person::from_row(r, 5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -819,8 +834,8 @@ impl Store {
     fn origins(&self, filter: &str, key: &str) -> Result<Vec<Origin>> {
         let conn = self.conn();
         let mut q = conn.prepare(&format!(
-            "SELECT o.photo_id, o.climb_uuid, o.kind, o.from_photo, b.email, a.email, o.at,
-                    o.seq, o.method
+            "SELECT o.photo_id, o.climb_uuid, o.kind, o.from_photo, o.at, o.seq, o.method,
+                    o.by_user, b.email, o.approved_by, a.email
              FROM line_origins o
              LEFT JOIN users b ON b.id = o.by_user
              LEFT JOIN users a ON a.id = o.approved_by
@@ -833,11 +848,11 @@ impl Store {
                     climb_uuid: r.get(1)?,
                     kind: r.get(2)?,
                     from_photo: r.get(3)?,
-                    by: r.get(4)?,
-                    approved_by: r.get(5)?,
-                    at: r.get(6)?,
-                    seq: r.get(7)?,
-                    method: r.get(8)?,
+                    at: r.get(4)?,
+                    seq: r.get(5)?,
+                    method: r.get(6)?,
+                    by: Person::from_row(r, 7)?,
+                    approved_by: Person::from_row(r, 9)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -998,7 +1013,7 @@ impl Store {
     pub fn trash(&self) -> Result<Vec<Trashed>> {
         let conn = self.conn();
         let mut q = conn.prepare(
-            "SELECT t.photo_id, t.deleted_at, u.email, t.sidecar FROM trash t
+            "SELECT t.photo_id, t.deleted_at, t.sidecar, t.deleted_by, u.email FROM trash t
              LEFT JOIN users u ON u.id = t.deleted_by ORDER BY t.photo_id",
         )?;
         let rows = q
@@ -1006,8 +1021,8 @@ impl Store {
                 Ok(Trashed {
                     id: r.get(0)?,
                     deleted_at: r.get(1)?,
-                    deleted_by: r.get(2)?,
-                    sidecar: r.get(3)?,
+                    sidecar: r.get(2)?,
+                    deleted_by: Person::from_row(r, 3)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1020,7 +1035,7 @@ impl Store {
         &self,
         id: &str,
         deleted_at: &str,
-        deleted_by: Option<&str>,
+        deleted_by: Option<Person>,
     ) -> Result<Trashed> {
         let mut conn = self.writable()?;
         let tx = conn.transaction()?;
@@ -1032,10 +1047,10 @@ impl Store {
         let record = Trashed {
             id: id.to_string(),
             deleted_at: deleted_at.to_string(),
-            deleted_by: deleted_by.map(str::to_string),
+            deleted_by,
             sidecar,
         };
-        insert_trash(&tx, &record, true)?;
+        insert_trash(&tx, &record)?;
         tx.execute("DELETE FROM sidecars WHERE photo_id = ?1", [id])?;
         tx.commit()?;
         Ok(record)
@@ -1048,15 +1063,15 @@ impl Store {
         let tx = conn.transaction()?;
         let record = tx
             .query_row(
-                "SELECT t.photo_id, t.deleted_at, u.email, t.sidecar FROM trash t
+                "SELECT t.photo_id, t.deleted_at, t.sidecar, t.deleted_by, u.email FROM trash t
                  LEFT JOIN users u ON u.id = t.deleted_by WHERE t.photo_id = ?1",
                 [id],
                 |r| {
                     Ok(Trashed {
                         id: r.get(0)?,
                         deleted_at: r.get(1)?,
-                        deleted_by: r.get(2)?,
-                        sidecar: r.get(3)?,
+                        sidecar: r.get(2)?,
+                        deleted_by: Person::from_row(r, 3)?,
                     })
                 },
             )
@@ -1106,7 +1121,7 @@ impl Store {
         let mut trash = Vec::new();
         for p in json_files(&dir.join(TRASH_DIR))? {
             let text = read(&p)?;
-            let t: Trashed =
+            let t: TrashFile =
                 serde_json::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
             trash.push(t);
         }
@@ -1144,8 +1159,21 @@ impl Store {
             n.areas += 1;
         }
         for t in &trash {
-            // Imported from files: a deleter the users table doesn't know is dropped.
-            insert_trash(&tx, t, false)?;
+            // Imported from files, which name people by address: a deleter the
+            // users table doesn't know is dropped.
+            let deleted_by = match &t.deleted_by {
+                Some(e) => crate::db::find_person(&tx, e)?,
+                None => None,
+            };
+            insert_trash(
+                &tx,
+                &Trashed {
+                    id: t.id.clone(),
+                    deleted_at: t.deleted_at.clone(),
+                    deleted_by,
+                    sidecar: t.sidecar.clone(),
+                },
+            )?;
             n.trash += 1;
         }
         let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
@@ -1256,13 +1284,19 @@ fn put_sidecar_tx(tx: &Transaction<'_>, id: &str, json: &str, keep_history: bool
     Ok(())
 }
 
-/// `strict`: an unknown deleter is an error; otherwise it's left out.
-fn insert_trash(tx: &Transaction<'_>, t: &Trashed, strict: bool) -> Result<()> {
-    let by = match (&t.deleted_by, strict) {
-        (Some(e), true) => Some(crate::db::user_id(tx, e)?),
-        (Some(e), false) => crate::db::find_user(tx, e)?,
-        (None, _) => None,
-    };
+/// A trash record as the older folder layout keeps it: people by address.
+#[derive(Deserialize)]
+struct TrashFile {
+    id: String,
+    deleted_at: String,
+    #[serde(default)]
+    deleted_by: Option<String>,
+    #[serde(default)]
+    sidecar: Option<String>,
+}
+
+fn insert_trash(tx: &Transaction<'_>, t: &Trashed) -> Result<()> {
+    let by = crate::db::id_of(&t.deleted_by);
     tx.execute(
         "INSERT INTO trash (photo_id, deleted_at, deleted_by, sidecar) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(photo_id) DO UPDATE SET deleted_at = excluded.deleted_at,
@@ -1500,12 +1534,12 @@ mod tests {
         users(&s, &["me@x"]);
         // Nobody the users table knows can't be recorded as the deleter.
         assert!(
-            s.trash_photo("p", "2026-12-04T00:00:00Z", Some("who@x"))
+            s.trash_photo("p", "2026-12-04T00:00:00Z", Some(nobody()))
                 .is_err()
         );
         s.put_sidecar("p", A, false).unwrap();
         let t = s
-            .trash_photo("p", "2026-12-04T00:00:00Z", Some("me@x"))
+            .trash_photo("p", "2026-12-04T00:00:00Z", Some(who(&s, "me@x")))
             .unwrap();
         assert_eq!(t.sidecar.as_deref(), Some(A));
         assert_eq!(s.sidecar_json("p").unwrap(), None);
@@ -1578,7 +1612,7 @@ mod tests {
         assert_eq!(s.areas().unwrap()["p"], "area-1");
         let t = &s.trash().unwrap()[0];
         assert_eq!(t.id, "gone");
-        assert_eq!(t.deleted_by.as_deref(), Some("me@x"));
+        assert_eq!(crate::db::email_of(&t.deleted_by), Some("me@x"));
         assert_eq!(t.sidecar.as_deref(), Some(r#"{"a":3}"#));
         assert!(s.meta("imported_from").unwrap().is_some());
         assert!(s.meta("imported_at").unwrap().is_some());
@@ -1735,8 +1769,8 @@ mod tests {
             climb_uuid: climb.into(),
             kind: "suggested".into(),
             from_photo: None,
-            by: Some(by.into()),
-            approved_by: Some("crag@x".into()),
+            by: Some(who(&s, by)),
+            approved_by: Some(who(&s, "crag@x")),
             at: "2026-12-04T20:00:00Z".into(),
             seq: 0,
             method: None,
@@ -1753,16 +1787,36 @@ mod tests {
         let rows = s.origins_of_photo("p").unwrap();
         assert_eq!(rows.len(), 3, "every line's record stays");
         for r in &rows {
-            assert_eq!(r.approved_by.as_deref(), Some("crag@x"));
+            assert_eq!(crate::db::email_of(&r.approved_by), Some("crag@x"));
             let want = (r.climb_uuid == "c3").then_some("stays@x");
-            assert_eq!(r.by.as_deref(), want, "{}", r.climb_uuid);
+            assert_eq!(crate::db::email_of(&r.by), want, "{}", r.climb_uuid);
         }
         // Someone the users table doesn't know: refused, and the batch is not written.
-        let e = s
-            .set_origins(&[o("c4", "stays@x"), o("c5", "who@x")])
-            .unwrap_err();
-        assert!(e.to_string().contains("no user"), "{e}");
+        let unknown = Origin {
+            by: Some(nobody()),
+            ..o("c5", "stays@x")
+        };
+        assert!(s.set_origins(&[o("c4", "stays@x"), unknown]).is_err());
         assert_eq!(s.origins_of_photo("p").unwrap().len(), 3);
+        // Read and saved again, a retired author's line still points at their
+        // row: the link isn't lost because the address is.
+        let gone_row = who(&s, "stays@x").id.0 - 1;
+        let mut c1 = rows.iter().find(|r| r.climb_uuid == "c1").unwrap().clone();
+        assert_eq!(
+            c1.by.as_ref().map(|p| (p.id.0, p.email.clone())),
+            Some((gone_row, None))
+        );
+        c1.kind = "redrawn".into();
+        s.set_origins(&[c1]).unwrap();
+        let by: i64 = s
+            .raw()
+            .query_row(
+                "SELECT by_user FROM line_origins WHERE climb_uuid = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(by, gone_row);
     }
 
     #[test]
@@ -1776,7 +1830,7 @@ mod tests {
             climb_uuid: climb.into(),
             kind: kind.into(),
             from_photo: from.map(String::from),
-            by: Some("a@x".into()),
+            by: Some(who(&s, "a@x")),
             approved_by: None,
             at: "2026-12-04T20:00:00Z".into(),
             seq: 0,
@@ -1887,7 +1941,7 @@ mod tests {
             photo_id: "p".into(),
             climb_uuid: climb.into(),
             checked_on: on.into(),
-            by: Some(by.into()),
+            by: Some(who(&s, by)),
             line_hash: "abc".into(),
             at: "2026-12-08T20:00:00Z".into(),
         };
@@ -1903,7 +1957,11 @@ mod tests {
         assert!(!s.clear_check("p", "c2").unwrap(), "nothing left to clear");
         retire(&s, "a@x");
         let got = s.checks_of_photo("p").unwrap();
-        assert_eq!(got["c1"].by, None, "the check stays, without the name");
+        let by = got["c1"]
+            .by
+            .as_ref()
+            .expect("the check still points at their row");
+        assert_eq!(by.email, None, "the check stays, without the name");
         assert_eq!(got["c1"].checked_on, "2026-12-08");
     }
 
@@ -1999,7 +2057,7 @@ mod tests {
         let alias = Alias {
             local_uuid: "local:pedestal".into(),
             climb_uuid: "ob-1".into(),
-            by: Some("crag@x".into()),
+            by: Some(who(&s, "crag@x")),
             at: "2026-12-08T21:00:00Z".into(),
         };
         s.set_alias(&alias).unwrap();
@@ -2037,7 +2095,8 @@ mod tests {
         .unwrap();
         assert_eq!(s.aliases().unwrap()["local:pedestal"].climb_uuid, "ob-2");
         retire(&s, "crag@x");
-        assert_eq!(s.aliases().unwrap()["local:pedestal"].by, None);
+        let by = s.aliases().unwrap()["local:pedestal"].by.clone();
+        assert_eq!(by.map(|p| p.email), Some(None), "kept, without the name");
         assert!(s.remove_alias("local:pedestal").unwrap());
         assert!(!s.remove_alias("local:pedestal").unwrap());
         assert!(s.aliases().unwrap().is_empty());
@@ -2090,23 +2149,27 @@ mod tests {
         let st = Store::open(&dir.path().join("a.db")).unwrap();
         users(&st, &["a@example.com", "b@example.com"]);
         assert!(st.uploaders().unwrap().is_empty());
-        assert!(st.set_uploader("p1", "a@example.com").unwrap());
-        assert!(st.set_uploader("p2", "b@example.com").unwrap());
-        assert!(st.set_uploader("p3", "a@example.com").unwrap());
+        assert!(st.set_uploader("p1", who(&st, "a@example.com").id).unwrap());
+        assert!(st.set_uploader("p2", who(&st, "b@example.com").id).unwrap());
+        assert!(st.set_uploader("p3", who(&st, "a@example.com").id).unwrap());
         // A retry, or someone else sending the same photo, changes nothing.
-        assert!(!st.set_uploader("p1", "a@example.com").unwrap());
-        assert!(!st.set_uploader("p1", "b@example.com").unwrap());
+        assert!(!st.set_uploader("p1", who(&st, "a@example.com").id).unwrap());
+        assert!(!st.set_uploader("p1", who(&st, "b@example.com").id).unwrap());
         // Someone the users table doesn't know can't be an uploader.
-        assert!(st.set_uploader("p4", "who@example.com").is_err());
+        assert!(st.set_uploader("p4", nobody().id).is_err());
         let up = st.uploaders().unwrap();
         assert_eq!(up.len(), 3);
         assert_eq!(up["p1"], "a@example.com");
         assert_eq!(up["p2"], "b@example.com");
 
-        assert_eq!(st.named("a@example.com").unwrap(), (0, 0, 2));
-        assert_eq!(st.named("who@example.com").unwrap(), (0, 0, 0));
+        let a = who(&st, "a@example.com").id;
+        assert_eq!(st.named(a).unwrap(), (0, 0, 2));
+        assert_eq!(st.named(nobody().id).unwrap(), (0, 0, 0));
         retire(&st, "a@example.com");
-        assert_eq!(st.named("a@example.com").unwrap(), (0, 0, 0));
+        assert_eq!(st.named(a).unwrap(), (0, 0, 2), "still their row's");
+        let fresh = who(&st, "a@example.com").id;
+        assert_ne!(fresh, a);
+        assert_eq!(st.named(fresh).unwrap(), (0, 0, 0));
         let up = st.uploaders().unwrap();
         assert_eq!(up.len(), 1);
         assert_eq!(up["p2"], "b@example.com");
@@ -2122,6 +2185,19 @@ mod tests {
             .unwrap();
         let e = Store::open(&path).err().unwrap().to_string();
         assert!(e.contains("db merge"), "{e}");
+    }
+
+    /// The user signed in as `email`, added if they aren't one yet.
+    fn who(s: &Store, email: &str) -> Person {
+        crate::db::add_test_user(&s.raw(), email).unwrap()
+    }
+
+    /// A person no row of the users table stands for.
+    fn nobody() -> Person {
+        Person {
+            id: UserId(999_999),
+            email: None,
+        }
     }
 
     fn users(s: &Store, emails: &[&str]) {

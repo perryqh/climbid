@@ -46,7 +46,7 @@ pub const MAX_NAME_CHARS: usize = 80;
 
 /// Who made a change, when the desk is behind sign-in. The server's guard sets it.
 #[derive(Clone, Debug)]
-pub struct Actor(pub String);
+pub struct Actor(pub climbid_engine_topo::db::Person);
 
 /// Which photos the signed-in editor may see and change, by their area. The
 /// server's guard sets it; without it (the local desk) every photo is open.
@@ -1970,7 +1970,7 @@ async fn delete_photo(
     let who = actor.map(|Extension(Actor(who))| who);
     let record = st
         .store
-        .trash_photo(&id, &folder::now_rfc3339(), who.as_deref())
+        .trash_photo(&id, &folder::now_rfc3339(), who)
         .map_err(ApiError::internal)?;
     st.folder
         .write()
@@ -2014,7 +2014,7 @@ async fn list_trash(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Jso
             entry: entry.clone(),
             name: st.name(&entry.id),
             deleted_at: t.deleted_at.clone(),
-            deleted_by: t.deleted_by.clone(),
+            deleted_by: climbid_engine_topo::db::email_of(&t.deleted_by).map(String::from),
             lines: t
                 .sidecar
                 .as_deref()
@@ -2537,7 +2537,7 @@ impl CheckOut {
     fn of(c: &Check, line: &climbid_engine_topo::format::Line) -> Self {
         Self {
             checked_on: c.checked_on.clone(),
-            by: c.by.clone(),
+            by: climbid_engine_topo::db::email_of(&c.by).map(String::from),
             current: c.line_hash == line_hash(line),
         }
     }
@@ -2607,8 +2607,8 @@ impl State {
             method: o.method.clone(),
             from_photo: o.from_photo.clone(),
             from_name: o.from_photo.as_deref().map(|p| self.display_name(p)),
-            by: o.by.clone(),
-            approved_by: o.approved_by.clone(),
+            by: climbid_engine_topo::db::email_of(&o.by).map(String::from),
+            approved_by: climbid_engine_topo::db::email_of(&o.approved_by).map(String::from),
             at: o.at.clone(),
         }
     }
@@ -5294,6 +5294,11 @@ mod tests {
         st: Arc<State>,
     }
 
+    /// One of the people the tests act as, as a request's [`Actor`] names them.
+    fn person(c: &Crag, email: &str) -> climbid_engine_topo::db::Person {
+        climbid_engine_topo::db::person(&c.st.store().raw(), email).unwrap()
+    }
+
     fn crag() -> Crag {
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("field");
@@ -5559,7 +5564,7 @@ mod tests {
             ],
         )
         .await;
-        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor("crag@x".into())));
+        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor(person(&c, "crag@x"))));
         let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
         let today = &folder::now_rfc3339()[..10];
         let (s, out) = call(
@@ -5832,7 +5837,7 @@ mod tests {
         draw(&c, "west_1", &[(LOCAL, "Pedestal Route")]).await;
         let today = &folder::now_rfc3339()[..10];
         let check_uri = format!("/api/photos/ped_1/checks/{LOCAL}");
-        let everyone = app(c.st.clone()).layer(Extension(Actor("perry@x".into())));
+        let everyone = app(c.st.clone()).layer(Extension(Actor(person(&c, "perry@x"))));
         let (s, _) = call(
             &everyone,
             "PUT",
@@ -5852,7 +5857,7 @@ mod tests {
         assert_eq!(local["candidates"][0]["climb_uuid"], pk::PEDESTAL_CLIMB);
         assert_eq!(local["candidates"].as_array().unwrap().len(), 1);
 
-        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor("crag@x".into())));
+        let east = as_crag_admin(&c, &[pk::PARK]).layer(Extension(Actor(person(&c, "crag@x"))));
         let uri = format!("/api/aliases/{LOCAL}");
         let (s, out) = call(
             &east,

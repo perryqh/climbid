@@ -606,10 +606,10 @@ pub(crate) mod testing {
     /// PERRY super admin, CRAG crag admin of `crag_areas`, FRIEND regular.
     pub(crate) fn accounts(crag_areas: &[&str]) -> Accounts {
         let a = Accounts::temp(&[PERRY.into(), CRAG.into(), FRIEND.into()], &[PERRY.into()]);
-        a.set_role(PERRY, CRAG, crate::auth::Role::CragAdmin)
+        a.set_role(a.by(PERRY), CRAG, crate::auth::Role::CragAdmin)
             .unwrap();
         let areas: Vec<String> = crag_areas.iter().map(|x| x.to_string()).collect();
-        a.set_areas(PERRY, CRAG, &areas).unwrap();
+        a.set_areas(a.by(PERRY), CRAG, &areas).unwrap();
         a
     }
 
@@ -1045,7 +1045,7 @@ mod tests {
         for _ in 0..2 {
             r.add(
                 &crate::reports::NewReport {
-                    reporter: FRIEND.into(),
+                    reporter: Some(r.uid(FRIEND)),
                     request_id: "3f9c2a7e61b04d0c".into(),
                     what: "wrong_wall".into(),
                     status: "match".into(),

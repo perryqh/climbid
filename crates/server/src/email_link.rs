@@ -584,7 +584,7 @@ mod tests {
             expires_in_days: None,
             max_uses: Some(1),
         };
-        a.create_invite(PERRY, &new).unwrap().1
+        a.create_invite(&a.person(PERRY), &new).unwrap().1
     }
 
     fn role(a: &Accounts, email: &str) -> Option<String> {
@@ -668,7 +668,7 @@ mod tests {
         }
         assert_eq!(a.waitlist().unwrap()[0].via, "email");
         assert_eq!(role(&a, NEW), None, "still not in");
-        a.remove_user(PERRY, FRIEND).unwrap();
+        a.remove_user(a.by(PERRY), FRIEND).unwrap();
         assert_eq!(a.email_link_at(FRIEND, None, T0).unwrap(), None);
         // Even with a working invite: removed people can't come back through one.
         let code = invite(&a);
@@ -747,7 +747,7 @@ mod tests {
     fn someone_removed_after_the_link_went_out_stays_out() {
         let a = accounts();
         let t = a.email_link_at(FRIEND, None, T0).unwrap().unwrap().0;
-        a.remove_user(PERRY, FRIEND).unwrap();
+        a.remove_user(a.by(PERRY), FRIEND).unwrap();
         assert!(matches!(
             a.redeem_email_link_at(&t, T0 + 5),
             Err(RedeemError::NotAllowed(_))
@@ -988,7 +988,7 @@ mod tests {
             .unwrap();
         let (perry_link, _) = a.email_link_at(PERRY, None, T0).unwrap().unwrap();
         assert!(a.who_at_for_tests(&session, T0 + 2));
-        assert_eq!(a.forget(" Friend@Example.com ").unwrap(), 1);
+        assert_eq!(a.forget(a.uid(FRIEND)).unwrap(), 1);
         assert!(!a.who_at_for_tests(&session, T0 + 3));
         assert_eq!(
             a.redeem_email_link_at(&link, T0 + 4),
