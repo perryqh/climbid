@@ -112,7 +112,7 @@ impl WebConfig {
 
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
-        .route("/", get(|s| page(s, LANDING_HTML)))
+        .route("/", get(landing))
         .route(
             "/web/landing.css",
             get(|s| asset(s, "text/css", LANDING_CSS)),
@@ -305,6 +305,49 @@ pub(crate) async fn page(State(st): State<Arc<Server>>, html: &'static str) -> R
         return not_found();
     }
     with_headers(html.into_response(), "text/html; charset=utf-8", true)
+}
+
+/// The landing page's sign-in buttons. A signed-in visitor gets
+/// [`SIGNED_IN_LINK`] in their place, so the page never asks them to sign in again.
+const SIGN_IN_LINK: &str = r#"href="/app">Sign in</a>"#;
+const SIGNED_IN_LINK: &str = r#"href="/app">Open ClimbID</a>"#;
+
+/// The landing page as a signed-in visitor sees it.
+static LANDING_SIGNED_IN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| LANDING_HTML.replace(SIGN_IN_LINK, SIGNED_IN_LINK));
+
+/// `GET /`: the public landing page. The same page for everyone, except that a
+/// visitor whose cookie holds a live session sees "Open ClimbID" where the
+/// Sign in buttons are. Decided here, from the cookie, so the page's script
+/// never asks the server who is visiting.
+async fn landing(State(st): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    if web(&st).is_none() {
+        return not_found();
+    }
+    let signed_in = st
+        .sign_in
+        .as_ref()
+        .zip(cookie_token(&headers))
+        .is_some_and(|((_, accounts), t)| accounts.who(t).is_some());
+    let html: &str = if signed_in {
+        &LANDING_SIGNED_IN
+    } else {
+        LANDING_HTML
+    };
+    let mut r = with_headers(
+        html.to_owned().into_response(),
+        "text/html; charset=utf-8",
+        true,
+    );
+    // The page depends on the cookie: no shared cache may hand one visitor's
+    // copy to another.
+    let h = r.headers_mut();
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    h.insert(header::VARY, HeaderValue::from_static("Cookie"));
+    r
 }
 
 pub(crate) async fn asset(
@@ -1293,6 +1336,33 @@ pub(crate) mod tests {
         // A trailing slash is not a second copy of either page.
         let (s, _, _) = send(&app, get("/app/", None)).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn landing_offers_open_climbid_to_a_signed_in_visitor() {
+        // Every Sign in button is one the signed-in copy replaces.
+        assert_eq!(LANDING_HTML.matches(">Sign in</a>").count(), 3);
+        assert_eq!(LANDING_HTML.matches(SIGN_IN_LINK).count(), 3);
+        let app = server();
+        let (_, h, out) = send(&app, get("/", None)).await;
+        assert_eq!(out.matches(">Sign in</a>").count(), 3);
+        assert!(!out.contains("Open ClimbID"));
+        assert_eq!(h.get(header::VARY).unwrap(), "Cookie");
+        assert!(
+            h.get(header::CACHE_CONTROL)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("private")
+        );
+        // A cookie that is no one's session is a stranger.
+        let (_, _, out) = send(&app, get("/", Some("climbid_session=nope"))).await;
+        assert!(out.contains(">Sign in</a>") && !out.contains("Open ClimbID"));
+        let c = signed_in(&app, FRIEND).await;
+        let (s, _, out) = send(&app, get("/", Some(&c))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!out.contains(">Sign in</a>"), "signed in: no Sign in left");
+        assert_eq!(out.matches(SIGNED_IN_LINK).count(), 3);
     }
 
     #[tokio::test]
