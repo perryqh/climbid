@@ -49,6 +49,7 @@ jobs:
         env:
           CADDY_VALIDATE: "1"
         run: |
+          deploy/test_firewall.sh
           deploy/test_remote_update.sh
           deploy/test_pull.sh
           deploy/test_offsite.sh

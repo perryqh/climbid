@@ -13,6 +13,7 @@ runcmd:
   - install -d -o root -g climbid-engine -m 750 /etc/climbid-engine
   - ufw default deny incoming
   - ufw allow OpenSSH
+  # deploy/setup-firewall.sh later narrows 80 and 443 to Cloudflare's ranges.
   - ufw allow 80/tcp
   - ufw allow 443/tcp
   - ufw --force enable
