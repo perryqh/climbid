@@ -324,7 +324,7 @@ impl State {
     }
 
     /// Taken before `writes` whenever both are held.
-    pub(crate) fn lock_edits(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub fn lock_edits(&self) -> std::sync::MutexGuard<'_, ()> {
         self.edits.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -6250,8 +6250,9 @@ mod tests {
 }
 
 /// Reading the annotations database in tests, through a second connection.
-#[cfg(test)]
-pub(crate) mod testdb {
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod testdb {
     use climbid_engine_topo::store::Store;
     use std::path::Path;
 

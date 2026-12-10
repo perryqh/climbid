@@ -675,9 +675,9 @@ async fn photo(
 }
 
 /// For tests: the id of the user signed in as `email`, added if they aren't one yet.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl Reports {
-    pub(crate) fn uid(&self, email: &str) -> UserId {
+    pub fn uid(&self, email: &str) -> UserId {
         climbid_engine_topo::db::add_test_user(&self.conn(), email)
             .unwrap()
             .id

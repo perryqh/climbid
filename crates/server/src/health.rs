@@ -590,8 +590,8 @@ pub(crate) mod testing {
     use crate::auth::Accounts;
     use crate::auth::testing::{CLIENT_ID, verifier};
     use crate::serve::Server;
+    use crate::testing::http::{CRAG, FRIEND, ORIGIN, PERRY};
     use crate::web::WebConfig;
-    use crate::web::tests::{CRAG, FRIEND, ORIGIN, PERRY};
     use climbid_engine_matcher::identify::Index;
     use std::path::Path;
     use std::sync::Arc;
@@ -856,8 +856,8 @@ mod tests {
 
     // ---- The route ----
 
-    use crate::serve::tests::{fields, form, jpeg, near, reference};
-    use crate::web::tests::{CRAG, FRIEND, ORIGIN, PERRY, get, json, send, signed_in};
+    use crate::testing::http::{CRAG, FRIEND, ORIGIN, PERRY, get, json, send, signed_in};
+    use crate::testing::photos::{fields, form, jpeg, near, reference};
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use climbid_engine_matcher::identify::Index;

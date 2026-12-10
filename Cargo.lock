@@ -443,6 +443,7 @@ dependencies = [
  "anyhow",
  "axum",
  "climbid-engine-matcher",
+ "climbid-engine-server",
  "climbid-engine-topo",
  "getrandom 0.4.3",
  "http-body-util",

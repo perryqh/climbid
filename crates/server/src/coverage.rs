@@ -891,8 +891,8 @@ mod tests {
     // ---- The route ----
 
     use crate::health::testing::web_server;
-    use crate::serve::tests::jpeg;
-    use crate::web::tests::{CRAG, FRIEND, PERRY, get, json, send, signed_in};
+    use crate::testing::http::{CRAG, FRIEND, PERRY, get, json, send, signed_in};
+    use crate::testing::photos::jpeg;
     use axum::http::StatusCode;
     use climbid_engine_matcher::identify::Index;
 
@@ -921,7 +921,7 @@ mod tests {
         let desk = crate::desk::State::load(&photos, &annotations, Some(&pack_db)).unwrap();
         let cache = dir.path().join("cache");
         let index = Index {
-            references: vec![crate::serve::tests::reference("flat", 7, Some(FLATIRON))],
+            references: vec![crate::testing::photos::reference("flat", 7, Some(FLATIRON))],
         };
         let st = web_server(index, &[PEDESTAL], Some((desk, &cache)), false);
         Fixture {

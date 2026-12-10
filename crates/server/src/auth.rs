@@ -102,7 +102,7 @@ impl GoogleVerifier {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn fixed(client_ids: Vec<String>, jwks: JwkSet) -> Self {
         Self {
             client_ids,
@@ -347,7 +347,7 @@ pub struct Accounts {
     /// The database file, which the server's other parts open too.
     path: std::path::PathBuf,
     /// For tests: the folder holding a throwaway database, kept as long as this is.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     _temp: Option<tempfile::TempDir>,
     /// Seconds a session may go unused.
     max_idle_s: i64,
@@ -467,7 +467,7 @@ impl Accounts {
         Ok(Self {
             db: Mutex::new(conn),
             path: db.to_path_buf(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             _temp: None,
             max_idle_s: SESSION_MAX_IDLE.as_secs() as i64,
             max_age_s: SESSION_MAX_AGE.as_secs() as i64,
@@ -483,7 +483,7 @@ impl Accounts {
 
     /// For tests: accounts in a throwaway database file that lasts as long as
     /// the accounts do. Other parts under test open [`Accounts::path`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn temp(allowed_emails: &[String], editor_emails: &[String]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut a = Self::open(
@@ -897,19 +897,19 @@ fn role_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<Role>> {
 }
 
 /// For tests: people by the address they sign in with.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl Accounts {
     /// The user signed in as `email`. Panics when there is none.
     pub(crate) fn person(&self, email: &str) -> Person {
         climbid_engine_topo::db::person(&self.conn(), email).unwrap()
     }
 
-    pub(crate) fn uid(&self, email: &str) -> UserId {
+    pub fn uid(&self, email: &str) -> UserId {
         self.person(email).id
     }
 
     /// Who made a change: the user with that address, or a means such as `cli`.
-    pub(crate) fn by(&self, who: &'static str) -> By {
+    pub fn by(&self, who: &'static str) -> By {
         if who.contains('@') {
             By::User(self.uid(who))
         } else {
@@ -1068,7 +1068,7 @@ pub fn read_emails_file(path: &Path) -> Result<Vec<String>> {
     crate::serve::read_keys_file(path)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
     use jsonwebtoken::{EncodingKey, Header, encode};
