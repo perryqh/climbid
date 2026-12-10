@@ -60,7 +60,7 @@ fn app_and_server(mail: bool) -> (Router, Arc<Outbox>, Arc<Server>) {
     (climbid_engine_server::serve::app(s.clone()), outbox, s)
 }
 
-fn post(path: &str, origin: Option<&str>, body: serde_json::Value) -> Request<Body> {
+fn post(path: &str, origin: Option<&str>, body: &serde_json::Value) -> Request<Body> {
     let mut b = Request::post(path).header(header::CONTENT_TYPE, "application/json");
     if let Some(o) = origin {
         b = b.header(header::ORIGIN, o);
@@ -90,7 +90,7 @@ async fn emailed_link_signs_in_from_the_page() {
         post(
             "/web/email-link",
             Some(ORIGIN),
-            serde_json::json!({ "email": FRIEND }),
+            &serde_json::json!({ "email": FRIEND }),
         ),
     )
     .await;
@@ -108,7 +108,7 @@ async fn emailed_link_signs_in_from_the_page() {
         post(
             "/web/session/email",
             Some(ORIGIN),
-            serde_json::json!({ "token": token }),
+            &serde_json::json!({ "token": token }),
         ),
     )
     .await;
@@ -124,7 +124,7 @@ async fn emailed_link_signs_in_from_the_page() {
         post(
             "/web/session/email",
             Some(ORIGIN),
-            serde_json::json!({ "token": token }),
+            &serde_json::json!({ "token": token }),
         ),
     )
     .await;
@@ -140,7 +140,7 @@ async fn strangers_get_the_same_answer_and_a_waitlist_email() {
         post(
             "/web/email-link",
             Some(ORIGIN),
-            serde_json::json!({ "email": NEW }),
+            &serde_json::json!({ "email": NEW }),
         ),
     )
     .await;
@@ -154,7 +154,7 @@ async fn strangers_get_the_same_answer_and_a_waitlist_email() {
         post(
             "/web/session/email",
             Some(ORIGIN),
-            serde_json::json!({ "token": token_in(&mail[0]) }),
+            &serde_json::json!({ "token": token_in(&mail[0]) }),
         ),
     )
     .await;
@@ -170,7 +170,7 @@ fn post_from(ip: &str, email: &str) -> Request<Body> {
     let mut req = post(
         "/web/email-link",
         Some(ORIGIN),
-        serde_json::json!({ "email": email }),
+        &serde_json::json!({ "email": email }),
     );
     req.headers_mut()
         .insert("x-forwarded-for", ip.parse().unwrap());
@@ -225,7 +225,7 @@ async fn writes_need_our_origin_and_a_real_address() {
             post(
                 "/web/email-link",
                 origin,
-                serde_json::json!({ "email": FRIEND }),
+                &serde_json::json!({ "email": FRIEND }),
             ),
         )
         .await;
@@ -235,7 +235,7 @@ async fn writes_need_our_origin_and_a_real_address() {
             post(
                 "/web/session/email",
                 origin,
-                serde_json::json!({ "token": "a".repeat(64) }),
+                &serde_json::json!({ "token": "a".repeat(64) }),
             ),
         )
         .await;
@@ -246,7 +246,7 @@ async fn writes_need_our_origin_and_a_real_address() {
         post(
             "/web/email-link",
             Some(ORIGIN),
-            serde_json::json!({ "email": "not an email" }),
+            &serde_json::json!({ "email": "not an email" }),
         ),
     )
     .await;
@@ -256,7 +256,7 @@ async fn writes_need_our_origin_and_a_real_address() {
         post(
             "/web/email-link",
             Some(ORIGIN),
-            serde_json::json!({ "nope": 1 }),
+            &serde_json::json!({ "nope": 1 }),
         ),
     )
     .await;
@@ -279,7 +279,7 @@ async fn invite_page_lets_a_new_address_join_by_email() {
     let mut req = post(
         "/web/admin/invites",
         Some(ORIGIN),
-        serde_json::json!({ "role": "regular", "max_uses": 5 }),
+        &serde_json::json!({ "role": "regular", "max_uses": 5 }),
     );
     req.headers_mut()
         .insert(header::COOKIE, perry.parse().unwrap());
@@ -291,7 +291,7 @@ async fn invite_page_lets_a_new_address_join_by_email() {
         post(
             "/web/email-link",
             Some(ORIGIN),
-            serde_json::json!({ "email": NEW, "invite": code }),
+            &serde_json::json!({ "email": NEW, "invite": code }),
         ),
     )
     .await;
@@ -307,7 +307,7 @@ async fn invite_page_lets_a_new_address_join_by_email() {
         post(
             "/web/session/email",
             Some(ORIGIN),
-            serde_json::json!({ "token": token_in(&mail[0]) }),
+            &serde_json::json!({ "token": token_in(&mail[0]) }),
         ),
     )
     .await;
@@ -326,7 +326,7 @@ async fn without_a_mailer_there_is_no_email_sign_in() {
         post(
             "/web/email-link",
             Some(ORIGIN),
-            serde_json::json!({ "email": FRIEND }),
+            &serde_json::json!({ "email": FRIEND }),
         ),
     )
     .await;
@@ -336,7 +336,7 @@ async fn without_a_mailer_there_is_no_email_sign_in() {
         post(
             "/web/session/email",
             Some(ORIGIN),
-            serde_json::json!({ "token": "a".repeat(64) }),
+            &serde_json::json!({ "token": "a".repeat(64) }),
         ),
     )
     .await;

@@ -30,7 +30,7 @@ fn post(
 fn app(keep: Option<&std::path::Path>) -> axum::Router {
     build(Opts {
         references: true,
-        keep_dir: keep.map(|k| k.to_path_buf()),
+        keep_dir: keep.map(std::path::Path::to_path_buf),
         ..Default::default()
     })
 }
@@ -43,13 +43,11 @@ async fn identify(app: &axum::Router, cookie: &str, photo: &[u8]) -> serde_json:
 }
 
 fn files(dir: &std::path::Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut v: Vec<String> = std::fs::read_dir(dir).map_or_default(|d| {
+        d.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    });
     v.sort();
     v
 }
@@ -123,7 +121,8 @@ async fn a_match_offers_nothing_and_cant_be_kept_afterwards() {
     )
     .await;
     assert_eq!(s, StatusCode::GONE);
-    assert!(files(dir.path()).is_empty());
+    let left = files(dir.path());
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
@@ -196,7 +195,8 @@ async fn keeping_is_refused_to_others_other_photos_other_sites_and_the_signed_ou
         let (s, _, _) = send(&app, post("/web/identify/keep", &c, ORIGIN, &photo, fs)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
     }
-    assert!(files(dir.path()).is_empty());
+    let left = files(dir.path());
+    assert!(left.is_empty(), "{left:?}");
     // After all that, the owner still can.
     let (s, _, body) = send(&app, keep(&c, ORIGIN, &photo)).await;
     assert_eq!(s, StatusCode::OK, "{body}");
@@ -225,7 +225,8 @@ async fn keeping_draws_on_the_identify_allowance() {
     let (s, h, body) = send(&app, post("/web/identify/keep", &c, ORIGIN, &photo, &fs)).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(h.contains_key(header::RETRY_AFTER));
-    assert!(files(dir.path()).is_empty());
+    let left = files(dir.path());
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
@@ -282,7 +283,8 @@ async fn a_nearly_full_disk_keeps_nothing_and_the_answer_can_be_kept_later() {
     )
     .await;
     assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE);
-    assert!(files(dir.path()).is_empty());
+    let left = files(dir.path());
+    assert!(left.is_empty(), "{left:?}");
     full.store(false, std::sync::atomic::Ordering::SeqCst);
     let (s, _, _) = send(
         &app,

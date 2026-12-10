@@ -73,7 +73,7 @@ enum Command {
         /// labels.json: which references' rock each unannotated field photo shows.
         #[arg(long)]
         labels: Option<PathBuf>,
-        /// Folder of JPEGs that show no reference rock (scripts/fetch_negatives.sh).
+        /// Folder of JPEGs that show no reference rock (`scripts/fetch_negatives.sh`).
         #[arg(long)]
         negatives: Option<PathBuf>,
         /// Where features are cached between runs.

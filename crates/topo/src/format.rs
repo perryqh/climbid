@@ -44,7 +44,7 @@ pub struct Photo {
     /// `[lat, lng]` from the camera, if it had a fix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gps: Option<[f64; 2]>,
-    /// OpenBeta area the photo was tagged with in Edit Mode.
+    /// `OpenBeta` area the photo was tagged with in Edit Mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area_uuid: Option<String>,
     #[serde(default)]
@@ -64,7 +64,7 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
-    /// OpenBeta climb UUID, or `local:<slug>` for a climb OpenBeta doesn't list yet.
+    /// `OpenBeta` climb UUID, or `local:<slug>` for a climb `OpenBeta` doesn't list yet.
     pub climb_uuid: String,
     /// Name when drawn. For people reading the file; never used for joins.
     pub climb_name: String,

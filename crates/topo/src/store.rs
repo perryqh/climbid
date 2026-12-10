@@ -181,12 +181,12 @@ pub struct RockPieces {
     pub made_at: String,
 }
 
-/// A `local:` climb and the OpenBeta climb it turned out to be.
+/// A `local:` climb and the `OpenBeta` climb it turned out to be.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Alias {
     /// `local:<slug>`.
     pub local_uuid: String,
-    /// The OpenBeta climb UUID.
+    /// The `OpenBeta` climb UUID.
     pub climb_uuid: String,
     /// Goes out as their address; left out when nobody, or a deleted account.
     #[serde(
@@ -222,7 +222,7 @@ pub fn line_hash(line: &crate::format::Line) -> String {
     use sha2::{Digest, Sha256};
     let shape = serde_json::json!({ "points": line.points, "hidden": line.hidden });
     let digest = Sha256::digest(shape.to_string().as_bytes());
-    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    crate::photo::hex(&digest[..8])
 }
 
 /// What is noted about one photo: a typed note, a voice clip, or both.
@@ -443,7 +443,9 @@ impl Store {
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn writable(&self) -> Result<MutexGuard<'_, Connection>> {
@@ -645,7 +647,7 @@ impl Store {
 
     // ---- Local climbs that appeared in OpenBeta ----
 
-    /// Records that `a.local_uuid` is OpenBeta's `a.climb_uuid`, replacing an
+    /// Records that `a.local_uuid` is `OpenBeta`'s `a.climb_uuid`, replacing an
     /// earlier alias for the same local climb. Lines and their records move
     /// photo by photo ([`Store::move_climb_records`]), since a local slug can
     /// repeat on another crag.
@@ -942,28 +944,25 @@ impl Store {
         clip: Option<(&str, i64, &[u8])>,
     ) -> Result<Option<VoiceInfo>> {
         let conn = self.writable()?;
-        match clip {
-            Some((mime, duration_ms, bytes)) => {
-                let at = crate::folder::now_rfc3339();
-                conn.execute(
-                    "INSERT INTO photo_voice (photo_id, mime, duration_ms, bytes, recorded_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(photo_id) DO UPDATE SET mime = excluded.mime,
-                       duration_ms = excluded.duration_ms, bytes = excluded.bytes,
-                       recorded_at = excluded.recorded_at",
-                    params![id, mime, duration_ms, bytes, at],
-                )?;
-                Ok(Some(VoiceInfo {
-                    mime: mime.to_string(),
-                    duration_ms,
-                    bytes: bytes.len() as i64,
-                    recorded_at: at,
-                }))
-            }
-            None => {
-                conn.execute("DELETE FROM photo_voice WHERE photo_id = ?1", [id])?;
-                Ok(None)
-            }
+        if let Some((mime, duration_ms, bytes)) = clip {
+            let at = crate::folder::now_rfc3339();
+            conn.execute(
+                "INSERT INTO photo_voice (photo_id, mime, duration_ms, bytes, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(photo_id) DO UPDATE SET mime = excluded.mime,
+                   duration_ms = excluded.duration_ms, bytes = excluded.bytes,
+                   recorded_at = excluded.recorded_at",
+                params![id, mime, duration_ms, bytes, at],
+            )?;
+            Ok(Some(VoiceInfo {
+                mime: mime.to_string(),
+                duration_ms,
+                bytes: bytes.len() as i64,
+                recorded_at: at,
+            }))
+        } else {
+            conn.execute("DELETE FROM photo_voice WHERE photo_id = ?1", [id])?;
+            Ok(None)
         }
     }
 
@@ -1377,8 +1376,9 @@ fn modified_rfc3339(p: &Path) -> String {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| crate::folder::rfc3339(d.as_secs() as i64))
-        .unwrap_or_else(crate::folder::now_rfc3339)
+        .map_or_else(crate::folder::now_rfc3339, |d| {
+            crate::folder::rfc3339(d.as_secs() as i64)
+        })
 }
 
 /// Whether the database has a table called `table` (a read-only copy of an
@@ -1547,7 +1547,8 @@ mod tests {
         let back = s.restore_photo("p").unwrap().unwrap();
         assert_eq!(back, t);
         assert_eq!(s.sidecar_json("p").unwrap().as_deref(), Some(A));
-        assert!(s.trash().unwrap().is_empty());
+        let left = s.trash().unwrap();
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(s.restore_photo("p").unwrap(), None, "not in the trash");
         // A photo with no lines yet can be deleted and restored too.
         let t = s.trash_photo("bare", "2026-12-04T00:00:00Z", None).unwrap();
@@ -1929,7 +1930,8 @@ mod tests {
             .set_origins(&[o("c1", "hand"), o("c2", "magic")])
             .unwrap_err();
         assert!(err.to_string().contains("magic"), "{err}");
-        assert!(s.origins_of_photo("p").unwrap().is_empty());
+        let left = s.origins_of_photo("p").unwrap();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -2133,7 +2135,7 @@ mod tests {
         let got = st.rock_pieces("p1").unwrap().unwrap();
         assert_eq!((got.photo_id.as_str(), got.model.as_str()), ("p1", "m-v1"));
         assert!(got.pieces.contains("rock"));
-        assert!(!got.made_at.is_empty());
+        assert!(!got.made_at.is_empty(), "made_at is empty");
         st.set_rock_pieces("p1", "m-v2", "[]").unwrap();
         let got = st.rock_pieces("p1").unwrap().unwrap();
         assert_eq!((got.model.as_str(), got.pieces.as_str()), ("m-v2", "[]"));

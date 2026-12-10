@@ -58,3 +58,6 @@ many_single_char_names = "allow"
 # Long handlers and matcher pipelines read top to bottom; splitting them only
 # to get under 100 lines would scatter one flow across helpers.
 too_many_lines = "allow"
+# Fires only on test helpers that return Option so they drop straight into
+# Option-typed request arguments (`name_body(..)`, `ms(..)`).
+unnecessary_wraps = "allow"

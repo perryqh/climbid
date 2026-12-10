@@ -51,7 +51,10 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     });
     // Create the captures folder first, so it's read with the photos.
     let captures = captures.as_deref().map(capture::Store::open).transpose()?;
-    let extra: Vec<&std::path::Path> = captures.iter().map(|c| c.dir()).collect();
+    let extra: Vec<&std::path::Path> = captures
+        .iter()
+        .map(climbid_engine_store::capture::Store::dir)
+        .collect();
     let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
     let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
         .unwrap_or_default()
@@ -258,8 +261,7 @@ pub fn open_annotations(
         _ => {
             let from = store
                 .meta("imported_from")?
-                .map(|f| format!(" (imported from {f})"))
-                .unwrap_or_default();
+                .map_or_default(|f| format!(" (imported from {f})"));
             println!("annotations: {}{from}", db.display());
         }
     }

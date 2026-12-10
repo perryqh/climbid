@@ -103,7 +103,7 @@ async fn call(
     }
     let res = app
         .clone()
-        .oneshot(b.body(body.map(Body::from).unwrap_or_default()).unwrap())
+        .oneshot(b.body(body.map_or_default(Body::from)).unwrap())
         .await
         .unwrap();
     let s = res.status();

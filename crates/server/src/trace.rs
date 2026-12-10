@@ -65,7 +65,10 @@ pub struct EdgeCache {
 
 impl EdgeCache {
     fn get(&self, key: &Key) -> Option<Arc<EdgeMap>> {
-        let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let mut maps = self
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let at = maps.iter().position(|(k, _)| k == key)?;
         let hit = maps.remove(at).expect("position is in range");
         let map = hit.1.clone();
@@ -79,7 +82,10 @@ impl EdgeCache {
         if let Some(m) = self.get(&key) {
             return Ok(m);
         }
-        let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self
+            .building
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Another request may have built it while this one waited.
         if let Some(m) = self.get(&key) {
             return Ok(m);
@@ -87,7 +93,10 @@ impl EdgeCache {
         let map = Arc::new(EdgeMap::load(path)?);
         self.built
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let mut maps = self
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         maps.push_front((key, map.clone()));
         maps.truncate(CACHED_MAPS);
         Ok(map)
@@ -151,7 +160,7 @@ mod tests {
     fn sideways_crack_photo() -> Vec<u8> {
         let upright = GrayImage::from_fn(300, 400, |x, y| {
             let n = ((x * 7 + y * 13) % 11) as u8;
-            if (x as f64 + 0.5 - crack_x(y as f64 + 0.5)).abs() <= 2.0 {
+            if (f64::from(x) + 0.5 - crack_x(f64::from(y) + 0.5)).abs() <= 2.0 {
                 Luma([30 + n])
             } else {
                 Luma([125 + n])
@@ -225,7 +234,7 @@ mod tests {
     fn the_cache_keeps_only_the_most_recently_used_maps() {
         let dir = tempfile::tempdir().unwrap();
         let cache = EdgeCache::default();
-        let paths: Vec<PathBuf> = (0..CACHED_MAPS + 1)
+        let paths: Vec<PathBuf> = (0..=CACHED_MAPS)
             .map(|i| {
                 let p = dir.path().join(format!("p{i}.jpg"));
                 std::fs::write(

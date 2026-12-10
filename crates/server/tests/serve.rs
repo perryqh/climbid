@@ -146,9 +146,9 @@ async fn refuses_missing_or_wrong_keys() {
 
 #[tokio::test]
 async fn refuses_malformed_requests() {
+    type Case<'a> = (Option<&'a [u8]>, Vec<(&'a str, &'a str)>);
     let app = app(server(None));
     let jpg = jpeg(7);
-    type Case<'a> = (Option<&'a [u8]>, Vec<(&'a str, &'a str)>);
     let cases: Vec<Case> = vec![
         (None, vec![("lat", "43.4"), ("lng", "-89.7")]),
         (Some(b"\x89PNG not a jpeg"), vec![]),

@@ -142,7 +142,7 @@ pub fn read_emails_file(path: &Path) -> Result<Vec<String>> {
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
-    use super::*;
+    use super::{Algorithm, GoogleVerifier, JwkSet};
     use jsonwebtoken::{EncodingKey, Header, encode};
 
     pub const CLIENT_ID: &str = "test-web-client.apps.googleusercontent.com";
@@ -303,7 +303,7 @@ mod tests {
         let cases: Vec<String> = vec![
             id_token("perry@example.com", |c| c["aud"] = "someone-else".into()),
             id_token("perry@example.com", |c| {
-                c["iss"] = "https://evil.example".into()
+                c["iss"] = "https://evil.example".into();
             }),
             id_token("perry@example.com", |c| c["exp"] = 1_000_000.into()),
             "not.a.jwt".into(),

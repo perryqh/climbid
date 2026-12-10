@@ -165,11 +165,13 @@ impl State {
     }
 
     /// Keeps each sidecar's previous version in the store's history on save.
+    #[must_use]
     pub fn with_history(mut self) -> Self {
         self.keep_history = true;
         self
     }
 
+    #[must_use]
     pub fn with_on_save(mut self, hook: SaveHook) -> Self {
         self.on_save = Some(hook);
         self
@@ -177,9 +179,13 @@ impl State {
 
     /// Sets (or replaces) the hook for lines changed by a desk save.
     pub fn set_on_edit(&self, hook: EditHook) {
-        *self.on_edit.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+        *self
+            .on_edit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
     }
 
+    #[must_use]
     pub fn with_on_remove(mut self, hook: RemoveHook) -> Self {
         self.on_remove = Some(hook);
         self
@@ -213,7 +219,7 @@ impl State {
             .into_iter()
             .map(|e| {
                 let sidecar = self.read_sidecar(&e.id).ok().flatten();
-                let lines = sidecar.map(|s| s.lines).unwrap_or_default();
+                let lines = sidecar.map_or_default(|s| s.lines);
                 Drawable {
                     area: e.area.as_ref().map(|a| a.uuid.clone()),
                     tagged: e.tagged_climbs.iter().map(|t| t.uuid.clone()).collect(),
@@ -235,7 +241,9 @@ impl State {
     }
 
     fn folder(&self) -> std::sync::RwLockReadGuard<'_, Folder> {
-        self.folder.read().unwrap_or_else(|e| e.into_inner())
+        self.folder
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Adds a newly captured photo, so the desk lists it straight away. With no
@@ -248,7 +256,10 @@ impl State {
         let sidecar = self.read_sidecar(&entry.id).ok().flatten();
         self.areas_mut()
             .place(&mut entry, self.pack.as_ref(), sidecar.as_ref());
-        let mut f = self.folder.write().unwrap_or_else(|e| e.into_inner());
+        let mut f = self
+            .folder
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f.photos.insert(entry.id.clone(), entry);
     }
 
@@ -261,16 +272,21 @@ impl State {
     pub fn is_deleted(&self, id: &str) -> bool {
         self.trash
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(id)
     }
 
     fn areas_mut(&self) -> std::sync::RwLockWriteGuard<'_, AreaBook> {
-        self.areas.write().unwrap_or_else(|e| e.into_inner())
+        self.areas
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn area_from(&self, id: &str) -> Option<AreaFrom> {
-        let b = self.areas.read().unwrap_or_else(|e| e.into_inner());
+        let b = self
+            .areas
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if b.set.contains_key(id) {
             return Some(AreaFrom::Desk);
         }
@@ -320,18 +336,22 @@ impl State {
     }
 
     fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.writes.lock().unwrap_or_else(|e| e.into_inner())
+        self.writes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Taken before `writes` whenever both are held.
     pub fn lock_edits(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.edits.lock().unwrap_or_else(|e| e.into_inner())
+        self.edits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn note(&self, id: &str) -> Note {
         self.notes
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .cloned()
             .unwrap_or_default()
@@ -340,7 +360,7 @@ impl State {
     fn name(&self, id: &str) -> Option<String> {
         self.names
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .cloned()
     }
@@ -733,7 +753,9 @@ impl State {
     }
 
     fn statuses(&self) -> std::sync::MutexGuard<'_, HashMap<String, ListStatus>> {
-        self.statuses.lock().unwrap_or_else(|e| e.into_inner())
+        self.statuses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[cfg(test)]
@@ -778,7 +800,7 @@ struct AnnotationOut {
 pub fn version_of(json: &str) -> String {
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(json.as_bytes());
-    hash[..8].iter().map(|b| format!("{b:02x}")).collect()
+    climbid_engine_topo::photo::hex(&hash[..8])
 }
 
 /// The version a save was made from, from its headers: `If-Match: "<version>"`,
@@ -1012,7 +1034,11 @@ async fn put_annotation(
                     })
                     .collect::<Vec<_>>(),
             );
-            let hook = st.on_edit.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let hook = st
+                .on_edit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             if let Some(hook) = hook
                 && !changed.is_empty()
             {
@@ -1146,7 +1172,7 @@ impl State {
             if let Some(e) = self
                 .folder
                 .write()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .photos
                 .get_mut(id)
             {
@@ -1186,13 +1212,12 @@ impl State {
         let Some(lines) = change(current.as_ref()) else {
             return Ok(None);
         };
-        let mut sidecar = match current {
-            Some(s) => s,
-            None => {
-                let entry = self.entry(id).map_err(|e| e.1)?;
-                let facts = self.facts(&entry).map_err(|e| e.1)?;
-                folder::template(&entry, &facts)
-            }
+        let mut sidecar = if let Some(s) = current {
+            s
+        } else {
+            let entry = self.entry(id).map_err(|e| e.1)?;
+            let facts = self.facts(&entry).map_err(|e| e.1)?;
+            folder::template(&entry, &facts)
         };
         sidecar.lines = lines;
         match self.save_sidecar(id, sidecar) {
@@ -1296,8 +1321,7 @@ impl State {
     pub fn search(&self, q: &str) -> Vec<ClimbOut> {
         self.pack
             .as_ref()
-            .map(|p| p.search(q, 30).into_iter().map(ClimbOut::from).collect())
-            .unwrap_or_default()
+            .map_or_default(|p| p.search(q, 30).into_iter().map(ClimbOut::from).collect())
     }
 }
 
@@ -1343,7 +1367,10 @@ async fn put_name(
     let name = clean_name(input.name.as_deref().unwrap_or("")).map_err(ApiError::unprocessable)?;
     let _w = st.lock_writes();
     st.entry_in(&id, &crags(scope))?;
-    let mut names = st.names.write().unwrap_or_else(|e| e.into_inner());
+    let mut names = st
+        .names
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     st.store
         .set_name(&id, name.as_deref())
         .map_err(ApiError::internal)?;
@@ -1362,7 +1389,7 @@ pub const MAX_VOICE_BYTES: usize = 1536 * 1024;
 /// The longest voice clip, in ms. The capture page stops recording at 60 s.
 pub const MAX_VOICE_MS: i64 = 120_000;
 /// The kinds of audio browsers record (MediaRecorder): Chrome and Firefox
-/// record WebM or Ogg Opus, Safari MP4 (AAC).
+/// record `WebM` or Ogg Opus, Safari MP4 (AAC).
 const VOICE_TYPES: &[&str] = &["audio/webm", "audio/ogg", "audio/mp4"];
 
 /// Trims a note and tidies its line breaks; None when nothing is left.
@@ -1425,12 +1452,15 @@ async fn put_note(
     let note = clean_note(input.note.as_deref().unwrap_or("")).map_err(ApiError::unprocessable)?;
     let _w = st.lock_writes();
     st.entry_in(&id, &crags(scope))?;
-    let mut notes = st.notes.write().unwrap_or_else(|e| e.into_inner());
+    let mut notes = st
+        .notes
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     st.store
         .set_note(&id, note.as_deref())
         .map_err(ApiError::internal)?;
     let n = notes.entry(id.clone()).or_default();
-    n.text = note.clone();
+    n.text.clone_from(&note);
     let voice = n.voice.clone();
     if n.is_empty() {
         notes.remove(&id);
@@ -1520,7 +1550,7 @@ async fn put_starts(
         let mut placed = Vec::new();
         let mut kept = Vec::new();
         let saved = st2.update_lines(&id2, |current| {
-            let before = current.map(|s| s.lines.clone()).unwrap_or_default();
+            let before = current.map_or_default(|s| s.lines.clone());
             let mut lines = before.clone();
             for s in &starts {
                 match lines.iter_mut().find(|l| l.climb_uuid == s.climb_uuid) {
@@ -1671,15 +1701,14 @@ async fn carry_lines(
         };
         let saved = st2
             .update_lines(&id, |current| {
-                let mut keep: Vec<climbid_engine_topo::format::Line> = current
-                    .map(|s| {
+                let mut keep: Vec<climbid_engine_topo::format::Line> =
+                    current.map_or_default(|s| {
                         s.lines
                             .iter()
                             .filter(|l| l.points.len() >= 2)
                             .cloned()
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 for (src, c) in lines.iter().zip(&carried) {
                     let uuid = src.climb_uuid.clone();
                     if keep.iter().any(|l| l.climb_uuid == uuid) {
@@ -1818,7 +1847,11 @@ async fn confirm_guesses(
     })
     .await
     .map_err(ApiError::internal)??;
-    let hook = st.on_edit.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let hook = st
+        .on_edit
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     if let Some(hook) = hook {
         hook(id, confirmed.clone());
     }
@@ -1852,8 +1885,7 @@ async fn put_voice(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
-        .map(|v| v.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|v| v.trim().to_ascii_lowercase());
     let mime = voice_type(&body).ok_or_else(|| {
         ApiError::unprocessable(
             "a voice clip must be WebM, Ogg or MP4 audio, as browsers record it",
@@ -1880,13 +1912,16 @@ async fn put_voice(
         let st = st2;
         let _w = st.lock_writes();
         st.entry_in(&id, &crags(scope))?;
-        let mut notes = st.notes.write().unwrap_or_else(|e| e.into_inner());
+        let mut notes = st
+            .notes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let voice = st
             .store
             .set_voice(&id, Some((mime, ms, &body)))
             .map_err(ApiError::internal)?;
         let n = notes.entry(id.clone()).or_default();
-        n.voice = voice.clone();
+        n.voice.clone_from(&voice);
         Ok(NoteOut {
             note: n.text.clone(),
             id,
@@ -1933,7 +1968,10 @@ async fn delete_voice(
 ) -> Result<Json<NoteOut>, ApiError> {
     let _w = st.lock_writes();
     st.entry_in(&id, &crags(scope))?;
-    let mut notes = st.notes.write().unwrap_or_else(|e| e.into_inner());
+    let mut notes = st
+        .notes
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     st.store.set_voice(&id, None).map_err(ApiError::internal)?;
     let note = notes.get(&id).and_then(|n| n.text.clone());
     match notes.get_mut(&id) {
@@ -1974,13 +2012,13 @@ async fn delete_photo(
         .map_err(ApiError::internal)?;
     st.folder
         .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .photos
         .remove(&id);
     let deleted_at = record.deleted_at.clone();
     st.trash
         .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(id.clone(), (entry, record));
     st.forget_status(&id);
     if let Some(hook) = &st.on_remove {
@@ -2007,7 +2045,7 @@ async fn list_trash(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Jso
     let mut rows: Vec<TrashRow> = st
         .trash
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .values()
         .filter(|(entry, _)| st.check_area(entry, &crags).is_ok())
         .map(|(entry, t)| TrashRow {
@@ -2041,7 +2079,7 @@ async fn restore_photo(
     let Some((entry, record)) = st
         .trash
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&id)
         .cloned()
     else {
@@ -2053,11 +2091,11 @@ async fn restore_photo(
     st.forget_status(&id);
     st.trash
         .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&id);
     st.folder
         .write()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .photos
         .insert(id.clone(), entry.clone());
     if let (Some(hook), Some(Ok(sidecar))) = (
@@ -2075,7 +2113,7 @@ async fn restore_photo(
 
 #[derive(Deserialize)]
 struct AreaIn {
-    /// An OpenBeta area uuid; null or missing goes back to the area worked out
+    /// An `OpenBeta` area uuid; null or missing goes back to the area worked out
     /// for the photo.
     #[serde(default)]
     area_uuid: Option<String>,
@@ -2117,7 +2155,7 @@ async fn put_area(
         let mut next = st
             .areas
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set
             .clone();
         match &area {
@@ -2139,7 +2177,7 @@ async fn put_area(
         drop(book);
         st.folder
             .write()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .photos
             .insert(id.clone(), entry);
     }
@@ -2246,7 +2284,7 @@ const NEIGHBOURS: usize = 8;
 #[derive(Serialize)]
 pub struct PhotoClimbs {
     area_name: Option<String>,
-    /// Climbs Edit Mode tagged on this photo, left to right where OpenBeta knows the order.
+    /// Climbs Edit Mode tagged on this photo, left to right where `OpenBeta` knows the order.
     tagged: Vec<ClimbOut>,
     /// Other climbs, by formation: the photo's area, formations that already have a
     /// tagged or drawn climb, then the nearest neighbours (needs --pack). At Devil's
@@ -2316,8 +2354,7 @@ fn area_groups(
         .read_sidecar(&entry.id)
         .ok()
         .flatten()
-        .map(|s| s.lines.into_iter().map(|l| l.climb_uuid).collect())
-        .unwrap_or_default();
+        .map_or_default(|s| s.lines.into_iter().map(|l| l.climb_uuid).collect());
     let gps = if entry.area.is_some() {
         st.facts(entry).ok().and_then(|f| f.gps)
     } else {
@@ -2376,7 +2413,7 @@ fn groups(
                 name: pack.areas[&uuid].name.clone(),
                 uuid,
                 reason,
-                distance_m: distance_m.map(|d| d.round()),
+                distance_m: distance_m.map(f64::round),
                 climbs,
             })
         })
@@ -2444,8 +2481,8 @@ struct AllClimbs {
 /// Climbs by name; areas with no pack are empty and climbs are the ones
 /// already tagged somewhere in the folder.
 async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
-    let (mut climbs, mut areas) = match &st.pack {
-        Some(pack) => (
+    let (mut climbs, mut areas) = if let Some(pack) = &st.pack {
+        (
             pack.climbs
                 .values()
                 .map(|c| ListedClimb {
@@ -2454,26 +2491,25 @@ async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
                 })
                 .collect(),
             pack.areas.values().cloned().collect(),
-        ),
-        None => {
-            let mut v: Vec<ListedClimb> = Vec::new();
-            for p in st.folder().photos.values() {
-                for t in &p.tagged_climbs {
-                    if !v.iter().any(|c| c.climb.uuid == t.uuid) {
-                        v.push(ListedClimb {
-                            climb: ClimbOut {
-                                uuid: t.uuid.clone(),
-                                name: t.name.clone(),
-                                grade: None,
-                                left_right_index: None,
-                            },
-                            area_uuid: None,
-                        });
-                    }
+        )
+    } else {
+        let mut v: Vec<ListedClimb> = Vec::new();
+        for p in st.folder().photos.values() {
+            for t in &p.tagged_climbs {
+                if !v.iter().any(|c| c.climb.uuid == t.uuid) {
+                    v.push(ListedClimb {
+                        climb: ClimbOut {
+                            uuid: t.uuid.clone(),
+                            name: t.name.clone(),
+                            grade: None,
+                            left_right_index: None,
+                        },
+                        area_uuid: None,
+                    });
                 }
             }
-            (v, Vec::new())
         }
+        (v, Vec::new())
     };
     climbs.sort_by(|a, b| {
         (a.climb.name.as_str(), a.climb.uuid.as_str())
@@ -2637,10 +2673,7 @@ impl State {
                 _ => "older",
             },
         };
-        let climb = rows
-            .first()
-            .map(|o| o.climb_uuid.clone())
-            .unwrap_or_default();
+        let climb = rows.first().map_or_default(|o| o.climb_uuid.clone());
         Some(LineOrigin {
             photo_id: photo.to_string(),
             photo_name: self.display_name(photo),
@@ -2669,7 +2702,7 @@ impl State {
                     .origins_of_climb(&l.climb_uuid)
                     .unwrap_or_default();
                 let mut o = self.line_origin(id, &rows, true)?;
-                o.climb_uuid = l.climb_uuid.clone();
+                o.climb_uuid.clone_from(&l.climb_uuid);
                 o.check = checks.get(&l.climb_uuid).map(|c| CheckOut::of(c, l));
                 Some(o)
             })
@@ -2847,7 +2880,7 @@ fn alias_reach(pack: &Pack, climb: &Climb) -> String {
 }
 
 impl State {
-    /// The OpenBeta climb a `local:` climb on photo `entry` now is, if an alias
+    /// The `OpenBeta` climb a `local:` climb on photo `entry` now is, if an alias
     /// says so and the photo is on that climb's crag.
     fn alias_for<'a>(
         &'a self,
@@ -2862,7 +2895,7 @@ impl State {
             .then_some(climb)
     }
 
-    /// Renames lines for `local:` climbs that have an alias to their OpenBeta
+    /// Renames lines for `local:` climbs that have an alias to their `OpenBeta`
     /// id and name. A line whose new id is already on the photo stays as it is.
     fn resolve_aliases(&self, entry: &PhotoEntry, lines: &mut [climbid_engine_topo::format::Line]) {
         if !lines.iter().any(|l| l.climb_uuid.starts_with("local:")) {
@@ -2878,13 +2911,13 @@ impl State {
             if lines.iter().any(|l| l.climb_uuid == climb.uuid) {
                 continue;
             }
-            lines[i].climb_uuid = climb.uuid.clone();
-            lines[i].climb_name = climb.name.clone();
+            lines[i].climb_uuid.clone_from(&climb.uuid);
+            lines[i].climb_name.clone_from(&climb.name);
         }
     }
 }
 
-/// A `local:` climb drawn on photos, and OpenBeta climbs it might now be.
+/// A `local:` climb drawn on photos, and `OpenBeta` climbs it might now be.
 #[derive(Serialize, Debug)]
 struct LocalClimb {
     local_uuid: String,
@@ -2906,7 +2939,7 @@ struct CandidateOut {
 #[derive(Serialize, Debug)]
 struct AliasesOut {
     aliases: Vec<Alias>,
-    /// Local climbs still drawn on photos, with likely OpenBeta matches.
+    /// Local climbs still drawn on photos, with likely `OpenBeta` matches.
     local: Vec<LocalClimb>,
 }
 
@@ -3008,20 +3041,20 @@ async fn list_aliases(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AliasIn {
-    /// The OpenBeta climb UUID the local climb turned out to be.
+    /// The `OpenBeta` climb UUID the local climb turned out to be.
     climb_uuid: String,
 }
 
 #[derive(Serialize, Debug)]
 struct AliasSet {
     alias: Alias,
-    /// Photos whose lines moved to the OpenBeta id.
+    /// Photos whose lines moved to the `OpenBeta` id.
     moved: Vec<String>,
-    /// Photos that already had a line under the OpenBeta id, so kept the local one.
+    /// Photos that already had a line under the `OpenBeta` id, so kept the local one.
     both: Vec<String>,
 }
 
-/// Records that `local` is OpenBeta's `climb_uuid` and moves its lines on that
+/// Records that `local` is `OpenBeta`'s `climb_uuid` and moves its lines on that
 /// climb's crag over to the new id (each a normal save, kept in history).
 async fn put_alias(
     AxState(st): Shared,
@@ -3086,7 +3119,7 @@ async fn put_alias(
                     moved.push(e.id.clone());
                 }
                 Ok(Some(Err(issues))) => {
-                    eprintln!("alias {}: {} refused: {issues:?}", alias.local_uuid, e.id)
+                    eprintln!("alias {}: {} refused: {issues:?}", alias.local_uuid, e.id);
                 }
                 Ok(None) => {}
                 Err(err) => eprintln!("alias {}: {}: {err}", alias.local_uuid, e.id),
@@ -3409,7 +3442,7 @@ mod tests {
     fn photo_list_is_newest_first() {
         let photo = |id: &str, at: Option<&str>| PhotoEntry {
             id: id.into(),
-            path: Default::default(),
+            path: PathBuf::default(),
             rel: format!("{id}.jpg"),
             captured_at: at.map(str::to_string),
             area: None,
@@ -3506,7 +3539,7 @@ mod tests {
         let req = Request::builder()
             .method(method)
             .uri(uri)
-            .body(body.map(Body::from).unwrap_or_default())
+            .body(body.map_or_default(Body::from))
             .unwrap();
         let res = app.clone().oneshot(req).await.unwrap();
         let status = res.status();
@@ -3557,7 +3590,8 @@ mod tests {
         assert_eq!(out, Ok(None));
         assert_eq!(seen, Some(1), "it was shown the saved lines");
         assert_eq!(crate::testing::db::text(&f.annotations, "flat_1"), before);
-        assert!(history(&f).is_empty());
+        let left = history(&f);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[tokio::test]
@@ -3581,11 +3615,12 @@ mod tests {
         let f = fixture();
         save_one_line(&f, "Big Flat Iron").await;
         save_one_line(&f, "Big Flat Iron").await;
-        assert!(history(&f).is_empty());
+        let left = history(&f);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// A save with these precondition headers; the status, the body and the
-    /// response's ETag.
+    /// response's `ETag`.
     async fn put_with(
         f: &Fixture,
         sidecar: &serde_json::Value,
@@ -3651,7 +3686,8 @@ mod tests {
                 "{what}: {out}"
             );
             assert!(!crate::testing::db::has(&f.annotations, "flat_1"), "{what}");
-            assert!(f.state.store.origins_of_photo("flat_1").unwrap().is_empty());
+            let left = f.state.store.origins_of_photo("flat_1").unwrap();
+            assert!(left.is_empty(), "{left:?}");
         }
         // An empty header is the same as none.
         let (s, out) = put_with(&f, &sc, &[(LINE_METHODS_HEADER, " ")]).await;
@@ -3957,7 +3993,7 @@ mod tests {
     /// The desk as a crag admin with these crags sees it.
     fn as_crag_admin(c: &Crag, crags: &[&str]) -> Router {
         app(c.st.clone()).layer(Extension(Scope(Crags::Within(
-            crags.iter().map(|a| a.to_string()).collect(),
+            crags.iter().map(std::string::ToString::to_string).collect(),
         ))))
     }
 
@@ -4108,7 +4144,7 @@ mod tests {
         (status, ct, bytes)
     }
 
-    /// The first bytes of a WebM file (EBML header), then some "audio".
+    /// The first bytes of a `WebM` file (EBML header), then some "audio".
     fn webm(n: usize) -> Vec<u8> {
         let mut v = vec![0x1A, 0x45, 0xDF, 0xA3];
         v.resize(n.max(4), 7);
@@ -4506,7 +4542,10 @@ mod tests {
             line_ids(&c, "ped_1"),
             [(pk::PEDESTAL_CLIMB.to_string(), "Pedestal Route".to_string())]
         );
-        assert!(!crate::testing::db::history(&c.annotations, "ped_1").is_empty());
+        assert!(
+            !crate::testing::db::history(&c.annotations, "ped_1").is_empty(),
+            "ped_1 has no history"
+        );
         let checks = c.st.store().checks_of_photo("ped_1").unwrap();
         assert!(checks.contains_key(pk::PEDESTAL_CLIMB) && !checks.contains_key(LOCAL));
         assert_eq!(

@@ -1,8 +1,8 @@
 //! Photo loading for matching (upright, capped size, guarded decode), the
 //! tentative match type, and a small deterministic RNG.
 //!
-//! The features themselves are XFeat's (`crate::xfeat`). A FAST + BRIEF baseline
-//! used to live here; it was dropped once XFeat replaced it everywhere.
+//! The features themselves are `XFeat`'s (`crate::xfeat`). A FAST + BRIEF baseline
+//! used to live here; it was dropped once `XFeat` replaced it everywhere.
 
 use anyhow::{Context, Result};
 use climbid_engine_topo::photo::{MAX_PIXELS, check_pixels};
@@ -91,7 +91,7 @@ impl XorShift {
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod tests_support {
-    use super::*;
+    use super::{DynamicImage, XorShift};
 
     /// A synthetic "rock": deterministic blotches at many scales.
     pub fn texture(w: u32, h: u32, seed: u64) -> DynamicImage {

@@ -1,4 +1,4 @@
-//! What the ClimbID server keeps, with no HTTP in it: the server's routes call
+//! What the `ClimbID` server keeps, with no HTTP in it: the server's routes call
 //! these stores, and so does the command line.
 //!
 //! - [`accounts`]: invited people, their roles and their sessions.

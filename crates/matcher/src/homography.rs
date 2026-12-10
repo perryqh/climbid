@@ -230,7 +230,9 @@ mod tests {
 
     fn grid() -> Vec<P2> {
         (0..10)
-            .flat_map(|i| (0..8).map(move |j| [i as f64 * 70.0 + 5.0, j as f64 * 60.0 + 3.0]))
+            .flat_map(|i| {
+                (0..8).map(move |j| [f64::from(i) * 70.0 + 5.0, f64::from(j) * 60.0 + 3.0])
+            })
             .collect()
     }
 

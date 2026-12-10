@@ -320,7 +320,7 @@ static LANDING_SIGNED_IN: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| LANDING_HTML.replace(SIGN_IN_LINK, SIGNED_IN_LINK));
 
 /// `GET /`: the public landing page. The same page for everyone, except that a
-/// visitor whose cookie holds a live session sees "Open ClimbID" where the
+/// visitor whose cookie holds a live session sees "Open `ClimbID`" where the
 /// Sign in buttons are. Decided here, from the cookie, so the page's script
 /// never asks the server who is visiting.
 async fn landing(State(st): State<Arc<Server>>, headers: HeaderMap) -> Response {
@@ -369,6 +369,8 @@ pub(crate) async fn asset(
     r
 }
 
+// Async so the routes can hand it straight to `get`.
+#[allow(clippy::unused_async)]
 async fn image(
     State(st): State<Arc<Server>>,
     content_type: &'static str,
@@ -1285,7 +1287,7 @@ mod tests {
 
     #[tokio::test]
     async fn editor_check_needs_an_editor_and_our_origin() {
-        let app_server = |_: ()| {
+        let app_server = |(): ()| {
             let accounts = Accounts::open(
                 Path::new(":memory:"),
                 &[PERRY.into(), FRIEND.into()],

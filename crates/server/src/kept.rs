@@ -4,7 +4,7 @@
 //! The server throws a photo away once it has answered, unless the request opted
 //! in up front (`keep_photo=true`). On the web Identify page a climber only knows
 //! the photo would help after the answer says no wall was found, so that answer
-//! offers "Keep this photo to help improve ClimbID". If they tap it, the page
+//! offers "Keep this photo to help improve `ClimbID`". If they tap it, the page
 //! sends the same photo again to `POST /web/identify/keep` with the answer's
 //! request id, and it's kept in `--keep-dir` like an up-front opt-in: the same
 //! `<id>.jpg` and `<id>.json` consent record, deleted after `--keep-days`.
@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long after a no-match answer its photo may still be kept.
-pub const WINDOW: Duration = Duration::from_secs(24 * 3600);
+pub const WINDOW: Duration = Duration::from_hours(24);
 /// The most no-match answers remembered at once; the oldest go first.
 pub const MAX_REMEMBERED: usize = 5000;
 /// The most kept photos the list shows.
@@ -105,7 +105,10 @@ pub struct Misses {
 impl Misses {
     /// Remembers that `request_id`, asked by `owner`, found no wall.
     pub(crate) fn note(&self, request_id: &str, owner: [u8; 32], miss: Miss, now: Instant) {
-        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let mut noted = self
+            .noted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         noted.retain(|_, n| now.saturating_duration_since(n.at) < WINDOW);
         while noted.len() >= MAX_REMEMBERED {
             let Some(oldest) = noted
@@ -130,7 +133,10 @@ impl Misses {
     /// Whether `owner` has any answer within [`WINDOW`] of `now` whose photo it
     /// may still keep.
     pub(crate) fn has_any(&self, owner: [u8; 32], now: Instant) -> bool {
-        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let noted = self
+            .noted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         noted
             .values()
             .any(|n| n.owner == owner && now.saturating_duration_since(n.at) < WINDOW)
@@ -145,7 +151,10 @@ impl Misses {
         photo: &[u8],
         now: Instant,
     ) -> Result<Miss, Refused> {
-        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let mut noted = self
+            .noted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(n) = noted.get(request_id) else {
             return Err(Refused::Gone);
         };
@@ -412,8 +421,13 @@ mod tests {
         let late = t + WINDOW;
         assert_eq!(m.take("a", [1; 32], &[7], late).unwrap_err(), Refused::Gone);
         assert!(
-            m.take("b", [1; 32], &[7], late - Duration::from_secs(1))
-                .is_ok()
+            m.take(
+                "b",
+                [1; 32],
+                &[7],
+                late.checked_sub(Duration::from_secs(1)).unwrap()
+            )
+            .is_ok()
         );
         // Old answers are forgotten when new ones come in.
         m.note("c", [1; 32], miss(7), t);

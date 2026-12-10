@@ -65,7 +65,7 @@ pub struct Resend {
 
 impl Resend {
     /// `from`: e.g. `ClimbID <signin@climbid.app>`, on a domain verified at Resend.
-    pub fn new(api_key: String, from: String) -> Result<Self> {
+    pub fn new(api_key: &str, from: String) -> Result<Self> {
         anyhow::ensure!(!api_key.trim().is_empty(), "the mail API key is empty");
         anyhow::ensure!(from.contains('@'), "--mail-from needs an address");
         Ok(Self {
@@ -84,7 +84,7 @@ impl Resend {
             .into_iter()
             .next()
             .with_context(|| format!("no key in {}", path.display()))?;
-        Self::new(key, from)
+        Self::new(&key, from)
     }
 }
 

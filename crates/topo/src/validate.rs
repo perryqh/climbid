@@ -43,7 +43,7 @@ pub fn validate(s: &Sidecar, ctx: &Context) -> Vec<Issue> {
             level: Level::Error,
             at,
             message: m,
-        })
+        });
     };
     let mut issues_warn: Vec<Issue> = Vec::new();
     let mut warn = |at: String, m: String| {
@@ -51,7 +51,7 @@ pub fn validate(s: &Sidecar, ctx: &Context) -> Vec<Issue> {
             level: Level::Warning,
             at,
             message: m,
-        })
+        });
     };
 
     if s.schema != SCHEMA && !LEGACY_SCHEMAS.contains(&s.schema.as_str()) {
@@ -163,9 +163,9 @@ pub fn validate(s: &Sidecar, ctx: &Context) -> Vec<Issue> {
 /// before their left-to-right order counts. Shared starts and near ties never warn.
 pub const ORDER_SLACK: f64 = 0.02;
 
-/// Warns when two lines' starts run the other way round from OpenBeta's
+/// Warns when two lines' starts run the other way round from `OpenBeta`'s
 /// left-to-right order: a sign the two names were swapped. Only climbs in the
-/// same area are compared (OpenBeta orders climbs within an area), and only
+/// same area are compared (`OpenBeta` orders climbs within an area), and only
 /// where it knows both. A warning, never a refusal: some starts cross.
 fn check_order(s: &Sidecar, pack: &Pack, warn: &mut impl FnMut(String, String)) {
     // Per area, in line order: (left_right_index, line index, start x, climb name).
@@ -203,6 +203,8 @@ fn check_order(s: &Sidecar, pack: &Pack, warn: &mut impl FnMut(String, String)) 
     }
 }
 
+// Exact on purpose: only a repeated point (the same click twice) is refused.
+#[allow(clippy::float_cmp)]
 fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(String, String)) {
     let id = &line.climb_uuid;
     match id.strip_prefix("local:") {
@@ -210,12 +212,11 @@ fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(Str
             at(".climb_uuid"),
             format!("\"{id}\": a local id is local:<lowercase-slug>"),
         ),
-        Some(_) => {}
         None if !is_uuid(id) => err(
             at(".climb_uuid"),
             format!("\"{id}\" is not an OpenBeta UUID or local:<slug>"),
         ),
-        None => {}
+        Some(_) | None => {}
     }
     if line.climb_name.trim().is_empty() {
         err(at(".climb_name"), "is empty".into());
@@ -244,7 +245,7 @@ fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(Str
     }
     let last = line.points.len().saturating_sub(1);
     let mut ranges = line.hidden.clone();
-    ranges.sort();
+    ranges.sort_unstable();
     for (i, [a, b]) in line.hidden.iter().enumerate() {
         if a >= b || *b > last {
             err(
@@ -305,8 +306,7 @@ fn check_against_pack(
         let name = |u: &str| {
             pack.areas
                 .get(u)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| u.into())
+                .map_or_else(|| u.into(), |a| a.name.clone())
         };
         warn(
             at(".climb_uuid"),
@@ -331,7 +331,7 @@ fn out_of_range(p: &Pt) -> String {
     )
 }
 
-/// 8-4-4-4-12 hex, the shape OpenBeta UUIDs have.
+/// 8-4-4-4-12 hex, the shape `OpenBeta` UUIDs have.
 pub fn is_uuid(s: &str) -> bool {
     let parts: Vec<&str> = s.split('-').collect();
     parts.len() == 5
@@ -428,7 +428,7 @@ mod tests {
             .collect()
     }
 
-    /// The test pack, plus climbs in `area` with these (uuid, name, left_right_index).
+    /// The test pack, plus climbs in `area` with these (uuid, name, `left_right_index`).
     fn pack_with(area: &str, climbs: &[(&str, &str, Option<i64>)]) -> Pack {
         let mut pack = Pack::from_connection(&pk::connection()).unwrap();
         for (uuid, name, index) in climbs {

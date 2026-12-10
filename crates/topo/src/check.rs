@@ -55,9 +55,10 @@ pub fn check_store(
         let mut issues = Vec::new();
         let facts = match folder.as_ref() {
             None => None,
-            Some(f) => match f.photos.get(&stem) {
-                Some(entry) => Some(PhotoFacts::read(&entry.path)?),
-                None => {
+            Some(f) => {
+                if let Some(entry) = f.photos.get(&stem) {
+                    Some(PhotoFacts::read(&entry.path)?)
+                } else {
                     issues.push(Issue {
                         level: Level::Warning,
                         at: "photo".into(),
@@ -65,7 +66,7 @@ pub fn check_store(
                     });
                     None
                 }
-            },
+            }
         };
         let ctx = validate::Context {
             file_stem: Some(&stem),

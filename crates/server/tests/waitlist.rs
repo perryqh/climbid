@@ -61,7 +61,7 @@ fn post(
     path: &str,
     origin: Option<&str>,
     extra: &[(&str, &str)],
-    body: serde_json::Value,
+    body: &serde_json::Value,
 ) -> Request<Body> {
     let mut b = Request::post(path).header(header::CONTENT_TYPE, "application/json");
     if let Some(o) = origin {
@@ -83,7 +83,7 @@ fn google(email: &str, name: Option<&str>) -> Request<Body> {
         "/web/session",
         Some(ORIGIN),
         &[],
-        serde_json::json!({ "id_token": token }),
+        &serde_json::json!({ "id_token": token }),
     )
 }
 
@@ -129,12 +129,8 @@ async fn a_removed_person_gets_the_plain_refusal() {
     let (s, _, body) = send(&app, google(FRIEND, None)).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert_eq!(json(&body)["error"]["code"], "not_allowed");
-    assert!(
-        waitlist_as(&app, &perry).await.1["waiting"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let waiting = waitlist_as(&app, &perry).await.1["waiting"].clone();
+    assert_eq!(waiting, serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -157,7 +153,7 @@ async fn the_waitlist_token_asks_and_perry_makes_them_crag_admin() {
             "/web/crag-admin-request",
             Some("https://evil.example"),
             &[(TOKEN_HEADER, &token)],
-            ask.clone(),
+            &ask.clone(),
         ),
     )
     .await;
@@ -168,7 +164,7 @@ async fn the_waitlist_token_asks_and_perry_makes_them_crag_admin() {
             "/web/crag-admin-request",
             Some(ORIGIN),
             &[(TOKEN_HEADER, &"0".repeat(64))],
-            ask.clone(),
+            &ask.clone(),
         ),
     )
     .await;
@@ -179,7 +175,7 @@ async fn the_waitlist_token_asks_and_perry_makes_them_crag_admin() {
             "/web/crag-admin-request",
             Some(ORIGIN),
             &[(TOKEN_HEADER, &token)],
-            serde_json::json!({ "crags": ["not-a-crag"] }),
+            &serde_json::json!({ "crags": ["not-a-crag"] }),
         ),
     )
     .await;
@@ -190,7 +186,7 @@ async fn the_waitlist_token_asks_and_perry_makes_them_crag_admin() {
             "/web/crag-admin-request",
             Some(ORIGIN),
             &[(TOKEN_HEADER, &token)],
-            ask,
+            &ask,
         ),
     )
     .await;
@@ -211,7 +207,7 @@ async fn the_waitlist_token_asks_and_perry_makes_them_crag_admin() {
             &format!("/web/admin/waitlist/{NEW}/approve"),
             Some(ORIGIN),
             &[],
-            serde_json::json!({ "role": "crag_admin" }),
+            &serde_json::json!({ "role": "crag_admin" }),
         );
         r.headers_mut().insert(header::COOKIE, c.parse().unwrap());
         r
@@ -245,12 +241,12 @@ async fn a_regular_user_asks_with_their_session_and_editors_cannot() {
     let (app, _) = app(false);
     let friend = signed_in(&app, FRIEND).await;
     let ask = serde_json::json!({ "crags": [AREA] });
-    let mut req = post("/web/crag-admin-request", Some(ORIGIN), &[], ask.clone());
+    let mut req = post("/web/crag-admin-request", Some(ORIGIN), &[], &ask.clone());
     req.headers_mut()
         .insert(header::COOKIE, friend.parse().unwrap());
     assert_eq!(send(&app, req).await.0, StatusCode::ACCEPTED);
     let crag = signed_in(&app, CRAG).await;
-    let mut req = post("/web/crag-admin-request", Some(ORIGIN), &[], ask);
+    let mut req = post("/web/crag-admin-request", Some(ORIGIN), &[], &ask);
     req.headers_mut()
         .insert(header::COOKIE, crag.parse().unwrap());
     assert_eq!(send(&app, req).await.0, StatusCode::CONFLICT);
@@ -265,12 +261,8 @@ async fn a_regular_user_asks_with_their_session_and_editors_cannot() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&app, del).await.0, StatusCode::NO_CONTENT);
-    assert!(
-        waitlist_as(&app, &perry).await.1["waiting"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let waiting = waitlist_as(&app, &perry).await.1["waiting"].clone();
+    assert_eq!(waiting, serde_json::json!([]));
     let (s, _, _) = send(&app, get("/help-out", None)).await;
     assert_eq!(s, StatusCode::OK);
 }
@@ -284,7 +276,7 @@ async fn approving_as_super_admin_is_refused() {
         &format!("/web/admin/waitlist/{NEW}/approve"),
         Some(ORIGIN),
         &[],
-        serde_json::json!({ "role": "super_admin" }),
+        &serde_json::json!({ "role": "super_admin" }),
     );
     r.headers_mut()
         .insert(header::COOKIE, perry.parse().unwrap());

@@ -1,4 +1,4 @@
-//! Compares Rust XFeat output with the Python reference (`scripts/xfeat_reference.py`)
+//! Compares Rust `XFeat` output with the Python reference (`scripts/xfeat_reference.py`)
 //! on the same prepared gray tensor.
 //! `cargo run --release -p climbid-engine-matcher --example xfeat_parity -- <prefix>`
 //! reads `<prefix>.gray.f32` and `<prefix>.ref.json`.
@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
         .map(|v| v.as_f64().unwrap())
         .collect();
     let max_sc = (0..20)
-        .map(|i| (f[i].score as f64 - sc[i]).abs())
+        .map(|i| (f64::from(f[i].score) - sc[i]).abs())
         .fold(0.0, f64::max);
     println!("max score diff (top 20): {max_sc:.2e}");
     let d = r["desc"].as_array().unwrap();
@@ -63,7 +63,7 @@ fn main() -> anyhow::Result<()> {
                 .unwrap()
                 .iter()
                 .zip(&f[i].desc)
-                .map(|(a, b)| a.as_f64().unwrap() * *b as f64)
+                .map(|(a, b)| a.as_f64().unwrap() * f64::from(*b))
                 .sum::<f64>()
         })
         .fold(1.0, f64::min);

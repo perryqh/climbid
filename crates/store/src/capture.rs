@@ -32,10 +32,10 @@ pub struct NewCapture {
     pub accuracy_m: Option<f64>,
     pub fix_age_ms: Option<i64>,
     pub heading_deg: Option<f64>,
-    /// The phone's front-to-back tilt (DeviceOrientation `beta`), -180 to 180.
+    /// The phone's front-to-back tilt (`DeviceOrientation` `beta`), -180 to 180.
     /// 90 is upright facing the horizon in portrait; more is looking up.
     pub pitch_deg: Option<f64>,
-    /// The phone's side-to-side tilt (DeviceOrientation `gamma`), -90 to 90.
+    /// The phone's side-to-side tilt (`DeviceOrientation` `gamma`), -90 to 90.
     /// In landscape this is the axis that says how far up the camera points.
     pub roll_deg: Option<f64>,
     pub shot_type: Option<String>,
@@ -59,6 +59,7 @@ impl NewCapture {
     /// `now_millis` bounds the capture time: no earlier than 2020, and no more
     /// than a day ahead (a phone's clock can be off).
     pub fn check(&self, now_millis: i64) -> Result<(), String> {
+        const JAN_2020: i64 = 1_577_836_800_000;
         let c = &self.client_id;
         if !(8..=32).contains(&c.len())
             || !c
@@ -67,7 +68,6 @@ impl NewCapture {
         {
             return Err("client_id must be 8 to 32 lowercase letters or digits".into());
         }
-        const JAN_2020: i64 = 1_577_836_800_000;
         if self.captured_at_millis < JAN_2020 || self.captured_at_millis > now_millis + 86_400_000 {
             return Err("captured_at_millis is not a plausible time".into());
         }
@@ -151,7 +151,7 @@ impl Store {
             app_version: format!("climbid-engine web {}", env!("CARGO_PKG_VERSION")),
         };
         if !store.inventory_path().is_file() {
-            store.write_inventory(vec![], crate::clock::now_millis())?;
+            store.write_inventory(&[], crate::clock::now_millis())?;
         }
         Ok(store)
     }
@@ -164,7 +164,7 @@ impl Store {
         self.dir.join("inventory.json")
     }
 
-    fn write_inventory(&self, photos: Vec<Value>, at_millis: i64) -> Result<()> {
+    fn write_inventory(&self, photos: &[Value], at_millis: i64) -> Result<()> {
         let inv = json!({
             "format": INVENTORY_FORMAT,
             "formatVersion": 1,
@@ -185,7 +185,10 @@ impl Store {
         let id = c.id();
         let file_name = format!("{id}.jpg");
         let path = self.dir.join("photos").join(&file_name);
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let text = std::fs::read_to_string(self.inventory_path())
             .with_context(|| format!("reading {}", self.inventory_path().display()))?;
@@ -226,7 +229,7 @@ impl Store {
             "shotType": c.shot_type,
             "targets": c.targets,
         }));
-        self.write_inventory(photos, crate::clock::now_millis())?;
+        self.write_inventory(&photos, crate::clock::now_millis())?;
         Ok(Saved::Created(self.entry(&id)?))
     }
 
@@ -458,8 +461,8 @@ mod tests {
 
     #[test]
     fn check_refuses_what_could_escape_or_corrupt_the_folder() {
-        assert_eq!(capture().check(NOW), Ok(()));
         type Bad = fn(&mut NewCapture);
+        assert_eq!(capture().check(NOW), Ok(()));
         let cases: Vec<(&str, Bad)> = vec![
             ("path in client id", |c| c.client_id = "../../etc".into()),
             ("slash", |c| c.client_id = "abcd/efgh".into()),
@@ -468,7 +471,7 @@ mod tests {
             ("long", |c| c.client_id = "a".repeat(33)),
             ("before 2020", |c| c.captured_at_millis = 0),
             ("far future", |c| {
-                c.captured_at_millis = NOW + 2 * 86_400_000
+                c.captured_at_millis = NOW + 2 * 86_400_000;
             }),
             ("lat alone", |c| c.lng = None),
             ("lat range", |c| c.lat = Some(91.0)),
@@ -488,11 +491,11 @@ mod tests {
             ("empty uuid", |c| c.targets[1].uuid = " ".into()),
             ("two areas", |c| {
                 let a = c.targets[0].clone();
-                c.targets.push(a)
+                c.targets.push(a);
             }),
             ("too many", |c| {
                 let t = c.targets[1].clone();
-                c.targets = vec![t; MAX_TARGETS + 1]
+                c.targets = vec![t; MAX_TARGETS + 1];
             }),
         ];
         for (what, bad) in cases {

@@ -67,8 +67,8 @@ pub struct PairGeometry {
 
 impl PairGeometry {
     pub fn new(a: &Extracted, b: &Extracted, p: &Params) -> Self {
-        let a_size = (a.width as f64, a.height as f64);
-        let b_size = (b.width as f64, b.height as f64);
+        let a_size = (f64::from(a.width), f64::from(a.height));
+        let b_size = (f64::from(b.width), f64::from(b.height));
         let matches = match_pair(a, b);
         let pairs: Vec<(P2, P2)> = matches
             .iter()
@@ -353,7 +353,7 @@ pub fn line_error(projected: &[P2], truth: &[P2], size: (f64, f64)) -> Option<f6
     }
     let ab = a.iter().map(|q| dist_to_polyline(*q, &b)).sum::<f64>() / a.len() as f64;
     let ba = b.iter().map(|q| dist_to_polyline(*q, &a)).sum::<f64>() / b.len() as f64;
-    Some((ab + ba) / 2.0 / size.0.hypot(size.1))
+    Some(f64::midpoint(ab, ba) / size.0.hypot(size.1))
 }
 
 #[cfg(test)]
@@ -376,6 +376,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // control points pass through unchanged
     fn densify_passes_through_control_points() {
         let ctrl = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
         let d = densify(&ctrl, 1.0);
@@ -391,7 +392,7 @@ mod tests {
         let mut pairs = Vec::new();
         for i in 0..30 {
             for j in 0..40 {
-                let a = [i as f64 * 40.0 + 7.0, j as f64 * 40.0 + 9.0];
+                let a = [f64::from(i) * 40.0 + 7.0, f64::from(j) * 40.0 + 9.0];
                 pairs.push((a, truth.apply(a).unwrap()));
             }
         }

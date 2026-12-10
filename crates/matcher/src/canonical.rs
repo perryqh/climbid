@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn a_dense_straight_line_becomes_two_points_and_keeps_its_hidden_stretch() {
         let pts: Vec<Pt> = (0..=10)
-            .map(|i| [0.3 + 0.01 * i as f64, 0.9 - 0.08 * i as f64])
+            .map(|i| [0.3 + 0.01 * f64::from(i), 0.9 - 0.08 * f64::from(i)])
             .collect();
         let hidden: Vec<bool> = (0..10).map(|i| i >= 6).collect();
         let l = to_line(&line(vec![]), &pts, &hidden).unwrap();
@@ -440,7 +440,7 @@ mod tests {
                     );
                 }
             }
-            c => panic!("{c:?}"),
+            c @ Carried::Unplaced => panic!("{c:?}"),
         }
         assert_eq!(carry(&a, &other, &[&l], &p), vec![Carried::Unplaced]);
     }
@@ -536,7 +536,8 @@ mod tests {
         // The climb's details come along; markers don't (they'd need checking too).
         assert_eq!(got[0].line.climb_name, "Left Crack");
         assert_eq!(got[0].line.note, "the wide one");
-        assert!(got[0].line.markers.is_empty());
+        let left = &got[0].line.markers;
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -549,10 +550,12 @@ mod tests {
             )],
         };
         let p = Params::default();
-        assert!(guesses(&index, &query(7), None, &[], 150.0, &p, &|_, _| true).is_empty());
+        let left = guesses(&index, &query(7), None, &[], 150.0, &p, &|_, _| true);
+        assert!(left.is_empty(), "{left:?}");
         // Nor from an empty index, nor from the photo itself held out.
         let empty = Index { references: vec![] };
-        assert!(guesses(&empty, &query(7), None, &[], 150.0, &p, &|_, _| true).is_empty());
+        let left = guesses(&empty, &query(7), None, &[], 150.0, &p, &|_, _| true);
+        assert!(left.is_empty(), "{left:?}");
         let same = Index {
             references: vec![photo_reference(
                 "self",
@@ -560,7 +563,8 @@ mod tests {
                 vec![named("c1", "Left Crack", vec![[0.3, 0.9], [0.4, 0.1]])],
             )],
         };
-        assert!(guesses(&same, &query(7), None, &["self"], 150.0, &p, &|_, _| true).is_empty());
+        let left = guesses(&same, &query(7), None, &["self"], 150.0, &p, &|_, _| true);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -658,7 +662,12 @@ mod tests {
         let go = |p: &[(Pt, Pt)]| carry_by_picks(&[&l], SIZE, SIZE, p).unwrap_err();
         assert_eq!(go(&picks(&CORNERS[..3])), PickRefusal::TooFew);
         let many: Vec<Pt> = (0..13)
-            .map(|i| [0.1 + 0.06 * i as f64, if i % 2 == 0 { 0.1 } else { 0.9 }])
+            .map(|i| {
+                [
+                    0.1 + 0.06 * f64::from(i),
+                    if i % 2 == 0 { 0.1 } else { 0.9 },
+                ]
+            })
             .collect();
         assert_eq!(go(&picks(&many)), PickRefusal::TooMany);
         let mut out = picks(&CORNERS);

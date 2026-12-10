@@ -44,7 +44,10 @@ impl<K: Hash + Eq> Limiter<K> {
 
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
     pub fn take(&self, key: K, now: Instant) -> Result<(), u32> {
-        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if buckets.len() >= MAX_TRACKED && !buckets.contains_key(&key) {
             // A full bucket says nothing a new one wouldn't, so drop those first.
             buckets.retain(|_, b| self.refilled(b, now) < self.burst);
@@ -105,7 +108,7 @@ const CLOUDFLARE: &[&str] = &[
 pub fn is_cloudflare(ip: IpAddr) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        v4 => v4,
+        v4 @ IpAddr::V4(_) => v4,
     };
     CLOUDFLARE.iter().any(|cidr| {
         let (net, bits) = cidr.split_once('/').expect("a CIDR");

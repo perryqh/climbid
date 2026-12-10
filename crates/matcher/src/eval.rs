@@ -15,6 +15,7 @@ use climbid_engine_topo::store::{Origin, Store};
 use image::{Rgb, RgbImage};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
@@ -234,7 +235,8 @@ pub fn markdown(r: &Report) -> String {
         "# Line transfer: hold-one-out results\n\n"
     });
     let same = r.pairs.iter().filter(|p| p.same_rock).count();
-    s += &format!(
+    let _ = write!(
+        s,
         "{} annotated photos, {} ordered pairs sharing a climb, {} matched as the same rock.\n\n",
         r.photos,
         r.pairs.len(),
@@ -253,8 +255,9 @@ pub fn markdown(r: &Report) -> String {
         let under = errs.iter().filter(|e| **e < 2.0).count();
         let wrong = rows.iter().filter(|l| l.wrong_climb).count();
         let f = |v: Option<f64>| v.map_or("-".into(), |x| format!("{x:.2}"));
-        s += &format!(
-            "| {label} | {} | {} | {} | {} | {} |\n",
+        let _ = writeln!(
+            s,
+            "| {label} | {} | {} | {} | {} | {} |",
             rows.len(),
             f(median(&mut errs.clone())),
             f(p90(&mut errs)),
@@ -268,8 +271,9 @@ pub fn markdown(r: &Report) -> String {
     }
     s += "\n## Pairs\n\n| From | To | Matches | Inliers | Same rock | Shared climbs | Overlay |\n| --- | --- | --- | --- | --- | --- | --- |\n";
     for p in &r.pairs {
-        s += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | {} | {} | {} | {} |",
             short(&p.from),
             short(&p.to),
             p.matches,
@@ -281,8 +285,9 @@ pub fn markdown(r: &Report) -> String {
     }
     s += "\n## Lines\n\n| From | To | Climb | Tier | Method | Inliers | Error % | Wrong climb |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n";
     for l in &r.lines {
-        s += &format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
             short(&l.from),
             short(&l.to),
             l.climb_name,
@@ -311,7 +316,7 @@ pub(crate) fn draw_overlay(
         .as_ref()
         .context("overlay needs the target image")?
         .to_rgb8();
-    let size = (img.width() as f64, img.height() as f64);
+    let size = (f64::from(img.width()), f64::from(img.height()));
     for l in truth.iter().flat_map(|t| &t.lines) {
         let pts: Vec<[f64; 2]> = l.points.iter().map(|&q| to_px(q, size)).collect();
         for w in pts.windows(2) {
@@ -355,7 +360,10 @@ fn thick_segment(
             continue;
         }
         let (x, y) = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]));
-        if x < -10.0 || y < -10.0 || x > img.width() as f64 + 10.0 || y > img.height() as f64 + 10.0
+        if x < -10.0
+            || y < -10.0
+            || x > f64::from(img.width()) + 10.0
+            || y > f64::from(img.height()) + 10.0
         {
             continue;
         }

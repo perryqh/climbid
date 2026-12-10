@@ -33,7 +33,7 @@ use std::time::Duration;
 pub const DEFAULT_HOUR_UTC: u32 = 14;
 
 /// How often the server checks whether a digest is due.
-const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
+const CHECK_EVERY: Duration = Duration::from_mins(10);
 
 /// The most items of each kind an email lists; the rest are counted.
 const LISTED: usize = 10;
@@ -178,7 +178,8 @@ pub fn email(to: &str, d: &Digest, base: &str, token: &str) -> Email {
     let list: String = items
         .iter()
         .map(|i| format!("<li style=\"margin:0 0 6px\">{}</li>", escape(i)))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let html = format!(
         r#"<!doctype html><html><body style="margin:0;background:#f3ece2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color:#1c1915">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:28px 16px">
@@ -437,7 +438,7 @@ async fn off(
             "<p>Open the link from the email again and press the button there.</p>",
         );
     }
-    let token = form.map(|Form(f)| f.t).unwrap_or_default();
+    let token = form.map_or_default(|Form(f)| f.t);
     let st2 = st.clone();
     let done = tokio::task::spawn_blocking(move || match st2.sign_in.as_ref() {
         Some((_, accounts)) => accounts.digest_opt_out(&token),

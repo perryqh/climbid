@@ -18,7 +18,7 @@ pub const KEEP_DAYS: u64 = 90;
 /// Days a report's photo is kept once the report is resolved (`--report-photo-days`).
 pub const REPORT_PHOTO_DAYS: u64 = 30;
 /// How often the retention sweep runs while the server is up.
-pub const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
+pub const SWEEP_EVERY: Duration = Duration::from_hours(6);
 
 const DAY_S: u64 = 24 * 3600;
 
@@ -48,6 +48,7 @@ impl Storage {
     }
 
     /// Asks `probe` for the free bytes instead of the file system (tests).
+    #[must_use]
     pub fn with_probe(
         mut self,
         probe: impl Fn(&Path) -> io::Result<u64> + Send + Sync + 'static,

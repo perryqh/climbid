@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
 struct Fixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     app: Router,
     state: Arc<State>,
     annotations: PathBuf,
@@ -63,7 +63,7 @@ fn fixture_with(setup: impl FnOnce(State) -> State) -> Fixture {
         app: app(state.clone()),
         state,
         annotations,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -76,7 +76,7 @@ async fn call(
     let req = Request::builder()
         .method(method)
         .uri(uri)
-        .body(body.map(Body::from).unwrap_or_default())
+        .body(body.map_or_default(Body::from))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
@@ -318,20 +318,17 @@ fn line(climb: &str, name: &str, x: f64) -> climbid_engine_topo::format::Line {
 }
 
 fn saved_lines(f: &Fixture) -> Vec<(String, String)> {
-    f.state
-        .sidecar("flat_1")
-        .map(|s| {
-            s.lines
-                .into_iter()
-                .map(|l| (l.climb_uuid, l.climb_name))
-                .collect()
-        })
-        .unwrap_or_default()
+    f.state.sidecar("flat_1").map_or_default(|s| {
+        s.lines
+            .into_iter()
+            .map(|l| (l.climb_uuid, l.climb_name))
+            .collect()
+    })
 }
 
 type Updated = Result<Option<Result<Vec<Issue>, Vec<Issue>>>, String>;
 
-/// Starts an `update_lines` on flat_1 that adds `add` to the lines it read,
+/// Starts an `update_lines` on `flat_1` that adds `add` to the lines it read,
 /// and holds it after the read until the returned sender is used.
 fn held_update(
     f: &Fixture,
@@ -345,7 +342,7 @@ fn held_update(
     let st = f.state.clone();
     let t = std::thread::spawn(move || {
         st.update_lines("flat_1", |current| {
-            let mut lines = current.map(|s| s.lines.clone()).unwrap_or_default();
+            let mut lines = current.map_or_default(|s| s.lines.clone());
             read_tx.send(()).unwrap();
             go_rx.recv().unwrap();
             lines.push(add);
@@ -364,7 +361,7 @@ async fn two_line_updates_at_once_both_land() {
     let st = f.state.clone();
     let second = std::thread::spawn(move || {
         st.update_lines("flat_1", |current| {
-            let mut lines = current.map(|s| s.lines.clone()).unwrap_or_default();
+            let mut lines = current.map_or_default(|s| s.lines.clone());
             lines.push(line(pk::THE_FLATIRON, "The Flatiron", 0.6));
             Some(lines)
         })
@@ -444,7 +441,8 @@ async fn with_history_each_save_keeps_the_previous_version() {
     // The first save has nothing to keep.
     let (s, _) = save_one_line(&f, "First Name").await;
     assert_eq!(s, StatusCode::OK);
-    assert!(history(&f).is_empty());
+    let left = history(&f);
+    assert!(left.is_empty(), "{left:?}");
     save_one_line(&f, "Second Name").await;
     save_one_line(&f, "Third Name").await;
     let h = history(&f);
@@ -463,7 +461,7 @@ async fn with_history_each_save_keeps_the_previous_version() {
 }
 
 /// A save with these precondition headers; the status, the body and the
-/// response's ETag.
+/// response's `ETag`.
 async fn put_with(
     f: &Fixture,
     sidecar: &serde_json::Value,
@@ -643,7 +641,7 @@ async fn history_lists_at_most_a_page_skips_unreadable_versions_and_says_there_i
     assert_eq!(v.len(), HISTORY_SHOWN);
     assert_eq!(
         v[0]["lines"][0]["climb_name"],
-        format!("Save {}", HISTORY_SHOWN)
+        format!("Save {HISTORY_SHOWN}")
     );
     assert!(v.iter().all(|x| x["lines"][0]["climb_name"] != "First"));
 
@@ -742,7 +740,7 @@ async fn names_are_trimmed_checked_and_cleared() {
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body:?}");
     }
     assert!(
-        !!climbid_engine_server::testing::db::db(&f.annotations)
+        climbid_engine_server::testing::db::db(&f.annotations)
             .names()
             .unwrap()
             .is_empty(),
@@ -814,7 +812,7 @@ async fn send_bytes(
     (status, ct, bytes)
 }
 
-/// The first bytes of a WebM file (EBML header), then some "audio".
+/// The first bytes of a `WebM` file (EBML header), then some "audio".
 fn webm(n: usize) -> Vec<u8> {
     let mut v = vec![0x1A, 0x45, 0xDF, 0xA3];
     v.resize(n.max(4), 7);
@@ -1186,7 +1184,11 @@ async fn delete_and_restore_keep_the_name_and_call_the_hooks() {
     assert_eq!(trash[0]["name"], "Flatiron face");
     assert_eq!(trash[0]["lines"], 1);
     // No sign-in on the local desk, so nobody to record.
-    assert!(trash[0].get("deleted_by").is_none_or(|v| v.is_null()));
+    assert!(
+        trash[0]
+            .get("deleted_by")
+            .is_none_or(serde_json::Value::is_null)
+    );
     // Renaming a deleted photo is refused.
     let (s, _) = call(&f.app, "PUT", "/api/photos/flat_1/name", name_body("X")).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
@@ -1205,12 +1207,10 @@ async fn delete_and_restore_keep_the_name_and_call_the_hooks() {
     let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
     assert_eq!(list[0]["name"], "Flatiron face");
     assert_eq!(list[0]["lines"], 1);
-    assert!(
-        climbid_engine_server::testing::db::db(&f.annotations)
-            .trash()
-            .unwrap()
-            .is_empty()
-    );
+    let left = climbid_engine_server::testing::db::db(&f.annotations)
+        .trash()
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
     // Names and the trash aren't sidecars to the checker.
     let reports = climbid_engine_topo::check::check_folder(&f.annotations, None, None).unwrap();
     let files: Vec<_> = reports.iter().map(|r| r.file.as_str()).collect();
@@ -1254,13 +1254,13 @@ async fn a_folder_exported_and_imported_again_reads_the_same_on_the_desk() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let photos = f._dir.path().join("field");
+    let photos = f.dir.path().join("field");
     let reload = |name: &str| {
-        let old = f._dir.path().join(format!("{name}-folder"));
+        let old = f.dir.path().join(format!("{name}-folder"));
         climbid_engine_server::testing::db::db(&f.annotations)
             .export_folder(&old)
             .unwrap();
-        let db = f._dir.path().join(format!("{name}.db"));
+        let db = f.dir.path().join(format!("{name}.db"));
         Store::open(&db).unwrap().import_folder(&old).unwrap();
         app(Arc::new(State::load(&photos, &db, None).unwrap()))
     };
@@ -1285,7 +1285,7 @@ async fn a_folder_exported_and_imported_again_reads_the_same_on_the_desk() {
 #[tokio::test]
 async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
     let f = fixture();
-    let st = State::load(&f._dir.path().join("field"), &f.annotations, None).unwrap();
+    let st = State::load(&f.dir.path().join("field"), &f.annotations, None).unwrap();
     let app: Router = app_at(Arc::new(st), "/desk");
     for uri in [
         "/desk/",
@@ -1406,7 +1406,7 @@ fn crag() -> Crag {
 /// The desk as a crag admin with these crags sees it.
 fn as_crag_admin(c: &Crag, crags: &[&str]) -> Router {
     app(c.st.clone()).layer(Extension(Scope(Crags::Within(
-        crags.iter().map(|a| a.to_string()).collect(),
+        crags.iter().map(std::string::ToString::to_string).collect(),
     ))))
 }
 
@@ -1512,13 +1512,13 @@ async fn a_crag_admin_sees_and_changes_only_photos_in_their_crags() {
         "west_1"
     ));
     assert!(
-        !!climbid_engine_server::testing::db::db(&c.annotations)
+        climbid_engine_server::testing::db::db(&c.annotations)
             .names()
             .unwrap()
             .is_empty()
     );
     assert!(
-        !!climbid_engine_server::testing::db::db(&c.annotations)
+        climbid_engine_server::testing::db::db(&c.annotations)
             .areas()
             .unwrap()
             .is_empty()
@@ -1777,8 +1777,8 @@ async fn a_check_needs_a_real_day_a_saved_line_and_a_photo_in_your_crags() {
 
 #[tokio::test]
 async fn a_crag_admin_finds_lines_and_their_origins_in_their_crags_only() {
-    let c = crag();
     const SHARED: &str = "local:shared-crack";
+    let c = crag();
     draw(&c, "flat_1", &[(pk::BIG_FLAT_IRON, "Big Flat Iron")]).await;
     draw(&c, "ped_1", &[(SHARED, "Shared Crack")]).await;
     draw(
@@ -1916,7 +1916,7 @@ async fn a_photos_wall_can_be_set_within_their_crags_and_is_kept() {
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        !!climbid_engine_server::testing::db::db(&c.annotations)
+        climbid_engine_server::testing::db::db(&c.annotations)
             .areas()
             .unwrap()
             .is_empty()
@@ -1939,7 +1939,10 @@ async fn a_photos_wall_can_be_set_within_their_crags_and_is_kept() {
         Some(pk::FLATIRON)
     );
     assert_eq!(saved("ped_1").lines.len(), 1, "lines untouched");
-    assert!(!climbid_engine_server::testing::db::history(&c.annotations, "ped_1").is_empty());
+    assert!(
+        !climbid_engine_server::testing::db::history(&c.annotations, "ped_1").is_empty(),
+        "ped_1 has no history"
+    );
     // A later desk save can't put the old area back.
     let (s, _) = call(
         &mine,
@@ -1999,7 +2002,7 @@ async fn a_photos_wall_can_be_set_within_their_crags_and_is_kept() {
 #[tokio::test]
 async fn without_a_pack_a_photos_wall_cant_be_set() {
     let f = fixture();
-    let st = State::load(&f._dir.path().join("field"), &f.annotations, None).unwrap();
+    let st = State::load(&f.dir.path().join("field"), &f.annotations, None).unwrap();
     let (s, out) = call(
         &app(Arc::new(st)),
         "PUT",

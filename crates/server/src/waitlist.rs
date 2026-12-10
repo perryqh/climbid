@@ -1,6 +1,6 @@
 //! The waiting list, and requests to be a crag admin.
 //!
-//! ClimbID is invite-only. Someone who signs in without an invite (with Google,
+//! `ClimbID` is invite-only. Someone who signs in without an invite (with Google,
 //! or with an emailed link, so their address is verified either way) is put on
 //! the waiting list instead of just being turned away, and told so. Their
 //! sign-in answer carries a short-lived waiting-list token, so the page can let
