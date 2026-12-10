@@ -5,7 +5,7 @@
 # Fetches the same binary deploy.sh ships to the Droplet, so staging runs what
 # production will once it deploys. Asks for your sudo password on the box.
 set -euo pipefail
-BOX=${1:?user@box, e.g. perry@wilson.local}
+BOX=${1:?user@box, e.g. <user@box>}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 echo "Fetching main's server build..."

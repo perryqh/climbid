@@ -2,7 +2,7 @@
 # Sets up the staging copy of ClimbID on a home box (wilson), reachable at
 # https://<domain> through a Cloudflare Tunnel. Run from the Mac:
 #   GOOGLE_CLIENT_ID=... deploy/staging/setup.sh <user@box> <domain>
-# e.g. deploy/staging/setup.sh perry@wilson.local staging.climbid.app
+# e.g. deploy/staging/setup.sh <user@box> staging.climbid.app
 #
 # Safe to run again: it keeps the data and the tunnel and updates the rest.
 # Then fill it with a copy of the real data: deploy/staging/refresh.sh.
@@ -22,7 +22,7 @@
 # Add https://<domain> to the Google OAuth web client's JavaScript origins, or
 # sign-in there fails with "origin not allowed".
 set -euo pipefail
-BOX=${1:?user@box, e.g. perry@wilson.local}
+BOX=${1:?user@box, e.g. <user@box>}
 DOMAIN=${2:?domain, e.g. staging.climbid.app}
 : "${GOOGLE_CLIENT_ID:?set GOOGLE_CLIENT_ID to the web OAuth client ID}"
 HERE=$(cd "$(dirname "$0")" && pwd)

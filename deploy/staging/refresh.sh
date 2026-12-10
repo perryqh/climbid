@@ -14,7 +14,7 @@
 # what changed) and the box. Asks for your sudo password on the box.
 set -euo pipefail
 HOST=${1:?droplet ip}
-BOX=${2:?user@box, e.g. perry@wilson.local}
+BOX=${2:?user@box, e.g. <user@box>}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRV=/srv/climbid-engine
 CACHE=${CLIMBID_STAGING_CACHE:-$HOME/.cache/climbid-staging}

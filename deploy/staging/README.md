@@ -13,10 +13,10 @@ whenever you want a clean start.
 | Step | Run from the Mac |
 | --- | --- |
 | Once: make a tunnel in the Cloudflare dashboard (Zero Trust > Networks > Tunnels), public hostname `staging.climbid.app` to `http://localhost:8091`, and copy its token | |
-| Once: set up the box (asks for the token and your sudo password) | `GOOGLE_CLIENT_ID=... deploy/staging/setup.sh perry@wilson.local staging.climbid.app` |
+| Once: set up the box (asks for the token and your sudo password) | `GOOGLE_CLIENT_ID=... deploy/staging/setup.sh <user@box> staging.climbid.app` |
 | Once: add `https://staging.climbid.app` to the Google OAuth web client's JavaScript origins | |
-| Copy production's data in (again any time) | `deploy/staging/refresh.sh <droplet-ip> perry@wilson.local` |
-| Run main's latest build | `deploy/staging/update.sh perry@wilson.local` |
+| Copy production's data in (again any time) | `deploy/staging/refresh.sh <droplet-ip> <user@box>` |
+| Run main's latest build | `deploy/staging/update.sh <user@box>` |
 
 On the box: `sudo systemctl status climbid-staging`, logs with
 `sudo journalctl -u climbid-staging -f`. Data is in `/srv/climbid-staging`,
