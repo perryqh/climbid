@@ -49,6 +49,7 @@ async fn every_web_route_is_404_when_the_web_app_is_off() {
         "/capture",
         "/web/capture.js",
         "/web/sensors.js",
+        "/web/pretend.js",
         "/sw.js",
         "/manifest.webmanifest",
         "/web/icon-192.png",
@@ -321,8 +322,20 @@ async fn config_gives_the_client_id_and_nothing_secret() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
         json(&body),
-        serde_json::json!({ "google_client_id": CLIENT_ID, "email_sign_in": false })
+        serde_json::json!({
+            "google_client_id": CLIENT_ID,
+            "email_sign_in": false,
+            "staging": false,
+        })
     );
+}
+
+#[tokio::test]
+async fn config_says_when_the_server_is_a_staging_copy() {
+    let d = staged(desk_server_with(true, true));
+    let (s, _, body) = send(&d.app, get("/web/config", None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json(&body)["staging"], true);
 }
 
 // ---- Sign-in ----
@@ -1967,6 +1980,54 @@ async fn capture_saves_a_photo_for_the_desk_and_a_retry_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_pretend_location_capture_is_refused_by_the_real_server_and_writes_nothing() {
+    let d = desk_server_with(true, true);
+    let c = signed_in(&d.app, PERRY).await;
+    let millis = now_ms() - 5_000;
+    let mut fs = capture_fields(millis);
+    fs.push(("pretend", "1".to_string()));
+    let (s, _, body) = send(
+        &d.app,
+        capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(21)), &fs),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("staging"), "{body}");
+    assert_eq!(captured(&d), Vec::<String>::new());
+    assert_eq!(desk_photo_ids(&d, &c).await, ["wall".to_string()]);
+
+    // "0" (or empty) means a real location, as a page that always sends it would.
+    for off in ["0", ""] {
+        let mut fs = capture_fields(millis);
+        fs.push(("pretend", off.to_string()));
+        let (s, _, body) = send(
+            &d.app,
+            capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(21)), &fs),
+        )
+        .await;
+        assert!(s.is_success(), "{off:?}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_staging_copy_takes_a_pretend_location_capture() {
+    let d = staged(desk_server_with(true, true));
+    let c = signed_in(&d.app, PERRY).await;
+    let millis = now_ms() - 5_000;
+    let id = format!("web_{millis}_{CLIENT}");
+    let mut fs = capture_fields(millis);
+    fs.push(("pretend", "1".to_string()));
+    let (s, _, body) = send(
+        &d.app,
+        capture_req(Some(&c), Some(ORIGIN), Some(&jpeg(21)), &fs),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(captured(&d), std::slice::from_ref(&id));
+    assert_eq!(desk_photo_ids(&d, &c).await, [id, "wall".to_string()]);
+}
+
+#[tokio::test]
 async fn the_desk_shows_who_uploaded_a_capture_to_desk_users_only() {
     let d = desk_server_with(true, true);
     let c = signed_in(&d.app, PERRY).await;
@@ -2961,6 +3022,76 @@ fn suggest_req_with(
 
 fn files_in(dir: &Path) -> usize {
     std::fs::read_dir(dir).map_or(0, std::iter::Iterator::count)
+}
+
+/// The same server, rebuilt as a staging copy (`--staging`).
+fn staged(d: Desk) -> Desk {
+    let Desk {
+        dir,
+        server,
+        app,
+        photos,
+        annotations,
+        captures,
+        cache,
+    } = d;
+    drop(app);
+    let server = Arc::try_unwrap(server).ok().expect("one owner");
+    let server = Arc::new(server.with_staging(true));
+    Desk {
+        app: climbid_engine_server::serve::app(server.clone()),
+        server,
+        photos,
+        annotations,
+        captures,
+        cache,
+        dir,
+    }
+}
+
+#[tokio::test]
+async fn suggestions_and_reports_from_a_pretend_location_go_to_staging_only() {
+    let pretend = [("pretend", "1")];
+    let report: Vec<(&str, &str)> = REPORT.iter().copied().chain(pretend).collect();
+
+    // The real server: refused, and nothing kept.
+    let (d, kept) = suggest_server(true);
+    let friend = signed_in(&d.app, FRIEND).await;
+    let (s, _, body) = send(
+        &d.app,
+        suggest_req_with(&friend, ORIGIN, "pretend01", true, LINE, 31, &pretend),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("staging"), "{body}");
+    assert_eq!(files_in(&kept), 0);
+    let (s, _, body) = send(
+        &d.app,
+        report_req(Some(&friend), Some(ORIGIN), None, &report),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    let crag = signed_in(&d.app, PERRY).await;
+    let (_, _, body) = send(&d.app, get("/web/reports", Some(&crag))).await;
+    assert_eq!(json(&body)["reports"], serde_json::json!([]), "{body}");
+
+    // A staging copy takes both.
+    let (d, kept) = suggest_server(true);
+    let d = staged(d);
+    let friend = signed_in(&d.app, FRIEND).await;
+    let (s, _, body) = send(
+        &d.app,
+        suggest_req_with(&friend, ORIGIN, "pretend01", true, LINE, 31, &pretend),
+    )
+    .await;
+    assert!(s.is_success(), "{body}");
+    assert_eq!(files_in(&kept), 1);
+    let (s, _, body) = send(
+        &d.app,
+        report_req(Some(&friend), Some(ORIGIN), None, &report),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
 }
 
 #[tokio::test]

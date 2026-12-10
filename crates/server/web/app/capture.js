@@ -227,6 +227,8 @@ function record(blob, now) {
     pitch_deg: pitch,
     roll_deg: roll,
     shot_type: shot ? shot.value : null,
+    // Taken with "Pretend I'm at…": only a staging server takes it (pretend.js).
+    pretend: fix && fix.pretend ? 1 : null,
     targets: [...chosen].map(([uuid, name]) => ({ uuid, type: "climb", name })),
     error: null,
   };
@@ -234,7 +236,7 @@ function record(blob, now) {
 
 function form(item) {
   const f = new FormData();
-  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "pitch_deg", "roll_deg", "shot_type"]) {
+  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "pitch_deg", "roll_deg", "shot_type", "pretend"]) {
     if (item[k] != null) f.append(k, String(item[k]));
   }
   f.append("targets", JSON.stringify(item.targets));
@@ -976,7 +978,8 @@ async function render(opening = false) {
   document.getElementById("starts-done").addEventListener("click", finishStarts);
   loadClimbs();
   const fixLine = document.getElementById("fix");
-  sensors.watch((text) => { fixLine.textContent = text; renderNear(); });
+  const pretendAt = typeof pretend === "undefined" ? null : await pretend.setup(me, "capture");
+  sensors.watch((text) => { fixLine.textContent = text; renderNear(); }, pretendAt);
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
   document.getElementById("search").addEventListener("input", (e) => search(e.target.value));
   document.getElementById("camera").addEventListener("change", async (e) => {

@@ -161,6 +161,8 @@ async function request(file, fromLibrary) {
   const item = { id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), blob, fromLibrary };
   if (fromLibrary && own) Object.assign(item, { lat: own.lat, lng: own.lng });
   if (!fromLibrary && fix) Object.assign(item, { lat: fix.lat, lng: fix.lng, accuracy_m: fix.accuracy_m });
+  // Kept with the answer, so a suggestion or report from it says so (pretend.js).
+  if (!fromLibrary && fix && fix.pretend) item.pretend = true;
   if (!fromLibrary && heading != null) item.heading_deg = heading;
   return item;
 }
@@ -429,7 +431,8 @@ async function startIdentify({ onWaiting } = {}) {
   if (identifyStarted) return;
   identifyStarted = true;
   const fixLine = document.getElementById("fix");
-  sensors.watch((text) => { fixLine.textContent = text; });
+  const pretendAt = typeof pretend === "undefined" ? null : await pretend.setup(climbid.who, "identify");
+  sensors.watch((text) => { fixLine.textContent = text; }, pretendAt);
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
   // Auto-shoot: a live view that takes the photo once the phone is steady on rock.
   const auto = document.getElementById("autoshoot");

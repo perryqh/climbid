@@ -236,3 +236,17 @@ const MENU_ICONS = {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => { /* still works online */ });
 }
+
+// A staging copy says so in the header and the tab title, so it's never taken
+// for the real ClimbID (its installed app looks the same otherwise).
+document.addEventListener("DOMContentLoaded", async () => {
+  let staging = false;
+  try { staging = !!(await climbid.config()).staging; } catch (_) { return; }
+  if (!staging) return;
+  document.documentElement.classList.add("staging");
+  if (!document.title.startsWith("Staging")) document.title = `Staging · ${document.title}`;
+  const brand = document.querySelector("header .brand");
+  if (brand && !brand.querySelector(".staging-badge")) {
+    brand.append(Object.assign(document.createElement("span"), { className: "badge staging-badge", textContent: "Staging" }));
+  }
+});

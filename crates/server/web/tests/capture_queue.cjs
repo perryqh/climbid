@@ -21,6 +21,7 @@ const FILES = {
   '/web/app.css': ['app.css', 'text/css'],
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
+  '/web/pretend.js': ['pretend.js', 'text/javascript'],
   '/web/capture.js': ['capture.js', 'text/javascript'],
 };
 

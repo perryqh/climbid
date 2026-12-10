@@ -231,6 +231,7 @@ async fn create(
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let _upload = st.upload_permit().await?;
     let mut f = Form::default();
+    let mut pretend = false;
     let mut photo: Option<Vec<u8>> = None;
     while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
         let name = field.name().unwrap_or_default().to_string();
@@ -281,9 +282,11 @@ async fn create(
                         .map_err(|e| ApiError::bad_request(format!("lines: {e}")))?,
                 );
             }
+            "pretend" => pretend = crate::web::pretend_on(t),
             _ => {} // Unknown fields are ignored, so the page can send more later.
         }
     }
+    crate::web::refuse_pretend(&st, pretend)?;
     if !f.consent {
         // Nothing is kept, or even looked at, without the climber's yes.
         return Err(ApiError::bad_request(
