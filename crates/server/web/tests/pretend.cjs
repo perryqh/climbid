@@ -68,7 +68,7 @@ async function fakeServer(page, { role, staging }) {
     if (p === '/sw.js') return route.fulfill({ status: 404, body: '' });
     if (p === '/web/me') return json(ROLES[role]);
     if (p === '/web/config') return json({ google_client_id: 'test-client', email_sign_in: false, staging });
-    if (p === '/desk/api/climbs/all') return json(CLIMBS);
+    if (p === '/desk/api/climbs/all') { await new Promise((ok) => setTimeout(ok, 300)); return json(CLIMBS); }
     if (p === '/web/identify' && req.method() === 'POST') {
       s.identify.push(fields(req.postDataBuffer().toString('latin1')));
       return json({ status: 'no_match', climbs: [] });
@@ -113,7 +113,9 @@ async function superAdminPicksAWallAndIdentifySendsItsPosition(browser) {
   const { context, page, errors, s } = await open(browser);
   assert.ok(await pretendBox(page), 'super admin gets the switch on identify');
   await page.click("#pretend button:has-text('Pretend I')");
+  // Typed before the walls arrive (they're held back here): listed once they do.
   await page.fill('#pretend input[type=search]', 'pedestal');
+  await page.waitForSelector('.pretend-walls button');
   const options = await page.$$eval('.pretend-walls button', (bs) => bs.map((b) => b.textContent));
   assert.deepEqual(options, ['Pedestal Buttress · East Bluff'], 'only walls with climbs and a position');
   await Promise.all([page.waitForNavigation(), page.click('.pretend-walls button')]);

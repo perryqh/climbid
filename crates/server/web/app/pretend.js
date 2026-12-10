@@ -113,15 +113,9 @@ const pretend = {
     const cancel = Object.assign(document.createElement("button"), { type: "button", className: "link", textContent: "Cancel" });
     cancel.addEventListener("click", () => this.renderOff(box));
     box.replaceChildren(search, note, list, cancel);
-    let walls = [];
-    try {
-      walls = this.walls(await climbid.call("/desk/api/climbs/all"));
-      note.textContent = "Type part of a wall's name.";
-    } catch (_) {
-      note.textContent = "Couldn't load the walls. Try again with signal.";
-      return;
-    }
+    let walls = null;
     const show = () => {
+      if (!walls) return; // still loading: shown once they arrive
       const found = this.match(walls, search.value);
       list.replaceChildren(...found.map((w) => {
         const li = document.createElement("li");
@@ -136,5 +130,12 @@ const pretend = {
     };
     search.addEventListener("input", show);
     search.focus();
+    try {
+      walls = this.walls(await climbid.call("/desk/api/climbs/all"));
+    } catch (_) {
+      note.textContent = "Couldn't load the walls. Try again with signal.";
+      return;
+    }
+    show(); // whatever was typed while they loaded
   },
 };
