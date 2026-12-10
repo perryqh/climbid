@@ -28,7 +28,7 @@ use climbid_engine_topo::db::UserId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// When the digest goes out unless `--digest-hour` says otherwise: 14:00 UTC,
 /// 8 AM in the US Central time zone in winter.
@@ -58,13 +58,6 @@ pub(crate) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             last_sent_unix INTEGER
         );",
     )
-}
-
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or_default()
 }
 
 fn new_token() -> Result<String> {
@@ -421,7 +414,7 @@ pub fn start(st: &Arc<Server>) {
         loop {
             tick.tick().await;
             let Some(st) = weak.upgrade() else { return };
-            run_once(&st, now_unix()).await;
+            run_once(&st, crate::clock::now_unix()).await;
         }
     });
 }

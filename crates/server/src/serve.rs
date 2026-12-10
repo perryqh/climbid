@@ -64,6 +64,8 @@ pub struct Server {
     slot_wait: Duration,
     /// Newest index change per photo (see [`Changes`]).
     pub(crate) changes: Arc<Changes>,
+    /// Jobs started for a request but not awaited by it (see [`Background`]).
+    pub(crate) background: Background,
     /// Identify requests per key (a token bucket each); None: no limit.
     key_limit: Option<Limiter<[u8; 32]>>,
     /// Sign-in attempts per client address, app and web together. Each attempt
@@ -153,6 +155,7 @@ impl Server {
             slots: Slots::new(max_inflight),
             slot_wait: SLOT_WAIT,
             changes: Arc::default(),
+            background: Background::default(),
             key_limit: rate_per_hour
                 .filter(|&r| r > 0)
                 .map(|r| Limiter::new(r, BURST)),
@@ -206,6 +209,7 @@ impl Server {
             self.index.clone(),
             self.slots.clone(),
             self.changes.clone(),
+            self.background.clone(),
             cache,
         );
         self.desk = Some(Arc::new(
@@ -277,7 +281,7 @@ impl Server {
             }
         }
         if let Some(reports) = &self.reports {
-            let now = crate::auth::now_unix();
+            let now = crate::clock::now_unix();
             match reports.expire_photos(&self.retention, now) {
                 Ok(n) => swept.report_photos = n,
                 Err(e) => eprintln!("retention: report photos: {e:#}"),
@@ -443,6 +447,57 @@ impl Slots {
     }
 }
 
+/// Jobs a request starts and doesn't wait for: index rebuilds after a desk save,
+/// canonical lines spreading to other photos, guessed lines on a new capture.
+/// Counted while they run, so tests wait until every one has finished instead
+/// of sleeping and hoping it was long enough.
+#[derive(Clone, Default)]
+pub(crate) struct Background(Arc<AtomicUsize>);
+
+/// Counts a job as finished when dropped, so a job that panics still counts.
+struct Finished(Arc<AtomicUsize>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Background {
+    fn start(&self) -> Finished {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Finished(self.0.clone())
+    }
+
+    /// Runs `job` on the runtime, counted until it ends. Its result is dropped.
+    pub(crate) fn spawn<F>(&self, job: F)
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let finished = self.start();
+        tokio::spawn(async move {
+            let _finished = finished;
+            job.await;
+        });
+    }
+
+    /// Runs `job` on the blocking pool, counted until it ends.
+    pub(crate) fn spawn_blocking(&self, job: impl FnOnce() + Send + 'static) {
+        let finished = self.start();
+        tokio::task::spawn_blocking(move || {
+            let _finished = finished;
+            job();
+        });
+    }
+
+    /// Jobs still running.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// Each photo's newest change to the live index, a save or a delete, numbered in
 /// order. A rebuild lands only if its save is still the photo's newest change when
 /// it finishes, so a slow rebuild of older lines never overwrites newer ones, and a
@@ -494,14 +549,15 @@ pub(crate) fn index_updater(
     index: Arc<RwLock<Index>>,
     slots: Slots,
     changes: Arc<Changes>,
+    background: Background,
     cache: PathBuf,
 ) -> (crate::desk::SaveHook, crate::desk::RemoveHook) {
     let on_remove: crate::desk::RemoveHook = {
-        let (index, changes) = (index.clone(), changes.clone());
+        let (index, changes, background) = (index.clone(), changes.clone(), background.clone());
         Arc::new(move |id: String| {
             let n = changes.record(&id, true);
             let (index, changes) = (index.clone(), changes.clone());
-            tokio::task::spawn_blocking(move || {
+            background.spawn_blocking(move || {
                 let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
                 if changes.is_latest(&id, n) && ix.replace(&id, None) {
                     eprintln!("index: removed {id}, deleted ({})", index_summary(&ix));
@@ -513,7 +569,7 @@ pub(crate) fn index_updater(
         let n = changes.record(&id, false);
         let (index, slots, cache, changes) =
             (index.clone(), slots.clone(), cache.clone(), changes.clone());
-        tokio::spawn(async move {
+        background.spawn(async move {
             let Some(permit) = slots.background().await else {
                 return;
             };
@@ -696,7 +752,8 @@ pub fn app(server: Arc<Server>) -> Router {
         let weak = Arc::downgrade(&server);
         desk.set_on_edit(Arc::new(move |id, climbs| {
             if let Some(st) = weak.upgrade() {
-                tokio::spawn(crate::suggest::spread(st, id, Some(climbs), false));
+                let job = crate::suggest::spread(st.clone(), id, Some(climbs), false);
+                st.background.spawn(job);
             }
         }));
     }
@@ -2034,13 +2091,7 @@ pub(crate) mod tests {
             tokio::spawn(
                 async move { post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await },
             );
-        for _ in 0..200 {
-            if slots.waiting() == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(slots.waiting(), 1, "identify isn't waiting for the slot");
+        crate::testing::wait_until("identify to wait for the slot", || slots.waiting() == 1).await;
         // Its photo is in memory, so it still counts against the cap.
         assert_eq!(uploads.available_permits(), 0);
         drop(held);
@@ -2415,13 +2466,7 @@ pub(crate) mod tests {
                 async move { post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await },
             );
         // The request reads its photo, then waits for the slot.
-        for _ in 0..200 {
-            if slots.waiting() == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(slots.waiting(), 1, "identify isn't waiting for the slot");
+        crate::testing::wait_until("identify to wait for the slot", || slots.waiting() == 1).await;
         drop(held);
         let (status, _, v) = req.await.unwrap();
         assert_eq!(status, StatusCode::OK, "{v}");
@@ -2429,7 +2474,9 @@ pub(crate) mod tests {
         assert_eq!(slots.waiting(), 0, "the waiting count is given back");
     }
 
-    #[tokio::test]
+    // Paused time: each sleep below returns only once every other task is idle,
+    // so the order the tasks queue in is fixed, however loaded the machine.
+    #[tokio::test(start_paused = true)]
     async fn background_work_gives_way_to_a_waiting_identify() {
         let slots = Slots::new(1);
         let held = slots.sem.clone().try_acquire_owned().unwrap();
@@ -2492,30 +2539,43 @@ pub(crate) mod tests {
     }
 
     /// The index updater over one photo on disk, with `slots` identify slots.
-    fn updater(
-        slots: usize,
-    ) -> (
-        tempfile::TempDir,
-        PathBuf,
-        Arc<RwLock<Index>>,
-        Slots,
-        Arc<Changes>,
-        crate::desk::SaveHook,
-        crate::desk::RemoveHook,
-    ) {
+    /// An index updater on an empty index, and what a test needs to drive it.
+    struct Updater {
+        dir: tempfile::TempDir,
+        photo: PathBuf,
+        index: Arc<RwLock<Index>>,
+        slots: Slots,
+        changes: Arc<Changes>,
+        save: crate::desk::SaveHook,
+        remove: crate::desk::RemoveHook,
+        background: Background,
+    }
+
+    fn updater(slots: usize) -> Updater {
         let dir = tempfile::tempdir().unwrap();
         let photo = dir.path().join("wall.jpg");
         std::fs::write(&photo, jpeg(7)).unwrap();
         let index = Arc::new(RwLock::new(Index { references: vec![] }));
         let slots = Slots::new(slots);
         let changes = Arc::<Changes>::default();
+        let background = Background::default();
         let (save, remove) = index_updater(
             index.clone(),
             slots.clone(),
             changes.clone(),
+            background.clone(),
             dir.path().join("cache"),
         );
-        (dir, photo, index, slots, changes, save, remove)
+        Updater {
+            dir,
+            photo,
+            index,
+            slots,
+            changes,
+            save,
+            remove,
+            background,
+        }
     }
 
     fn sidecar_named(name: &str) -> Sidecar {
@@ -2544,22 +2604,22 @@ pub(crate) mod tests {
 
     /// Waits (feature extraction is slow in a debug build) until the index holds
     /// `want`, then until every slot is free again, so no rebuild is still running.
-    async fn wait_names(index: &RwLock<Index>, slots: &Slots, n: u32, want: &[&str]) {
-        for _ in 0..1200 {
-            if names(index) == want {
-                let _all = slots.sem.clone().acquire_many_owned(n).await.unwrap();
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                assert_eq!(names(index), want, "changed after settling");
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("index has {:?}, wanted {want:?}", names(index));
+    async fn wait_names(index: &RwLock<Index>, background: &Background, want: &[&str]) {
+        crate::testing::wait_until("every rebuild to finish", || background.running() == 0).await;
+        assert_eq!(names(index), want);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rapid_saves_end_with_the_newest_lines_even_with_two_slots() {
-        let (_dir, photo, index, slots, _, save, _) = updater(2);
+        let Updater {
+            dir: _dir,
+            photo,
+            index,
+            slots,
+            save,
+            background,
+            ..
+        } = updater(2);
         let held = slots.sem.clone().try_acquire_many_owned(2).unwrap();
         for i in 0..6 {
             save(
@@ -2569,14 +2629,23 @@ pub(crate) mod tests {
             );
         }
         drop(held);
-        wait_names(&index, &slots, 2, &["Save 5"]).await;
+        wait_names(&index, &background, &["Save 5"]).await;
     }
 
     #[tokio::test]
     async fn a_delete_hides_the_photo_from_identify_before_the_index_drops_it() {
-        let (_dir, photo, index, slots, changes, save, remove) = updater(1);
+        let Updater {
+            dir: _dir,
+            photo,
+            index,
+            changes,
+            save,
+            remove,
+            background,
+            ..
+        } = updater(1);
         save("wall".into(), photo.clone(), sidecar_named("Left Crack"));
-        wait_names(&index, &slots, 1, &["Left Crack"]).await;
+        wait_names(&index, &background, &["Left Crack"]).await;
         // Hold the index as a long identify would: the delete must not wait for it.
         let reading = index.read().unwrap();
         let started = Instant::now();
@@ -2587,21 +2656,22 @@ pub(crate) mod tests {
         );
         assert_eq!(changes.deleted(), ["wall"], "identify skips it from now on");
         drop(reading);
-        for _ in 0..100 {
-            if names(&index).is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            names(&index).is_empty(),
-            "the index still has the deleted photo"
-        );
+        crate::testing::wait_until("the index to drop the deleted photo", || {
+            names(&index).is_empty()
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_save_does_not_wait_for_a_long_identify() {
-        let (_dir, photo, index, slots, _, save, _) = updater(1);
+        let Updater {
+            dir: _dir,
+            photo,
+            index,
+            save,
+            background,
+            ..
+        } = updater(1);
         let sidecar = sidecar_named("Left Crack");
         let reading = index.read().unwrap();
         let started = Instant::now();
@@ -2612,7 +2682,7 @@ pub(crate) mod tests {
             started.elapsed()
         );
         drop(reading);
-        wait_names(&index, &slots, 1, &["Left Crack"]).await;
+        wait_names(&index, &background, &["Left Crack"]).await;
     }
 
     #[tokio::test]
@@ -2658,7 +2728,13 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn interleaved_saves_of_several_photos_all_land() {
-        let (dir, _, index, slots, _, save, _) = updater(1);
+        let Updater {
+            dir,
+            index,
+            slots,
+            save,
+            ..
+        } = updater(1);
         let held = slots.sem.clone().try_acquire_owned().unwrap();
         let ids = ["wall", "other", "lonely"];
         for (i, id) in ids.iter().enumerate() {
@@ -2678,12 +2754,6 @@ pub(crate) mod tests {
             n.sort();
             n == ["lonely 1", "other 1", "wall 1"]
         };
-        for _ in 0..1200 {
-            if want(&index) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(want(&index), "index has {:?}", names(&index));
+        crate::testing::wait_until("all three photos in the index", || want(&index)).await;
     }
 }

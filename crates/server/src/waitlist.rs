@@ -20,7 +20,8 @@
 //! first and last, how many times, and a request's crags and note. Removed
 //! people never join the list; they stay out.
 
-use crate::auth::{Accounts, By, REMOVED, Role, normalize_email, now_unix, random_hex, sha_hex};
+use crate::auth::{Accounts, By, REMOVED, Role, normalize_email, random_hex, sha_hex};
+use crate::clock::now_unix;
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, cookie_token, page, web, web_super_admin};
 use anyhow::Result;
@@ -654,7 +655,7 @@ async fn approve(
     eprintln!("waitlist: approved as {role}");
     let emailed = if let Some(mailer) = st.mailer.clone() {
         let m = welcome_email(&email, &w.origins[0], role);
-        tokio::spawn(async move {
+        st.background.spawn(async move {
             if let Err(e) = mailer.send(&m).await {
                 eprintln!("waitlist: welcome email failed: {e:#}");
             }
@@ -1163,12 +1164,8 @@ mod tests {
         let (s, _, body) = send(&app, approve(&perry)).await;
         assert_eq!(s, StatusCode::OK, "{body}");
         assert_eq!(json(&body)["emailed"], true);
-        for _ in 0..100 {
-            if !outbox.0.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        crate::testing::wait_until("the welcome email", || !outbox.0.lock().unwrap().is_empty())
+            .await;
         let mail = outbox.0.lock().unwrap().clone();
         assert_eq!(mail.len(), 1);
         assert_eq!(

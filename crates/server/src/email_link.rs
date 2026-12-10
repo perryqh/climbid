@@ -20,7 +20,8 @@
 //! new address joins only through an invite link, which is used up only when
 //! the emailed link is; without one it only reaches the waiting list.
 
-use crate::auth::{Accounts, GoogleClaims, REMOVED, normalize_email, now_unix, sha_hex};
+use crate::auth::{Accounts, GoogleClaims, REMOVED, normalize_email, sha_hex};
+use crate::clock::now_unix;
 use crate::invites::{JoinError, Joining};
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, page, web};
@@ -486,7 +487,7 @@ async fn request_link(
     if let Some((token, kind)) = token {
         let link = format!("{}/signin#{token}", w.origins[0]);
         // Sent after answering, so how long it takes doesn't say whether it was sent.
-        tokio::spawn(async move {
+        st.background.spawn(async move {
             let m = link_email(&email, &link, kind);
             match mailer.send(&m).await {
                 Ok(()) => eprintln!("email sign-in: link sent"),
@@ -793,6 +794,12 @@ mod tests {
     // ---- Routes ----
 
     fn app(mail: bool) -> (Router, Arc<Outbox>) {
+        let (app, outbox, _) = app_and_server(mail);
+        (app, outbox)
+    }
+
+    /// As [`app`], plus the server, to wait for its background jobs.
+    fn app_and_server(mail: bool) -> (Router, Arc<Outbox>, Arc<Server>) {
         let outbox = Arc::new(Outbox::default());
         let s = Server::new(
             Index { references: vec![] },
@@ -811,7 +818,8 @@ mod tests {
         } else {
             s
         };
-        (crate::serve::app(Arc::new(s)), outbox)
+        let s = Arc::new(s);
+        (crate::serve::app(s.clone()), outbox, s)
     }
 
     fn post(path: &str, origin: Option<&str>, body: serde_json::Value) -> Request<Body> {
@@ -823,12 +831,8 @@ mod tests {
     }
 
     async fn sent(outbox: &Outbox, n: usize) -> Vec<Email> {
-        for _ in 0..100 {
-            if outbox.0.lock().unwrap().len() >= n {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let what = format!("{n} email(s)");
+        crate::testing::wait_until(&what, || outbox.0.lock().unwrap().len() >= n).await;
         outbox.0.lock().unwrap().clone()
     }
 
@@ -942,7 +946,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_network_gets_a_few_stranger_links_and_invited_people_still_get_theirs() {
-        let (app, outbox) = app(true);
+        let (app, outbox, server) = app_and_server(true);
         let burst = STRANGER_LINKS_BURST as usize;
         for i in 0..burst {
             let (s, _, _) = send(
@@ -968,7 +972,7 @@ mod tests {
         let (s, _, _) = send(&app, post_from("198.51.100.20", "other@example.com")).await;
         assert_eq!(s, StatusCode::ACCEPTED);
         sent(&outbox, burst + 2).await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await; // any stray send lands
+        crate::testing::settled(&server).await; // any stray send lands
         let to: Vec<String> = sent(&outbox, 0).await.into_iter().map(|m| m.to).collect();
         assert_eq!(to.len(), burst + 2, "{to:?}");
         assert!(!to.iter().any(|t| t == "late@example.com"));
@@ -1023,7 +1027,7 @@ mod tests {
 
     #[tokio::test]
     async fn writes_need_our_origin_and_a_real_address() {
-        let (app, outbox) = app(true);
+        let (app, outbox, server) = app_and_server(true);
         for origin in [None, Some("https://evil.example")] {
             let (s, _, _) = send(
                 &app,
@@ -1066,7 +1070,7 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        crate::testing::settled(&server).await;
         assert!(outbox.0.lock().unwrap().is_empty());
     }
 

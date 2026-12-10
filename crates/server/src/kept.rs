@@ -30,7 +30,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// How long after a no-match answer its photo may still be kept.
 pub const WINDOW: Duration = Duration::from_secs(24 * 3600);
@@ -235,7 +235,7 @@ async fn keep_after(
         "request_id": request_id,
         // The climber tapped "Keep this photo" on the answer.
         "consent": "keep_after_answer",
-        "received_unix": unix_now(),
+        "received_unix": crate::clock::now_unix(),
         "gps": gps,
         "accuracy_m": form.accuracy_m,
         "heading_deg": form.heading_deg,
@@ -273,13 +273,6 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 // ---- The list, for super admins ----

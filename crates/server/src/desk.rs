@@ -3185,13 +3185,6 @@ pub fn check_day(d: &str, now_secs: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 /// Marks photo `id`'s saved line for `climb` as checked standing at the crag on
 /// `checked_on`, replacing an earlier check. The line must be saved with two
 /// points or more; the check is of the line as it is now.
@@ -3204,7 +3197,7 @@ async fn put_check(
 ) -> Result<Json<CheckOut>, ApiError> {
     let input: CheckIn =
         serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
-    check_day(&input.checked_on, now_secs()).map_err(ApiError::unprocessable)?;
+    check_day(&input.checked_on, crate::clock::now_unix()).map_err(ApiError::unprocessable)?;
     st.entry_in(&id, &crags(scope))?;
     let by = actor.map(|Extension(Actor(who))| who);
     let st2 = st.clone();
@@ -5642,7 +5635,7 @@ mod tests {
         draw(&c, "west_1", &[(pk::WEST_CLIMB, "Other Side")]).await;
         let east = as_crag_admin(&c, &[pk::PARK]);
         let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
-        let future = &folder::rfc3339(now_secs() + 3 * 86_400)[..10];
+        let future = &folder::rfc3339(crate::clock::now_unix() + 3 * 86_400)[..10];
         for (what, body) in [
             ("not json", "today".to_string()),
             ("no day", "{}".to_string()),
@@ -5712,7 +5705,7 @@ mod tests {
             assert!(c.st.store.checks_of_photo(id).unwrap().is_empty(), "{id}");
         }
         // Leap day and a 29 February that exists are fine; so is tomorrow (UTC+).
-        let tomorrow = &folder::rfc3339(now_secs() + 86_400)[..10];
+        let tomorrow = &folder::rfc3339(crate::clock::now_unix() + 86_400)[..10];
         for day in ["2024-02-29", "2020-01-01", tomorrow] {
             let (s, out) = call(
                 &east,
