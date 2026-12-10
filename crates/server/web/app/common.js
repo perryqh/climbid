@@ -10,7 +10,88 @@ const climbid = {
     } catch (_) {
       this.who = null; // no signal and nothing kept from an earlier visit
     }
+    if (this.who) this.menu(this.who);
     return this.who;
+  },
+
+  /**
+   * How many reports and suggested lines wait for a crag admin: fetched once
+   * per page, shared by the menu's dot and the home page's Reports tile.
+   * Rejects with no signal.
+   */
+  waiting() {
+    this._waiting = this._waiting || Promise.all([
+      this.call("/web/reports"),
+      this.call("/web/suggestions"),
+    ]).then(([{ reports }, { suggestions }]) => reports.length + suggestions.length);
+    return this._waiting;
+  },
+
+  /**
+   * The header's menu (☰) for whoever is signed in: the same places on every
+   * page, plus Crag tools for crag admins and People and Health for super
+   * admins. The server still checks every page; this only hides links a role
+   * can't open. A dot on the button when Reports has something waiting.
+   */
+  menu(me) {
+    const bar = document.querySelector("header.bar");
+    if (!bar) return;
+    bar.querySelector(".menu-button")?.remove();
+    document.getElementById("menu")?.remove();
+    const super_ = me.role === "super_admin";
+    const link = (href, icon, label) => {
+      const here = href === location.pathname;
+      return `<a href="${href}"${here ? ' aria-current="page"' : ""}><svg class="i" viewBox="0 0 24 24" aria-hidden="true">${MENU_ICONS[icon]}</svg><span>${label}</span></a>`;
+    };
+    const dialog = document.createElement("dialog");
+    dialog.id = "menu";
+    dialog.className = "menu";
+    dialog.setAttribute("aria-label", "Menu");
+    dialog.innerHTML = `
+      <div class="menu-who"><strong class="menu-email"></strong><span>${MENU_ROLE_NAMES[me.role] || ""}</span></div>
+      <nav>
+        ${link("/app", "home", "Home")}
+        ${link("/history", "history", "History")}
+        ${link("/sends", "sends", "Sends")}
+        ${link("/coverage", "coverage", "Where Identify works")}
+        ${me.role === "regular" ? link("/help-out", "draw", "Help map your crag") : ""}
+        ${me.editor ? `<h2>Crag tools</h2>
+        ${link("/capture", "capture", "Add photos")}
+        ${link("/desk/", "draw", "Draw lines")}
+        ${link("/reports", "reports", "Reports")}` : ""}
+        ${super_ ? `<h2>Super admin</h2>
+        ${link("/admin", "people", "People")}
+        ${link("/health", "health", "Health")}` : ""}
+        <hr>
+        ${link("/app#account", "account", "Account and sign out")}
+      </nav>`;
+    dialog.querySelector(".menu-email").textContent = me.email;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "menu-button";
+    button.setAttribute("aria-label", "Menu");
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-controls", "menu");
+    button.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="menu-dot" hidden></span>`;
+    button.addEventListener("click", () => dialog.showModal());
+    // A tap outside the panel lands on the dialog itself (its backdrop): close.
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
+    // A link to this same page (Account on the home page) only scrolls: close too.
+    dialog.addEventListener("click", (ev) => { if (ev.target.closest("a")) dialog.close(); });
+    bar.classList.add("has-menu");
+    bar.append(button);
+    document.body.append(dialog);
+    if (me.editor) {
+      this.waiting().then((n) => {
+        if (!n) return;
+        button.querySelector(".menu-dot").hidden = false;
+        button.setAttribute("aria-label", `Menu, ${n} waiting in Reports`);
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = n > 99 ? "99+" : String(n);
+        dialog.querySelector('a[href="/reports"]').append(badge);
+      }).catch(() => { /* no signal: no dot, the menu still works */ });
+    }
   },
 
   /** Who /web/me last said is signed in, or null. */
@@ -131,6 +212,22 @@ const climbid = {
       text, logo_alignment: "left", width,
     });
   },
+};
+
+const MENU_ROLE_NAMES = { super_admin: "Super admin", crag_admin: "Crag admin", regular: "" };
+
+/** The menu's icons: the same drawings as the home page's rows and tiles. */
+const MENU_ICONS = {
+  home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/>',
+  history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  sends: '<path d="m5 12 4 4 10-10"/>',
+  coverage: '<circle cx="7" cy="8" r="2.5"/><circle cx="16" cy="6" r="2"/><circle cx="14" cy="16" r="3"/><path d="M3 21h18"/>',
+  capture: '<path d="M4 8h3l2-3h5"/><path d="M21 12v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1"/><circle cx="12" cy="14" r="3.4"/><path d="M19 3v6M16 6h6"/>',
+  draw: '<path d="M4 20c3-1 4-4 6-6s5-3 6-6"/><path d="m15 4 5 5-9 9H6v-5z"/>',
+  reports: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .7 3.5 2.9 3.5 6"/>',
+  health: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/>',
 };
 
 // Installed or not, the service worker keeps the pages for when there's no signal.

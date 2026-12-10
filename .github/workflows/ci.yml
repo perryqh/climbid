@@ -149,6 +149,8 @@ jobs:
         run: node crates/server/web/tests/desk_pieces.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
+      - name: Header menu (roles, Reports count, current page) tests
+        run: node crates/server/web/tests/header_menu.cjs
       - name: Suggest page (one photo, consent before sending) tests
         run: node crates/server/web/tests/suggest_page.cjs
       - name: Invite links (people page and /join) tests
