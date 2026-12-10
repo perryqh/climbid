@@ -1,6 +1,6 @@
 # AGENTS.md: climbid
 
-Private, closed source. Read this before writing code. It applies to every agent and every human.
+Public, source available (PolyForm Noncommercial 1.0.0, `LICENSE.md`). Read this before writing code. It applies to every agent and every human.
 
 ## Goals first
 
@@ -10,10 +10,9 @@ Read [`docs/GOALS.md`](docs/GOALS.md) before proposing or building a feature. If
 
 | Repo | Visibility | Holds |
 | --- | --- | --- |
-| climbid (this repo; was climbid-engine until 2026-12-04) | Private | ClimbID itself: the web app at climbid.app (identify, capture, desk), reference photos, route-line tool, index, matcher, server, accuracy eval |
+| climbid (this repo; was climbid-engine until 2026-12-04) | Public (PolyForm Noncommercial) | ClimbID itself: the web app at climbid.app (identify, capture, desk), reference photos, route-line tool, index, matcher, server, accuracy eval |
 | [climbid-data](https://github.com/perryqh/climbid-data) | Public | Open data pipeline: OpenBeta areas and climbs in `pack.db` |
 
-The test for any piece of code: if someone could use it to rebuild photo wall identification, it belongs in this repo and never in a public repo.
 
 Contracts:
 
@@ -42,5 +41,7 @@ Contracts:
 - ...change the identify API or the field export format: change `contracts/` (and `docs/field-export.md`) in the same PR. Tests check the server against them.
 - ...read a new field from `pack.db`: it must be in climbid-data's published schema first. Change climbid-data, then `scripts/check_contracts.sh --update`.
 - ...handle a new pack `schema_version` or inventory `formatVersion`: pin the new contract file, then add the version to `SUPPORTED_PACK_SCHEMA_VERSIONS` (pack.rs) or `INVENTORY_FORMAT_VERSIONS` (folder.rs).
-- ...make this repo public, or publish a package from it: don't. Ask Perry.
+- ...publish a package from this repo: don't. Ask Perry.
+- ...commit data: don't. Photos, databases, annotation exports, anything a climber sent, keys, tokens and server addresses stay on the server, its backups, or GitHub secrets. Use example values in docs (`203.0.113.10`, `you@example.com`).
+- ...add or change a workflow: GitHub-hosted runners only (`runs-on: ubuntu-24.04`). Never a self-hosted runner: anyone's pull request could run code on it. Secrets only in jobs that never run for pull requests.
 - ...store a user's uploaded photo: only with the consent flag set on that request.

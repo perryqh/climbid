@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Once: turns on the hourly server checks (alerts.sh) and says where they email.
 #   deploy/setup-alerts.sh <droplet-ip> <email>
-# e.g. deploy/setup-alerts.sh 104.236.16.201 perry@hertler.org
+# e.g. deploy/setup-alerts.sh 203.0.113.10 you@example.com
 #
 # Mail goes through Resend with the sign-in key, so run deploy/setup-mail.sh
 # first. Installs the check and its timer right away (deploys keep them up to

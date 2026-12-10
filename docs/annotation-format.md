@@ -2,7 +2,7 @@
 
 One JSON file per reference photo, named `<photo-id>.json`, where the photo id is the photo's file name without its extension. Sidecars are small and live in git. Photos don't: they go in DigitalOcean Spaces, tied to their sidecar by `photo.sha256`.
 
-Design: [route-line annotation and transfer](https://claude.ai/artifact/Hszg9bJQ1pmopRAGyLjN4o). Types: `crates/topo/src/format.rs`. Checks: `crates/topo/src/validate.rs`.
+Types: `crates/topo/src/format.rs`. Checks: `crates/topo/src/validate.rs`.
 
 ```json
 {

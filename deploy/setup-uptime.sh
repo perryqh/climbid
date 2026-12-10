@@ -3,7 +3,7 @@
 # from outside (the Droplet down, Caddy or its certificate broken, DNS wrong):
 # the cases the Droplet's own hourly check (setup-alerts.sh) can't report.
 #   deploy/setup-uptime.sh <email> [url]
-# e.g. deploy/setup-uptime.sh perry@hertler.org
+# e.g. deploy/setup-uptime.sh you@example.com
 # The email must belong to the DigitalOcean account. url defaults to
 # https://climbid.app/v1/health. Checks from the US east and west and Europe;
 # alerts when it's down for 2 minutes, slow (over 5 s for 5 minutes), or the

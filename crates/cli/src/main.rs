@@ -70,7 +70,7 @@ enum Command {
         /// File of API keys, one per line (# comments allowed).
         #[arg(long)]
         api_keys_file: Option<PathBuf>,
-        /// File of keys for batch jobs (the home box's nightly rock pieces), one per
+        /// File of keys for batch jobs (the nightly rock pieces), one per
         /// line; also CLIMBID_ENGINE_BATCH_KEYS (comma-separated). They open only
         /// /v1/batch/..., which reads reference photos. Skipped with a note if the
         /// file doesn't exist (deploy/setup-batch-key.sh makes it).

@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS climb_aliases (
     at         TEXT NOT NULL
 );
 -- Rock pieces: a photo split into pieces by a segmentation model (MobileSAM, run
--- as a nightly batch on the home box), each with a guess of whether it is rock.
+-- as a nightly batch on GitHub Actions), each with a guess of whether it is rock.
 -- One row per photo; a new run replaces it.
 CREATE TABLE IF NOT EXISTS rock_pieces (
     photo_id TEXT PRIMARY KEY,
