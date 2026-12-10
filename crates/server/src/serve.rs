@@ -188,6 +188,7 @@ impl Server {
     }
 
     /// Keys that open the batch routes (`/v1/batch/...`): blank ones are skipped.
+    #[must_use]
     pub fn with_batch_keys(mut self, keys: &[String]) -> Self {
         self.batch_key_hashes = hash_keys(keys);
         self
@@ -274,6 +275,7 @@ impl Server {
 
     /// Keeps the health page's identify counters in `metrics` (a database file)
     /// instead of in memory only.
+    #[must_use]
     pub fn with_metrics(mut self, metrics: climbid_engine_store::metrics::Metrics) -> Self {
         self.metrics = Arc::new(metrics);
         self
@@ -288,6 +290,7 @@ impl Server {
 
     /// Refuses uploads when the disk they go to has less free space than
     /// `storage` asks for, and sets how long kept photos stay.
+    #[must_use]
     pub fn with_storage(
         mut self,
         storage: climbid_engine_store::storage::Storage,
@@ -344,12 +347,14 @@ impl Server {
 
     /// Waits up to `wait` for an identify slot instead of [`SLOT_WAIT`]. Zero
     /// answers busy at once when every slot is taken.
+    #[must_use]
     pub fn with_slot_wait(mut self, wait: Duration) -> Self {
         self.slot_wait = wait;
         self
     }
 
     /// Allows `n` photo uploads at once instead of [`MAX_UPLOADS`].
+    #[must_use]
     pub fn with_max_uploads(mut self, n: usize) -> Self {
         self.uploads = Arc::new(Semaphore::new(n.max(1)));
         self
@@ -460,17 +465,17 @@ impl Slots {
     /// A slot for an identification, waiting up to `wait` for one. None: still
     /// busy after that.
     pub(crate) async fn identify(&self, wait: Duration) -> Option<OwnedSemaphorePermit> {
-        if let Ok(p) = self.sem.clone().try_acquire_owned() {
-            return Some(p);
-        }
-        if wait.is_zero() {
-            return None;
-        }
         struct Waiting<'a>(&'a AtomicUsize);
         impl Drop for Waiting<'_> {
             fn drop(&mut self) {
                 self.0.fetch_sub(1, Ordering::SeqCst);
             }
+        }
+        if let Ok(p) = self.sem.clone().try_acquire_owned() {
+            return Some(p);
+        }
+        if wait.is_zero() {
+            return None;
         }
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let _waiting = Waiting(&self.waiting);
@@ -570,7 +575,9 @@ impl Changes {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (u64, bool)>> {
-        self.latest.lock().unwrap_or_else(|e| e.into_inner())
+        self.latest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -597,7 +604,9 @@ pub(crate) fn index_updater(
             let n = changes.record(&id, true);
             let (index, changes) = (index.clone(), changes.clone());
             background.spawn_blocking(move || {
-                let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+                let mut ix = index
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if changes.is_latest(&id, n) && ix.replace(&id, None) {
                     eprintln!("index: removed {id}, deleted ({})", index_summary(&ix));
                 }
@@ -624,7 +633,9 @@ pub(crate) fn index_updater(
                     Err(e) => return eprintln!("index: couldn't load {id}: {e:#}"),
                 };
                 let kept = reference.is_some();
-                let mut ix = index.write().unwrap_or_else(|e| e.into_inner());
+                let mut ix = index
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !changes.is_latest(&id, n) {
                     return; // Changed again while this was loading.
                 }
@@ -707,7 +718,12 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
         .with_context(|| format!("listening on {host}:{port}"))?;
     println!(
         "climbid-engine serve: {}, {} API key(s), photos {}",
-        index_summary(&server.index.read().unwrap_or_else(|e| e.into_inner())),
+        index_summary(
+            &server
+                .index
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        ),
         server.key_hashes.len(),
         match &server.keep_dir {
             Some(d) => format!("kept on opt-in in {}", d.display()),
@@ -1044,6 +1060,8 @@ impl ApiError {
             retry_after: None,
         }
     }
+    // By value so it slots into `.map_err(ApiError::multipart)`.
+    #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn multipart(e: MultipartError) -> Self {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             Self::too_large()
@@ -1437,6 +1455,8 @@ async fn identify_timed(
 /// Does the work for one request. `form` (and with it the photo) is dropped on
 /// return. With `offer_keep`, an answer that found no wall, and didn't keep the
 /// photo, also comes with the photo's fingerprint, for a "keep it" that follows.
+// `form` is taken by value on purpose: the photo must not outlive this call.
+#[allow(clippy::needless_pass_by_value)]
 fn run(
     st: &Server,
     form: Form,
@@ -1460,7 +1480,10 @@ fn run(
     let features = query.len();
     let deleted = st.changes.deleted();
     let skip: Vec<&str> = deleted.iter().map(String::as_str).collect();
-    let index = st.index.read().unwrap_or_else(|e| e.into_inner());
+    let index = st
+        .index
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id = identify(
         &index,
         &query,
@@ -1837,7 +1860,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keep = dir.path().join("kept");
         std::fs::create_dir_all(&keep).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(100 * 24 * 3600);
+        let old = SystemTime::now() - Duration::from_hours(2400);
         for name in ["old.jpg", "old.json", "new.jpg", "new.json"] {
             std::fs::write(keep.join(name), b"x").unwrap();
         }
@@ -2016,7 +2039,8 @@ mod tests {
         assert!(c.is_latest("wall", second));
         let other = c.record("other", false);
         assert!(c.is_latest("other", other), "photos are counted apart");
-        assert!(c.deleted().is_empty());
+        let left = c.deleted();
+        assert!(left.is_empty(), "{left:?}");
         let gone = c.record("wall", true);
         assert!(
             !c.is_latest("wall", second),

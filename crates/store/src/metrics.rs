@@ -181,7 +181,7 @@ impl Metrics {
         let hour = unix - unix.rem_euclid(HOUR);
         self.pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(hour)
             .or_default()
             .add_outcome(outcome, took);
@@ -190,10 +190,18 @@ impl Metrics {
     /// Writes counts in memory to the database, and drops hours older than
     /// [`KEEP_DAYS`]. On failure the counts stay in memory for the next try.
     pub fn flush(&self, now: i64) -> Result<()> {
-        let pending = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        let pending = std::mem::take(
+            &mut *self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let r = self.write(&pending, now);
         if r.is_err() {
-            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (h, c) in pending {
                 p.entry(h).or_default().merge(&c);
             }
@@ -202,7 +210,10 @@ impl Metrics {
     }
 
     fn write(&self, pending: &BTreeMap<i64, Counts>, now: i64) -> Result<()> {
-        let mut conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut conn = self
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction()?;
         for (hour, c) in pending {
             let old: Option<String> = tx
@@ -236,7 +247,10 @@ impl Metrics {
         let from = since - since.rem_euclid(HOUR);
         let mut out = BTreeMap::new();
         {
-            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let conn = self
+                .db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut stmt =
                 conn.prepare("SELECT hour_unix, counts FROM identify_hours WHERE hour_unix >= ?1")?;
             let rows = stmt.query_map([from], |r| {
@@ -249,7 +263,10 @@ impl Metrics {
                 }
             }
         }
-        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (h, c) in pending.range(from..) {
             out.entry(*h).or_insert_with(Counts::default).merge(c);
         }

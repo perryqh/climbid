@@ -14,7 +14,7 @@
 //! folder (`<keep-dir>/suggestions/`); a server without one takes suggestions
 //! from editors only. A rejected suggestion's photo is deleted.
 //!
-//! Licence: lines a climber drew or changed come with a grant to ClimbID
+//! Licence: lines a climber drew or changed come with a grant to `ClimbID`
 //! ([`LICENCE_TEXT`](climbid_engine_store::suggestions::LICENCE_TEXT)), ticked on the page and sent as `licence=<LICENCE_VERSION>`.
 //! The server refuses drawn lines without it and records each grant (photo,
 //! person, version, time) in `licence_grants`. A new view with only
@@ -650,7 +650,7 @@ async fn apply(
 pub struct Spread {
     pub photo: String,
     pub climb: String,
-    /// "redrawn", "set_aside" or "kept" (couldn't be placed, but it was the
+    /// "redrawn", "`set_aside`" or "kept" (couldn't be placed, but it was the
     /// photo's only line, and a photo without lines drops out of matching).
     pub what: &'static str,
 }
@@ -718,7 +718,10 @@ fn spread_now(
     // Carry the lines onto each other reference photo that has one of these climbs.
     let mut plans: Vec<(String, Vec<(String, Carried)>)> = Vec::new();
     {
-        let ix = st.index.read().unwrap_or_else(|e| e.into_inner());
+        let ix = st
+            .index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for r in ix.references.iter().filter(|r| r.id != id) {
             let shared: Vec<&Line> = approved
                 .iter()
@@ -808,7 +811,7 @@ fn spread_now(
         });
         match saved {
             Ok(None) if here.is_empty() => continue, // no sidecar any more
-            Ok(None) | Ok(Some(Ok(_))) => {}
+            Ok(None | Some(Ok(_))) => {}
             Ok(Some(Err(issues))) => {
                 eprintln!("canonical lines: {photo} refused: {issues:?}");
                 continue;

@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use climbid_engine_topo::pack::{Pack, SUPPORTED_PACK_SCHEMA_VERSIONS};
+use climbid_engine_topo::photo::hex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -97,6 +98,7 @@ impl PackUpdates {
     }
 
     /// Refuses packs larger than `n` bytes instead of [`MAX_PACK_BYTES`].
+    #[must_use]
     pub fn with_max_bytes(mut self, n: u64) -> Self {
         self.max_bytes = n;
         self
@@ -111,8 +113,7 @@ impl PackUpdates {
         let mut name = self
             .path
             .file_name()
-            .map(|n| n.to_os_string())
-            .unwrap_or_else(|| "pack.db".into());
+            .map_or_else(|| "pack.db".into(), std::ffi::OsStr::to_os_string);
         name.push(".");
         name.push(suffix);
         self.path.with_file_name(name)
@@ -321,10 +322,6 @@ fn host(url: &str) -> &str {
 
 fn too_big(max: u64) -> ApiError {
     ApiError::upstream(format!("larger than {} MB, so not downloaded", max >> 20))
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// A file's SHA-256, as lowercase hex.
@@ -869,7 +866,8 @@ mod tests {
             "2026-12-07T00:00:00Z",
             &both,
         )];
-        assert!(pack_releases(list, "devils_lake").is_empty());
+        let left = pack_releases(list, "devils_lake");
+        assert!(left.is_empty(), "{left:?}");
     }
 
     fn release() -> Release {

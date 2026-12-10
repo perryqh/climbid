@@ -1,7 +1,7 @@
-//! XFeat keypoints and descriptors, run from Rust with tract (pure-Rust ONNX inference).
+//! `XFeat` keypoints and descriptors, run from Rust with tract (pure-Rust ONNX inference).
 //!
-//! XFeat: "Accelerated Features for Lightweight Image Matching", CVPR 2024,
-//! https://github.com/verlab/accelerated_features (Apache-2.0). `models/xfeat.onnx`
+//! `XFeat`: "Accelerated Features for Lightweight Image Matching", CVPR 2024,
+//! <https://github.com/verlab/accelerated_features> (Apache-2.0). `models/xfeat.onnx`
 //! is its backbone exported with `scripts/export_xfeat.py`; the graph also
 //! L2-normalizes the descriptor map and turns keypoint logits into a full-resolution
 //! heatmap. Everything after that (NMS, scoring, top-k, sampling descriptors,
@@ -17,7 +17,7 @@ const MODEL: &[u8] = include_bytes!("../models/xfeat.onnx");
 pub const TOP_K: usize = 4096;
 const DETECTION_THRESHOLD: f32 = 0.05;
 const NMS_KERNEL: usize = 5;
-/// Minimum cosine similarity for a match (XFeat's default).
+/// Minimum cosine similarity for a match (`XFeat`'s default).
 pub const MIN_COSSIM: f32 = 0.82;
 
 type Plan = Arc<TypedRunnableModel>;
@@ -53,11 +53,11 @@ pub struct XFeature {
 /// Every photo is fitted to one of them, so the model is compiled at most four times
 /// however varied the photos' shapes. A 4:3 phone photo at the 1600 px working size
 /// lands on the first exactly as before fixed sizes (1600 x 1200 squeezed to 1184, a
-/// multiple of 32 as XFeat needs).
+/// multiple of 32 as `XFeat` needs).
 pub const INPUT_SIZES: [(usize, usize); 4] = [(1184, 1600), (1600, 1184), (896, 1600), (1600, 896)];
 
 /// Within this many pixels of an input size in both directions, a photo is squeezed
-/// to fill it (as XFeat's own rounding down to multiples of 32 does). Further off, it
+/// to fill it (as `XFeat`'s own rounding down to multiples of 32 does). Further off, it
 /// keeps its shape and the rest is padding.
 const SQUEEZE_PX: usize = 32;
 
@@ -76,7 +76,7 @@ pub struct Input {
 /// ratio closest to the photo's. Returns (height, width).
 pub fn input_size(w: u32, h: u32) -> (usize, usize) {
     let aspect = |a: f64, b: f64| (a.max(1.0) / b.max(1.0)).ln();
-    let photo = aspect(w as f64, h as f64);
+    let photo = aspect(f64::from(w), f64::from(h));
     *INPUT_SIZES
         .iter()
         .filter(|(sh, sw)| (w >= h) == (sw >= sh))
@@ -98,18 +98,18 @@ pub fn gray_input(image: &DynamicImage) -> Input {
         gray.put_pixel(x, y, image::Luma([(p[0] + p[1] + p[2]) / 3.0]));
     }
     let (ih, iw) = input_size(w, h);
-    let s = (iw as f64 / w.max(1) as f64)
-        .min(ih as f64 / h.max(1) as f64)
+    let s = (iw as f64 / f64::from(w.max(1)))
+        .min(ih as f64 / f64::from(h.max(1)))
         .min(1.0);
-    let fit = |v: u32, max: usize| ((v as f64 * s).round() as usize).clamp(1, max);
+    let fit = |v: u32, max: usize| ((f64::from(v) * s).round() as usize).clamp(1, max);
     let (mut cw, mut ch) = (fit(w, iw), fit(h, ih));
     if iw - cw < SQUEEZE_PX && ih - ch < SQUEEZE_PX {
         (cw, ch) = (iw, ih);
     }
-    let gray = if (cw as u32, ch as u32) != (w, h) {
-        image::imageops::resize(&gray, cw as u32, ch as u32, FilterType::Triangle)
-    } else {
+    let gray = if (cw as u32, ch as u32) == (w, h) {
         gray
+    } else {
+        image::imageops::resize(&gray, cw as u32, ch as u32, FilterType::Triangle)
     };
     let src = gray.into_raw();
     let mut data = Vec::with_capacity(ih * iw);
@@ -222,7 +222,9 @@ pub fn detect(input: Input) -> Result<Vec<XFeature>> {
                 })
                 .collect();
             let n = desc.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
-            desc.iter_mut().for_each(|v| *v /= n);
+            for v in &mut desc {
+                *v /= n;
+            }
             XFeature {
                 pt: [x as f64 / cw as f64, y as f64 / ch as f64],
                 score,
@@ -233,7 +235,7 @@ pub fn detect(input: Input) -> Result<Vec<XFeature>> {
 }
 
 /// Maps a keypoint at pixel (x, y) of the `h` x `w` input to source coordinates of a
-/// `th` x `tw` map, as XFeat's InterpolateSparse2d + grid_sample(align_corners=False) do.
+/// `th` x `tw` map, as `XFeat`'s `InterpolateSparse2d` + `grid_sample(align_corners=False)` do.
 fn src_coords(x: f32, y: f32, h: usize, w: usize, th: usize, tw: usize) -> (f32, f32) {
     let gx = 2.0 * x / (w as f32 - 1.0) - 1.0;
     let gy = 2.0 * y / (h as f32 - 1.0) - 1.0;
@@ -273,7 +275,7 @@ fn sample_bilinear(map: &[f32], th: usize, tw: usize, x: f32, y: f32, h: usize, 
         + at(map, th, tw, x0 + 1, y0 + 1) * tx * ty
 }
 
-/// Bicubic convolution weights with A = -0.75 (PyTorch's grid_sample).
+/// Bicubic convolution weights with A = -0.75 (`PyTorch`'s `grid_sample`).
 fn cubic_weights(t: f32) -> [f32; 4] {
     let a = -0.75f32;
     let c1 = |x: f32| ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0;

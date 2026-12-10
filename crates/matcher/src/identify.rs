@@ -11,6 +11,7 @@ use climbid_engine_topo::pack::metres;
 use climbid_engine_topo::photo::PhotoFacts;
 use climbid_engine_topo::store::Store;
 use serde::Serialize;
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// Reference photos farther than this from the query's GPS are skipped. Phone GPS
@@ -149,7 +150,7 @@ pub struct Candidate {
     /// How the photo-wide fit moves the reference frame, when there is one.
     pub warp: Option<crate::homography::Warp>,
     pub same_rock: bool,
-    /// OpenBeta area the reference photo was tagged with, if any.
+    /// `OpenBeta` area the reference photo was tagged with, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area_uuid: Option<String>,
 }
@@ -171,7 +172,7 @@ impl Candidate {
             && self.warp.is_some_and(|w| !w.folds)
     }
 
-    /// The wall this reference shows: its OpenBeta area, or the photo when untagged.
+    /// The wall this reference shows: its `OpenBeta` area, or the photo when untagged.
     pub fn wall(&self) -> &str {
         self.area_uuid.as_deref().unwrap_or(&self.reference)
     }
@@ -320,7 +321,7 @@ pub fn identify_with(
         (
             Candidate {
                 reference: r.id.clone(),
-                distance_m: distance_m.map(|d| d.round()),
+                distance_m: distance_m.map(f64::round),
                 matches: g.pairs.len(),
                 inliers: g.global_inliers(),
                 inlier_ratio: (g.inlier_ratio() * 1000.0).round() / 1000.0,
@@ -461,17 +462,20 @@ pub fn run(
 pub fn summary(id: &Identification) -> String {
     let mut s = String::new();
     match (&id.verdict, id.best()) {
-        (_, Some(c)) => s += &format!("Matched {} ({} inliers).\n", c.reference, c.inliers),
+        (_, Some(c)) => {
+            let _ = writeln!(s, "Matched {} ({} inliers).", c.reference, c.inliers);
+        }
         (Verdict::Unsure { .. }, _) => {
             s += "Not sure. Closest references:\n";
             for c in id.unsure_top() {
-                s += &format!("  {} ({} inliers)\n", c.reference, c.inliers);
+                let _ = writeln!(s, "  {} ({} inliers)", c.reference, c.inliers);
             }
         }
         _ => s += "No match: no reference photo shows this rock.\n",
     }
-    s += &format!(
-        "{} references compared, {} skipped as more than the radius away{}.\n",
+    let _ = writeln!(
+        s,
+        "{} references compared, {} skipped as more than the radius away{}.",
         id.candidates.len(),
         id.out_of_range,
         match (id.fell_back, id.out_of_range) {
@@ -486,8 +490,9 @@ pub fn summary(id: &Identification) -> String {
             Tier::Medium => "dashed",
             Tier::Low => "legend only",
         };
-        s += &format!(
-            "  {} ({tier}, {} inliers)\n",
+        let _ = writeln!(
+            s,
+            "  {} ({tier}, {} inliers)",
             l.line.climb_name, l.line.inliers
         );
     }

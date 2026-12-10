@@ -167,7 +167,7 @@ pub fn fingerprint(folder: &Path) -> Result<String> {
             }
         }
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(climbid_engine_topo::photo::hex(&h.finalize()))
 }
 
 /// Merges the old files in `from` into a new database at `to`, which must not
@@ -330,7 +330,7 @@ enum Person {
     /// The new column must name someone: an email that is nobody's points at
     /// the unknown row, and an empty or "(deleted account)" one at the deleted row.
     Must,
-    /// Like `Must`, but `ClimbID` (a report ClimbID filed itself) is nobody.
+    /// Like `Must`, but `ClimbID` (a report `ClimbID` filed itself) is nobody.
     Reporter,
 }
 
@@ -385,31 +385,28 @@ impl Merge<'_> {
         let mut into = Vec::new();
         let mut select = Vec::new();
         for col in columns(self.tx, schema, table)? {
-            match people.iter().find(|(old, _, _)| *old == col) {
-                Some((old, new, how)) => {
-                    into.push(new.to_string());
-                    select.push(self.person(old, *how));
-                    let n: i64 = self.tx.query_row(
-                        &format!(
-                            "SELECT COUNT(*) FROM {schema}.{table} o
-                             WHERE o.{old} IS NOT NULL AND o.{old} NOT IN (?1, ?2)
-                               AND NOT EXISTS (SELECT 1 FROM main.users u
-                                               WHERE u.email = lower(trim(o.{old})))"
-                        ),
-                        params![DELETED_ACCOUNT, crate::reports::CLIMBID],
-                        |r| r.get(0),
-                    )?;
-                    if n > 0 && filter.is_empty() {
-                        merged.unknown.insert(format!("{table}.{old}"), n);
-                    }
+            if let Some((old, new, how)) = people.iter().find(|(old, _, _)| *old == col) {
+                into.push(new.to_string());
+                select.push(self.person(old, *how));
+                let n: i64 = self.tx.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM {schema}.{table} o
+                         WHERE o.{old} IS NOT NULL AND o.{old} NOT IN (?1, ?2)
+                           AND NOT EXISTS (SELECT 1 FROM main.users u
+                                           WHERE u.email = lower(trim(o.{old})))"
+                    ),
+                    params![DELETED_ACCOUNT, crate::reports::CLIMBID],
+                    |r| r.get(0),
+                )?;
+                if n > 0 && filter.is_empty() {
+                    merged.unknown.insert(format!("{table}.{old}"), n);
                 }
-                None => {
-                    if !new_cols.contains(&col) {
-                        bail!("{table}.{col} in the old database has no place in the new one");
-                    }
-                    select.push(format!("o.{col}"));
-                    into.push(col);
+            } else {
+                if !new_cols.contains(&col) {
+                    bail!("{table}.{col} in the old database has no place in the new one");
                 }
+                select.push(format!("o.{col}"));
+                into.push(col);
             }
         }
         self.tx.execute(

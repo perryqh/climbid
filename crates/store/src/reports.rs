@@ -10,7 +10,7 @@ use std::sync::Mutex;
 /// What the climber says is wrong.
 pub const WHAT: &[&str] = &["wrong_wall", "wrong_lines", "missing_climbs", "other"];
 
-/// Reports ClimbID files itself, never taken from a climber: a newer approved
+/// Reports `ClimbID` files itself, never taken from a climber: a newer approved
 /// line couldn't be carried onto this reference photo, so its old line was set
 /// aside (or, being the photo's only line, kept).
 pub const LINE_SET_ASIDE: &str = "line_set_aside";
@@ -30,7 +30,7 @@ pub struct Reports {
 /// One report as the climber sent it.
 #[derive(Debug, Default, Clone)]
 pub struct NewReport {
-    /// Who filed it. None: ClimbID itself did, with no person behind it.
+    /// Who filed it. None: `ClimbID` itself did, with no person behind it.
     pub reporter: Option<UserId>,
     pub request_id: String,
     pub what: String,
@@ -71,9 +71,7 @@ pub struct ReportClimb {
 }
 
 fn new_id() -> Result<String> {
-    let mut b = [0u8; 8];
-    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    crate::accounts::random_hex::<8>()
 }
 
 /// Ids, uuids and codes: short, and nothing that could be a path or markup.
@@ -146,7 +144,9 @@ impl Reports {
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+        self.db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn keeps_photos(&self) -> bool {
@@ -196,7 +196,7 @@ impl Reports {
 
     /// Climbers' reports per wall per week since `since_unix`, for the health
     /// page: (area uuid, start of the week in unix seconds, count). Weeks are
-    /// 7-day blocks counted from `since_unix`. Reports ClimbID filed itself and
+    /// 7-day blocks counted from `since_unix`. Reports `ClimbID` filed itself and
     /// reports with no wall are left out.
     pub fn weekly_by_area(&self, since_unix: i64) -> Result<Vec<(String, i64, u32)>> {
         let conn = self.conn();

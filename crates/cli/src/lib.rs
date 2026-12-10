@@ -52,7 +52,7 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             port,
         }) => {
             let state = desk::State::load(&photos, &annotations, pack.as_deref())?;
-            tokio::runtime::Runtime::new()?.block_on(desk::serve(state, &host, port))?
+            tokio::runtime::Runtime::new()?.block_on(desk::serve(state, &host, port))?;
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -34,5 +34,6 @@ fn no_folder_to_import_is_fine() {
     let s = open_annotations(&db, Some(&dir.path().join("missing"))).unwrap();
     assert!(s.is_empty().unwrap());
     let s = open_annotations(&db, None).unwrap();
-    assert!(s.sidecars().unwrap().is_empty());
+    let left = s.sidecars().unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }

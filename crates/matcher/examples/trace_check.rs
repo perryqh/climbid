@@ -1,6 +1,6 @@
 //! Draws traced segments on a photo, to check line following by eye.
 //!
-//! cargo run -p climbid-engine-matcher --example trace_check -- photo.jpg out.png x1,y1,x2,y2 [...]
+//! cargo run -p climbid-engine-matcher --example `trace_check` -- photo.jpg out.png x1,y1,x2,y2 [...]
 //!
 //! Coordinates are 0-1 fractions of the upright photo. Straight segments are drawn
 //! white, traced ones green (red where the trace stayed straight). Also writes the
@@ -24,12 +24,12 @@ fn main() -> anyhow::Result<()> {
     let (w, h) = (rgb.width() as f32, rgb.height() as f32);
     let px = |p: [f64; 2]| (p[0] as f32 * w, p[1] as f32 * h);
     for s in segs {
-        let v: Vec<f64> = s.split(',').map(|x| x.parse()).collect::<Result<_, _>>()?;
+        let v: Vec<f64> = s.split(',').map(str::parse).collect::<Result<_, _>>()?;
         let (a, b) = ([v[0], v[1]], [v[2], v[3]]);
         let t1 = std::time::Instant::now();
         let t = map.trace(a, b);
         let cost = map.cost_image();
-        let (cw, ch) = (cost.width() as f64, cost.height() as f64);
+        let (cw, ch) = (f64::from(cost.width()), f64::from(cost.height()));
         let mut samples = Vec::new();
         for q in t.points.windows(2) {
             let n = (((q[1][0] - q[0][0]) * cw).hypot((q[1][1] - q[0][1]) * ch))
@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
                 let f = k as f64 / n as f64;
                 let x = ((q[0][0] + f * (q[1][0] - q[0][0])) * cw).min(cw - 1.0) as u32;
                 let y = ((q[0][1] + f * (q[1][1] - q[0][1])) * ch).min(ch - 1.0) as u32;
-                samples.push(1.0 - cost.get_pixel(x, y)[0] as f64 / 255.0);
+                samples.push(1.0 - f64::from(cost.get_pixel(x, y)[0]) / 255.0);
             }
         }
         let at = |l: f64| {

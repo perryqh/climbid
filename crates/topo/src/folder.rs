@@ -49,10 +49,10 @@ pub struct Capture {
     pub heading_deg: Option<f64>,
     /// `magnetic` or `true`: what 0 degrees means for `heading_deg`.
     pub heading_reference: String,
-    /// Front-to-back tilt (DeviceOrientation `beta`): 90 is upright, facing the
+    /// Front-to-back tilt (`DeviceOrientation` `beta`): 90 is upright, facing the
     /// horizon in portrait. None before 2026-12-08 or with no reading.
     pub pitch_deg: Option<f64>,
-    /// Side-to-side tilt (DeviceOrientation `gamma`), -90 to 90.
+    /// Side-to-side tilt (`DeviceOrientation` `gamma`), -90 to 90.
     pub roll_deg: Option<f64>,
     /// `wide`, `base`, `up` or `test`.
     pub shot_type: Option<String>,
@@ -271,8 +271,7 @@ fn is_jpeg(p: &Path) -> bool {
 
 fn stem(p: &Path) -> String {
     p.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|s| s.to_string_lossy().into_owned())
 }
 
 /// Where a photo's sidecar lives.
@@ -329,8 +328,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
 pub fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
     rfc3339(secs)
 }
 

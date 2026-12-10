@@ -207,6 +207,16 @@ impl EdgeMap {
     /// Least-cost 8-connected path from working point `a` to `b`, inside the
     /// corridor around the segment. Returns pixel indexes, `a`'s first.
     fn search(&self, a: [f64; 2], b: [f64; 2], len: f64) -> Option<Vec<usize>> {
+        const STEPS: [(isize, isize, f32); 8] = [
+            (1, 0, 1.0),
+            (-1, 0, 1.0),
+            (0, 1, 1.0),
+            (0, -1, 1.0),
+            (1, 1, std::f32::consts::SQRT_2),
+            (1, -1, std::f32::consts::SQRT_2),
+            (-1, 1, std::f32::consts::SQRT_2),
+            (-1, -1, std::f32::consts::SQRT_2),
+        ];
         let half = (len * CORRIDOR_FRACTION).clamp(CORRIDOR_MIN_PX, CORRIDOR_MAX_PX);
         let pix = |p: [f64; 2]| {
             (
@@ -235,16 +245,6 @@ impl EdgeMap {
         best[start] = 0.0;
         // Non-negative f32s order the same as their bits.
         heap.push(Reverse((0f32.to_bits(), start as u32)));
-        const STEPS: [(isize, isize, f32); 8] = [
-            (1, 0, 1.0),
-            (-1, 0, 1.0),
-            (0, 1, 1.0),
-            (0, -1, 1.0),
-            (1, 1, std::f32::consts::SQRT_2),
-            (1, -1, std::f32::consts::SQRT_2),
-            (-1, 1, std::f32::consts::SQRT_2),
-            (-1, -1, std::f32::consts::SQRT_2),
-        ];
         while let Some(Reverse((d, i))) = heap.pop() {
             let (d, i) = (f32::from_bits(d), i as usize);
             if d > best[i] {
@@ -323,7 +323,7 @@ fn crack_strength(g: &[f32], w: usize, h: usize) -> Vec<f32> {
                 let dxy = (at(x + 1, y + 1) - at(x + 1, y - 1) - at(x - 1, y + 1)
                     + at(x - 1, y - 1))
                     / 4.0;
-                let mid = (dxx + dyy) / 2.0;
+                let mid = f32::midpoint(dxx, dyy);
                 let r = (((dxx - dyy) / 2.0).powi(2) + dxy * dxy).sqrt();
                 let (big, small) = (mid + r, mid - r);
                 // Beside a step from dark to light rock the curvature looks like a
@@ -422,7 +422,7 @@ fn percentile(v: &[f32], q: f64) -> f32 {
     }
     let mut s = v.to_vec();
     let k = ((s.len() - 1) as f64 * q).round() as usize;
-    let (_, x, _) = s.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
+    let (_, x, _) = s.select_nth_unstable_by(k, f32::total_cmp);
     x.max(1e-3)
 }
 
@@ -505,9 +505,9 @@ mod tests {
 
     fn with_crack(mut img: GrayImage) -> GrayImage {
         for y in 0..img.height() {
-            let cx = crack_x(y as f64 + 0.5);
+            let cx = crack_x(f64::from(y) + 0.5);
             for x in 0..img.width() {
-                let d = (x as f64 + 0.5 - cx).abs();
+                let d = (f64::from(x) + 0.5 - cx).abs();
                 if d <= 2.0 {
                     img.put_pixel(x, y, Luma([35]));
                 }
@@ -526,7 +526,7 @@ mod tests {
         let mut worst: f64 = 0.0;
         for s in t.points.windows(2) {
             for k in 0..=20 {
-                let f = k as f64 / 20.0;
+                let f = f64::from(k) / 20.0;
                 let x = (s[0][0] + f * (s[1][0] - s[0][0])) * w;
                 let y = (s[0][1] + f * (s[1][1] - s[0][1])) * h;
                 // Distance to the crack, approximated by horizontal distance on a
@@ -541,7 +541,7 @@ mod tests {
     fn a_segment_follows_a_wavy_crack_between_two_taps() {
         let (w, h) = (400u32, 400u32);
         let map = EdgeMap::from_image(&DynamicImage::ImageLuma8(with_crack(rock(w, h, 7))));
-        let (wf, hf) = (w as f64, h as f64);
+        let (wf, hf) = (f64::from(w), f64::from(h));
         let from = norm([crack_x(20.0), 20.0], wf, hf);
         let to = norm([crack_x(380.0), 380.0], wf, hf);
         let t = map.trace(from, to);
@@ -570,7 +570,7 @@ mod tests {
     fn taps_a_little_off_the_crack_still_find_it() {
         let (w, h) = (400u32, 400u32);
         let map = EdgeMap::from_image(&DynamicImage::ImageLuma8(with_crack(rock(w, h, 3))));
-        let (wf, hf) = (w as f64, h as f64);
+        let (wf, hf) = (f64::from(w), f64::from(h));
         let from = norm([crack_x(40.0) + 5.0, 40.0], wf, hf);
         let to = norm([crack_x(330.0) - 5.0, 330.0], wf, hf);
         let t = map.trace(from, to);
@@ -629,7 +629,7 @@ mod tests {
         let edge = |y: f64| 150.0 + 30.0 * (y / 50.0).sin();
         let mut rng = XorShift(9);
         let img = GrayImage::from_fn(w, h, |x, y| {
-            let base = if (x as f64 + 0.5) < edge(y as f64 + 0.5) {
+            let base = if (f64::from(x) + 0.5) < edge(f64::from(y) + 0.5) {
                 60
             } else {
                 190
@@ -637,7 +637,7 @@ mod tests {
             Luma([base + rng.below(20) as u8])
         });
         let map = EdgeMap::from_image(&DynamicImage::ImageLuma8(img));
-        let (wf, hf) = (w as f64, h as f64);
+        let (wf, hf) = (f64::from(w), f64::from(h));
         let t = map.trace(
             norm([edge(10.0), 10.0], wf, hf),
             norm([edge(290.0), 290.0], wf, hf),
@@ -645,7 +645,7 @@ mod tests {
         assert!(t.followed, "{t:?}");
         for s in t.points.windows(2) {
             for k in 0..=10 {
-                let f = k as f64 / 10.0;
+                let f = f64::from(k) / 10.0;
                 let x = (s[0][0] + f * (s[1][0] - s[0][0])) * wf;
                 let y = (s[0][1] + f * (s[1][1] - s[0][1])) * hf;
                 assert!((x - edge(y)).abs() < 4.0, "{x:.0},{y:.0} off the edge");
@@ -707,7 +707,7 @@ mod tests {
     fn traced_points_never_repeat() {
         let map = EdgeMap::from_image(&DynamicImage::ImageLuma8(with_crack(rock(400, 400, 4))));
         for k in 0..8 {
-            let y0 = 10.0 + 40.0 * k as f64;
+            let y0 = 10.0 + 40.0 * f64::from(k);
             let t = map.trace(
                 [crack_x(y0) / 400.0, y0 / 400.0],
                 [crack_x(y0 + 45.0) / 400.0, (y0 + 45.0) / 400.0],
@@ -750,7 +750,7 @@ mod tests {
             vec![[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]
         );
         let zig: Vec<[f64; 2]> = (0..500)
-            .map(|i| [i as f64, if i % 2 == 0 { 0.0 } else { 9.0 }])
+            .map(|i| [f64::from(i), if i % 2 == 0 { 0.0 } else { 9.0 }])
             .collect();
         let s = simplify(&zig, 1.0, 10);
         assert!(s.len() <= 12, "{}", s.len());

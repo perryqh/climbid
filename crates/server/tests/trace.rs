@@ -22,7 +22,7 @@ fn crack_x(y: f64) -> f64 {
 fn sideways_crack_photo() -> Vec<u8> {
     let upright = GrayImage::from_fn(300, 400, |x, y| {
         let n = ((x * 7 + y * 13) % 11) as u8;
-        if (x as f64 + 0.5 - crack_x(y as f64 + 0.5)).abs() <= 2.0 {
+        if (f64::from(x) + 0.5 - crack_x(f64::from(y) + 0.5)).abs() <= 2.0 {
             Luma([30 + n])
         } else {
             Luma([125 + n])

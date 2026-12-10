@@ -24,6 +24,7 @@ use climbid_engine_topo::folder::Folder;
 use climbid_engine_topo::photo::PhotoFacts;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 /// `labels.json`: which references' rock each unannotated field photo shows.
@@ -151,7 +152,7 @@ pub fn run(
             path,
             Source::HeldOut,
             vec![r.id.as_str()],
-            same.iter().map(|s| s.to_string()).collect(),
+            same.iter().map(std::string::ToString::to_string).collect(),
         )?;
         if !same.is_empty() {
             let mut exclude = same.clone();
@@ -273,7 +274,7 @@ pub fn inlier_curve(report: &Report, thresholds: &[usize]) -> Vec<CurvePoint> {
                 }
                 if r.positive() {
                     c.pos_answered += 1;
-                    c.pos_right += r.expect.contains(&best.reference) as usize;
+                    c.pos_right += usize::from(r.expect.contains(&best.reference));
                 } else {
                     c.neg_answered += 1;
                 }
@@ -300,7 +301,8 @@ pub fn markdown(report: &Report) -> String {
     };
     let mut s = String::new();
     s += "# Identify: false matches\n\n";
-    s += &format!(
+    let _ = write!(
+        s,
         "{} references. {} queries: {} show reference rock, {} don't.\n\n",
         report.references,
         report.results.len(),
@@ -308,20 +310,23 @@ pub fn markdown(report: &Report) -> String {
         neg.len()
     );
     s += "## With the current rules\n\n";
-    s += &format!(
-        "- **Precision when answering:** {} ({} right of {} answers).\n",
+    let _ = writeln!(
+        s,
+        "- **Precision when answering:** {} ({} right of {} answers).",
         pct(all.right, all.answered()),
         all.right,
         all.answered()
     );
-    s += &format!(
-        "- **Answer rate on reference rock:** {} ({} of {}). A further {} said \"not sure\" with the right wall in the top 3.\n",
+    let _ = writeln!(
+        s,
+        "- **Answer rate on reference rock:** {} ({} of {}). A further {} said \"not sure\" with the right wall in the top 3.",
         pct(tp.answered(), tp.queries),
         tp.answered(),
         tp.queries,
         tp.unsure_right_in_top3
     );
-    s += &format!(
+    let _ = write!(
+        s,
         "- **False matches on other photos:** {} of {} ({} said \"not sure\", {} no match).\n\n",
         tn.wrong, tn.queries, tn.unsure, tn.declined
     );
@@ -346,7 +351,8 @@ pub fn markdown(report: &Report) -> String {
         }
     }
     let (n, max_inl, max_spread, max_ratio) = chance_ceiling(report);
-    s += &format!(
+    let _ = write!(
+        s,
         "\n## How strong chance agreement gets\n\nAcross {n} query and reference pairs that show different rock, the most photo-wide inliers was **{max_inl}** (a match needs {}), the widest spread {max_spread:.2} (a match needs {:.2}) and the highest inlier ratio {max_ratio:.2} (among pairs with 50 or more tentative matches; a match or \"not sure\" needs {:.2}). A pair counts once even when its query ran twice.\n",
         Params::default().min_global,
         Params::default().min_spread,
@@ -357,8 +363,9 @@ pub fn markdown(report: &Report) -> String {
     s += "| Min inliers | Positives answered | Precision on positives | Negatives answered |\n";
     s += "| --- | --- | --- | --- |\n";
     for c in inlier_curve(report, &[10, 15, 20, 25, 30, 40, 60, 80, 120]) {
-        s += &format!(
-            "| {} | {} of {} | {} | {} of {} |\n",
+        let _ = writeln!(
+            s,
+            "| {} | {} of {} | {} | {} of {} |",
             c.min_inliers,
             c.pos_answered,
             pos.len(),
@@ -381,8 +388,9 @@ pub fn markdown(report: &Report) -> String {
             .find(|x| c.is_none_or(|b| x.area_uuid != b.area_uuid || x.area_uuid.is_none()))
             .map_or("-".into(), |x| x.inliers.to_string());
         let w = c.and_then(|c| c.warp);
-        s += &format!(
-            "| {} | {} | {} | {:?} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        let _ = writeln!(
+            s,
+            "| {} | {} | {} | {:?} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             short(&r.query),
             source_name(r.source),
             if r.expect.is_empty() {

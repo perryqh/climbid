@@ -1,6 +1,6 @@
 //! Compact descriptor storage and fast mutual-nearest-neighbour matching.
 //!
-//! Each XFeat descriptor is 64 floats, L2-normalized. The index used to keep each one
+//! Each `XFeat` descriptor is 64 floats, L2-normalized. The index used to keep each one
 //! in its own `Vec<f32>` (about 280 bytes with the allocation header), so memory grew
 //! by about 1.2 MB per reference photo. Here one photo's descriptors sit in one flat
 //! array of `i8`, one byte per value, with one `f32` scale per descriptor: 68 bytes
@@ -63,7 +63,7 @@ impl Descriptors {
     pub fn row(&self, i: usize) -> [f32; DIM] {
         let s = self.scale[i];
         let q = &self.q[i * DIM..(i + 1) * DIM];
-        std::array::from_fn(|k| q[k] as f32 * s)
+        std::array::from_fn(|k| f32::from(q[k]) * s)
     }
 
     /// Keeps descriptor `i` where `keep[i]` is true.
@@ -94,7 +94,11 @@ impl Descriptors {
         out.reserve((end - start) * DIM);
         for i in start..end {
             let s = self.scale[i];
-            out.extend(self.q[i * DIM..(i + 1) * DIM].iter().map(|&v| v as f32 * s));
+            out.extend(
+                self.q[i * DIM..(i + 1) * DIM]
+                    .iter()
+                    .map(|&v| f32::from(v) * s),
+            );
         }
     }
 
@@ -180,6 +184,8 @@ pub fn mutual_nearest(
 /// Index and value of the largest score, the first one on ties; `(usize::MAX, f32::MIN)`
 /// when `scores` is empty or holds nothing above `f32::MIN`. Finds the maximum in 16
 /// independent lanes (which vectorizes), then its first position.
+// Exact on purpose: finds the lane holding the max we just took from it.
+#[allow(clippy::float_cmp)]
 fn first_max(scores: &[f32]) -> (usize, f32) {
     const LANES: usize = 16;
     let mut lanes = [f32::MIN; LANES];
@@ -232,7 +238,7 @@ mod tests {
     }
 
     fn quantize(r: &[Vec<f32>]) -> Descriptors {
-        Descriptors::from_rows(r.iter().map(|v| v.as_slice()))
+        Descriptors::from_rows(r.iter().map(std::vec::Vec::as_slice))
     }
 
     /// The old scalar loop, kept as the reference the fast path must agree with.
@@ -324,6 +330,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // `min` is one of the literals it loops over
     fn agrees_with_the_scalar_loop() {
         // Noisy copies of a's rows in b, shuffled, plus unrelated rows: some pairs
         // land above the threshold, some below, some lose to a closer rival.
@@ -416,8 +423,10 @@ mod tests {
         }
         let e = Descriptors::default();
         let d = quantize(&rows(5, 9));
-        assert!(mutual_nearest(&e, &d, 0.5).is_empty());
-        assert!(mutual_nearest(&d, &e, 0.5).is_empty());
+        let left = mutual_nearest(&e, &d, 0.5);
+        assert!(left.is_empty(), "{left:?}");
+        let left = mutual_nearest(&d, &e, 0.5);
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(count_close(&e, 10, &d, 0.5), 0);
         assert_eq!(count_close(&d, 10, &e, 0.5), 0);
     }

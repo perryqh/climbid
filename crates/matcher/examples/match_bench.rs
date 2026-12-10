@@ -43,7 +43,10 @@ fn main() -> anyhow::Result<()> {
             }));
         }
     }
-    eprintln!("match: {:.1} ms/pair ({n} pairs)", tm * 1000.0 / n as f64);
+    eprintln!(
+        "match: {:.1} ms/pair ({n} pairs)",
+        tm * 1000.0 / f64::from(n)
+    );
     std::fs::write(&args[2], serde_json::to_string_pretty(&rows)?)?;
     Ok(())
 }

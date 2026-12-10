@@ -18,7 +18,10 @@ pub fn accounts(crag_areas: &[&str]) -> Accounts {
         climbid_engine_store::accounts::Role::CragAdmin,
     )
     .unwrap();
-    let areas: Vec<String> = crag_areas.iter().map(|x| x.to_string()).collect();
+    let areas: Vec<String> = crag_areas
+        .iter()
+        .map(std::string::ToString::to_string)
+        .collect();
     a.set_areas(a.by(PERRY), CRAG, &areas).unwrap();
     a
 }

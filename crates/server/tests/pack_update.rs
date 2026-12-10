@@ -67,10 +67,7 @@ fn pack_dropping_a_tagged_climb() -> Vec<u8> {
 }
 
 fn sha(b: &[u8]) -> String {
-    Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    climbid_engine_topo::photo::hex(&Sha256::digest(b))
 }
 
 // ---- A stand-in for GitHub ----
@@ -259,7 +256,9 @@ async fn fixture_with(o: Opts) -> Fixture {
     let desk = State::load(
         &photos,
         &dir.path().join("annotations.db"),
-        Some(&pack).filter(|p| p.exists()).map(|p| p.as_path()),
+        Some(&pack)
+            .filter(|p| p.exists())
+            .map(std::path::PathBuf::as_path),
     )
     .unwrap();
     let mut up = PackUpdates::new(pack.clone(), gh.url(), PACK_ID.into()).unwrap();
@@ -433,9 +432,14 @@ async fn a_dry_run_compares_without_installing() {
 fn no_leftovers(pack: &Path) -> bool {
     std::fs::read_dir(pack.parent().unwrap())
         .unwrap()
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .all(|n| !n.contains("download") && !n.ends_with(".tmp"))
+        .all(|n| {
+            !n.contains("download")
+                && !std::path::Path::new(&n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        })
 }
 
 #[tokio::test]

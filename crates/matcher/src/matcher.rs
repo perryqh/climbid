@@ -1,4 +1,4 @@
-//! One photo's XFeat features, cached by photo hash, and matching two photos.
+//! One photo's `XFeat` features, cached by photo hash, and matching two photos.
 
 use crate::descriptors::{self, Descriptors};
 use crate::features::{self, Match, load_upright};
@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use image::DynamicImage;
 use std::path::Path;
 
-/// One photo, upright at working size, with its XFeat features (CVPR 2024), stored
+/// One photo, upright at working size, with its `XFeat` features (CVPR 2024), stored
 /// flat: positions, scores and descriptors in parallel arrays, best score first.
 #[derive(Clone)]
 pub struct Extracted {
@@ -91,7 +91,7 @@ impl Extracted {
     /// Position of feature `i`, as fractions of the image.
     pub fn point(&self, i: usize) -> [f64; 2] {
         let [x, y] = self.points[i];
-        [x as f64, y as f64]
+        [f64::from(x), f64::from(y)]
     }
 
     pub fn descriptors(&self) -> &Descriptors {
@@ -209,7 +209,7 @@ mod tests {
         assert!(decode(b"nope").is_none());
     }
 
-    /// Photo-wide RANSAC fit over XFeat matches, with points in pixels of an 800 x 600 image.
+    /// Photo-wide RANSAC fit over `XFeat` matches, with points in pixels of an 800 x 600 image.
     fn fit(a: &Extracted, b: &Extracted, px_thresh: f64) -> Option<crate::homography::RansacFit> {
         let px = |p: [f64; 2]| [p[0] * 800.0, p[1] * 600.0];
         let pairs: Vec<_> = match_pair(a, b)

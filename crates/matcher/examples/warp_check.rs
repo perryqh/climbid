@@ -11,7 +11,7 @@ use nalgebra::Matrix3;
 fn main() -> anyhow::Result<()> {
     let path = std::env::args().nth(1).expect("photo path");
     let a = load_upright(std::path::Path::new(&path))?;
-    let (w, h) = (a.width() as f64, a.height() as f64);
+    let (w, h) = (f64::from(a.width()), f64::from(a.height()));
     for (name, m) in [
         (
             "step left, 10% closer",
@@ -34,8 +34,8 @@ fn main() -> anyhow::Result<()> {
             Border::Constant(image::Rgb([0, 0, 0])),
         );
         for px in b.pixels_mut() {
-            for c in px.0.iter_mut() {
-                *c = ((*c as f32) * 0.8 + 20.0) as u8; // different light
+            for c in &mut px.0 {
+                *c = (f32::from(*c) * 0.8 + 20.0) as u8; // different light
             }
         }
         let b = DynamicImage::ImageRgb8(b);

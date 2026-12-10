@@ -11,10 +11,10 @@
 //!   that already have a desk photo to draw them on, each linking to the desk
 //!   open on that photo with the climb picked. Regular users get a link to ask
 //!   to become a crag admin instead: drawing stays with crag admins, since
-//!   ClimbID is not a community site (docs/GOALS.md).
+//!   `ClimbID` is not a community site (docs/GOALS.md).
 //!
 //! This is not a map for planning a day out (see docs/GOALS.md): it lists only
-//! crags ClimbID already has photos for, and shows walls as dots on a plain
+//! crags `ClimbID` already has photos for, and shows walls as dots on a plain
 //! plot with no basemap. Where the climber stood (from the identify link) never
 //! reaches the server: the page reads it from the URL fragment and measures
 //! distances in the browser.
@@ -139,7 +139,7 @@ pub struct Wall {
     pub photos: usize,
     /// Of those, the ones identify matches against (with lines).
     pub references: usize,
-    /// Climbs OpenBeta lists on this wall.
+    /// Climbs `OpenBeta` lists on this wall.
     pub climbs: usize,
     /// Of those, the ones with a line on some reference photo.
     pub climbs_with_lines: usize,
@@ -198,7 +198,7 @@ impl Viewer {
 /// - `photos`: every desk photo with its area.
 /// - `references`: the live index: photos with lines.
 ///
-/// A wall is an area OpenBeta lists climbs on directly. The walls listed are
+/// A wall is an area `OpenBeta` lists climbs on directly. The walls listed are
 /// those of every crag (a wall's parent) holding a photo, a reference, or a
 /// climb drawn on one, plus a crag admin's own crags.
 pub fn compute(
@@ -365,7 +365,7 @@ pub fn compute(
 /// (in `walls` order) and left to right, up to [`MAX_HELP`].
 ///
 /// `photos` are the desk photos the viewer can edit. Crag admins only: this
-/// is how they share out drawing, not something regular users see (ClimbID
+/// is how they share out drawing, not something regular users see (`ClimbID`
 /// is not a community site; see docs/GOALS.md).
 pub fn help_queue(walls: &mut [Wall], photos: &[Drawable]) -> Vec<HelpItem> {
     let mut newest: Vec<&Drawable> = photos.iter().collect();
@@ -443,7 +443,10 @@ async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
         };
         let photos = desk.photo_areas();
         let references: Vec<Reference> = {
-            let ix = st2.index.read().unwrap_or_else(|e| e.into_inner());
+            let ix = st2
+                .index
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             ix.references
                 .iter()
                 .map(|r| Reference::of(&r.id, &r.sidecar))
@@ -478,7 +481,10 @@ mod tests {
         Reference {
             id: id.into(),
             area: area.map(str::to_string),
-            climbs: climbs.iter().map(|c| c.to_string()).collect(),
+            climbs: climbs
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
         }
     }
 
@@ -502,7 +508,9 @@ mod tests {
 
     fn crag_admin(areas: &[&str]) -> Viewer {
         Viewer {
-            crags: Some(Crags::Within(areas.iter().map(|a| a.to_string()).collect())),
+            crags: Some(Crags::Within(
+                areas.iter().map(std::string::ToString::to_string).collect(),
+            )),
             super_admin: false,
         }
     }
@@ -562,7 +570,7 @@ mod tests {
     #[test]
     fn nothing_on_the_desk_lists_nothing() {
         let out = compute(&pack(), &[], &[], &regular());
-        assert!(out.walls.is_empty());
+        assert!(out.walls.is_empty(), "{:?}", out.walls);
         assert_eq!(out.totals, Totals::default());
         assert_eq!(out.unplaced, None, "only super admins see unplaced photos");
     }
@@ -709,7 +717,8 @@ mod tests {
             .collect();
         assert_eq!(missing, vec![FAR_CLIMB]);
         // A regular user sees none of it.
-        assert!(compute(&p, &[], &[], &regular()).walls.is_empty());
+        let left = compute(&p, &[], &[], &regular()).walls;
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

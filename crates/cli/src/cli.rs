@@ -19,7 +19,7 @@ pub enum Command {
     /// Validate every sidecar in the annotations.
     Check(CheckArgs),
     /// Serve the web app and the identify API (POST /v1/identify, for scripts). API keys
-    /// come from CLIMBID_ENGINE_API_KEYS (comma-separated) or --api-keys-file.
+    /// come from `CLIMBID_ENGINE_API_KEYS` (comma-separated) or --api-keys-file.
     Serve(ServeArgs),
     /// List or end sign-in sessions. Safe to run while `serve` is running.
     Sessions {
@@ -94,9 +94,9 @@ pub enum SessionsAction {
 pub enum UsersAction {
     /// Everyone invited, with their role.
     List,
-    /// Invite an email, or change its role: super_admin, crag_admin or regular.
+    /// Invite an email, or change its role: `super_admin`, `crag_admin` or regular.
     Set { email: String, role: accounts::Role },
-    /// Set the crags a crag admin may change: OpenBeta area ids, or `*` for all.
+    /// Set the crags a crag admin may change: `OpenBeta` area ids, or `*` for all.
     /// No ids: none.
     Crags { email: String, areas: Vec<String> },
     /// Remove an email: it can't sign in, and its sessions end.
@@ -147,12 +147,12 @@ pub struct ServeArgs {
     #[arg(long)]
     pub api_keys_file: Option<PathBuf>,
     /// File of keys for batch jobs (the nightly rock pieces), one per
-    /// line; also CLIMBID_ENGINE_BATCH_KEYS (comma-separated). They open only
+    /// line; also `CLIMBID_ENGINE_BATCH_KEYS` (comma-separated). They open only
     /// /v1/batch/..., which reads reference photos. Skipped with a note if the
     /// file doesn't exist (deploy/setup-batch-key.sh makes it).
     #[arg(long)]
     pub batch_keys_file: Option<PathBuf>,
-    /// Where to keep photos whose request opted in (keep_photo=true), with a consent
+    /// Where to keep photos whose request opted in (`keep_photo=true`), with a consent
     /// record each. Without it no photo is ever written.
     #[arg(long)]
     pub keep_dir: Option<PathBuf>,
@@ -173,7 +173,7 @@ pub struct ServeArgs {
     /// super admin, these become super admins instead.
     #[arg(long)]
     pub editors: Option<PathBuf>,
-    /// Origin the web app is served from, e.g. https://climbid.app (repeat for
+    /// Origin the web app is served from, e.g. <https://climbid.app> (repeat for
     /// more). Turns on the web pages; needs Google sign-in.
     #[arg(long)]
     pub web_origin: Vec<String>,
@@ -196,7 +196,7 @@ pub struct ServeArgs {
     /// a field export. Read alongside --photos. Ignored without the web app.
     #[arg(long)]
     pub captures: Option<PathBuf>,
-    /// File holding a Resend API key (https://resend.com). Turns on "Email me a
+    /// File holding a Resend API key (<https://resend.com>). Turns on "Email me a
     /// sign-in link" on the web sign-in pages; needs the web app.
     #[arg(long)]
     pub mail_api_key_file: Option<PathBuf>,

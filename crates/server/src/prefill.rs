@@ -75,7 +75,10 @@ fn prefill_now(st: &Server, id: &str) -> anyhow::Result<Vec<Guess>> {
         !set.contains(&l.climb_uuid)
     };
     let found = {
-        let ix = st.index.read().unwrap_or_else(|e| e.into_inner());
+        let ix = st
+            .index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guesses(&ix, &query, gps, &[id], st.radius_m, &st.params, &use_line)
     };
     if found.is_empty() {

@@ -267,7 +267,7 @@ pub(crate) fn build(st: &Server, now: i64) -> Result<HealthOut> {
     let references = st
         .index
         .read()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .references
         .len();
     Ok(HealthOut {

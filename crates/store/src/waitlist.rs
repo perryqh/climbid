@@ -108,6 +108,7 @@ impl From<rusqlite::Error> for ApproveError {
 }
 
 /// Who is asking to be a crag admin.
+#[derive(Clone, Copy)]
 pub enum Asker<'a> {
     /// A signed-in regular user.
     Member(&'a str),
@@ -479,7 +480,8 @@ mod tests {
                 .unwrap(),
             None
         );
-        assert!(a.waitlist().unwrap().is_empty());
+        let left = a.waitlist().unwrap();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -619,7 +621,8 @@ mod tests {
         a.set_role(a.by(PERRY), "gone@example.com", Role::Regular)
             .unwrap();
         a.remove_user(a.by(PERRY), "gone@example.com").unwrap();
-        assert!(a.waitlist().unwrap().is_empty());
+        let left = a.waitlist().unwrap();
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(
             a.approve(a.by(PERRY), "gone@example.com", Role::Regular),
             Err(ApproveError::Removed)

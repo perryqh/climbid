@@ -19,11 +19,11 @@ pub struct Climb {
     pub left_right_index: Option<i64>,
 }
 
-/// OpenBeta's `left_right_index` when it doesn't know where a climb sits.
+/// `OpenBeta`'s `left_right_index` when it doesn't know where a climb sits.
 pub const UNKNOWN_LEFT_RIGHT: i64 = 999_999;
 
 impl Climb {
-    /// Where the climb sits left to right among its area's climbs, when OpenBeta
+    /// Where the climb sits left to right among its area's climbs, when `OpenBeta`
     /// knows: `None` for a missing index, a negative one, or [`UNKNOWN_LEFT_RIGHT`].
     pub fn known_left_right(&self) -> Option<i64> {
         self.left_right_index
@@ -343,7 +343,7 @@ pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u
             std::fs::read_to_string(&m).with_context(|| format!("reading {}", m.display()))?;
         let v: serde_json::Value =
             serde_json::from_str(&text).with_context(|| format!("parsing {}", m.display()))?;
-        if let Some(n) = v.get("schema_version").and_then(|n| n.as_u64()) {
+        if let Some(n) = v.get("schema_version").and_then(serde_json::Value::as_u64) {
             return Ok(Some(u32::try_from(n).unwrap_or(u32::MAX)));
         }
     }
@@ -519,7 +519,7 @@ mod tests {
         let n: Vec<_> = p
             .neighbours(FLATIRON, None, 10)
             .iter()
-            .map(|(a, d)| (a.name.as_str(), d.map(|d| d.round())))
+            .map(|(a, d)| (a.name.as_str(), d.map(f64::round)))
             .collect();
         // Empty Wall has no climbs, so it isn't offered.
         assert_eq!(n[0].0, "05: Pedestal Buttress");
@@ -529,7 +529,8 @@ mod tests {
         // From a photo taken right under Far Wall, it comes first.
         let n = p.neighbours(PEDESTAL, Some([43.4170, -89.7050]), 1);
         assert_eq!(n[0].0.name, "12: Far Wall");
-        assert!(p.neighbours(PARK, None, 10).is_empty());
+        let left = p.neighbours(PARK, None, 10);
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(p.parent_or_self(FLATIRON), PARK);
         assert_eq!(p.parent_or_self(PARK), PARK);
     }
@@ -545,6 +546,7 @@ mod tests {
     fn search_ignores_case() {
         let p = Pack::from_connection(&connection()).unwrap();
         assert_eq!(p.search("flat", 10).len(), 2);
-        assert!(p.search("  ", 10).is_empty());
+        let left = p.search("  ", 10);
+        assert!(left.is_empty(), "{left:?}");
     }
 }

@@ -66,7 +66,11 @@ pub fn build(o: Opts) -> Router {
         None => s,
     };
     let s = if o.web {
-        let origins = o.origins.iter().map(|x| x.to_string()).collect();
+        let origins = o
+            .origins
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         let photos = o.keep_dir.as_ref().map(|k| k.join("reports"));
         let reports = climbid_engine_store::reports::Reports::open(&db, photos).unwrap();
         s.with_web(WebConfig::new(origins, CLIENT_ID.into()))

@@ -421,10 +421,10 @@ impl Accounts {
             "INSERT INTO users (email, role, updated_unix, updated_via) VALUES (?1, ?2, ?3, ?4)",
             params![email, role.as_str(), now, format!("invite link #{id}")],
         )?;
-        let user = tx.last_insert_rowid();
+        let user_id = tx.last_insert_rowid();
         tx.execute(
             "INSERT INTO invite_uses (invite_id, user_id, used_unix) VALUES (?1, ?2, ?3)",
-            params![id, user, now],
+            params![id, user_id, now],
         )?;
         tx.commit()?;
         Ok(Joining::Added(role))
@@ -713,7 +713,8 @@ mod tests {
                 "{n:?}"
             );
         }
-        assert!(a.invites().unwrap().is_empty());
+        let left = a.invites().unwrap();
+        assert!(left.is_empty(), "{left:?}");
         // A row that somehow says super admin still lets nobody in as one.
         let (inv, code) = a
             .create_invite(&a.person(PERRY), &new(Role::Regular, None, None))

@@ -25,10 +25,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 /// A session unused for this long ends; the app then signs in again.
-pub const SESSION_MAX_IDLE: Duration = Duration::from_secs(90 * 24 * 3600);
+pub const SESSION_MAX_IDLE: Duration = Duration::from_hours(2160);
 /// A session ends this long after sign-in however often it's used, so a stolen
 /// or forgotten one can't live forever. Signing in again takes a tap.
-pub const SESSION_MAX_AGE: Duration = Duration::from_secs(90 * 24 * 3600);
+pub const SESSION_MAX_AGE: Duration = Duration::from_hours(2160);
 /// A session's last use is written at most this often, not on every request.
 const TOUCH_EVERY_S: i64 = 3600;
 
@@ -110,7 +110,7 @@ pub const ALL_CRAGS: &str = "*";
 pub const MAX_CRAGS: usize = 200;
 
 /// Where someone may change the reference set: the photos whose area is one of
-/// these OpenBeta areas, or anywhere below one.
+/// these `OpenBeta` areas, or anywhere below one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Crags {
     /// Every crag, and photos with no area: super admins, and crag admins given
@@ -205,7 +205,7 @@ pub struct User {
     pub updated_by: String,
     /// Most recent use of any of their live sessions; None if never signed in.
     pub last_used_unix: Option<i64>,
-    /// The crags a crag admin may change: OpenBeta area uuids, or [`ALL_CRAGS`].
+    /// The crags a crag admin may change: `OpenBeta` area uuids, or [`ALL_CRAGS`].
     /// Kept across role changes; only crag admins use it.
     pub areas: Vec<String>,
 }
@@ -364,14 +364,16 @@ impl Accounts {
     #[cfg(any(test, feature = "testing"))]
     pub fn temp(allowed_emails: &[String], editor_emails: &[String]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let mut a = Self::open(
+        let a = Self::open(
             &dir.path().join("climbid.db"),
             allowed_emails,
             editor_emails,
         )
         .unwrap();
-        a._temp = Some(dir);
-        a
+        Self {
+            _temp: Some(dir),
+            ..a
+        }
     }
 
     /// What opening did with the config files.
@@ -380,12 +382,14 @@ impl Accounts {
     }
 
     /// Ends sessions unused for `max_idle` instead of [`SESSION_MAX_IDLE`].
+    #[must_use]
     pub fn with_max_idle(mut self, max_idle: Duration) -> Self {
         self.max_idle_s = max_idle.as_secs().min(i64::MAX as u64) as i64;
         self
     }
 
     /// Ends sessions `max_age` after sign-in instead of [`SESSION_MAX_AGE`].
+    #[must_use]
     pub fn with_max_age(mut self, max_age: Duration) -> Self {
         self.max_age_s = max_age.as_secs().min(i64::MAX as u64) as i64;
         self
@@ -401,7 +405,9 @@ impl Accounts {
     }
 
     pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+        self.db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Opens a session for a verified Google account, if it's invited.
@@ -463,10 +469,10 @@ impl Accounts {
     }
 
     fn who_at(&self, token: &str, now: i64) -> Option<Who> {
+        type Row = (String, String, i64, i64, Option<String>, UserId);
         let key = sha_hex(token);
         let conn = self.conn();
         // A retired row has no email: its sessions (there should be none) are no one's.
-        type Row = (String, String, i64, i64, Option<String>, UserId);
         let (sub, email, created, last_used, role, id): Row = conn
             .query_row(
                 "SELECT s.google_sub, u.email, s.created_unix, s.last_used_unix, u.role, u.id \
@@ -590,7 +596,7 @@ impl Accounts {
         Ok(email)
     }
 
-    /// Sets the crags `email` may change as a crag admin: OpenBeta area uuids, or
+    /// Sets the crags `email` may change as a crag admin: `OpenBeta` area uuids, or
     /// just [`ALL_CRAGS`]. The caller checks the uuids against the pack. Returns
     /// the email as stored and the crags, sorted.
     pub fn set_areas(
@@ -609,7 +615,7 @@ impl Accounts {
         if areas.len() > MAX_CRAGS
             || areas
                 .iter()
-                .any(|a| a.is_empty() || a.len() > 64 || a.chars().any(|c| c.is_control()))
+                .any(|a| a.is_empty() || a.len() > 64 || a.chars().any(char::is_control))
         {
             return Err(UsersError::BadAreas);
         }
@@ -923,10 +929,7 @@ fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> 
 }
 
 pub(crate) fn sha_hex(s: &str) -> String {
-    Sha256::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    climbid_engine_topo::photo::hex(&Sha256::digest(s.as_bytes()))
 }
 
 /// 32 random bytes from the OS, hex.
@@ -938,7 +941,7 @@ fn random_token() -> Result<String> {
 pub(crate) fn random_hex<const N: usize>() -> Result<String> {
     let mut b = [0u8; N];
     getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(climbid_engine_topo::photo::hex(&b))
 }
 
 #[cfg(test)]
@@ -952,6 +955,24 @@ mod tests {
             &["perry@example.com".into(), "uninvited@example.com".into()],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn random_hex_and_sha_hex_are_lowercase_hex_of_the_right_length() {
+        let a = random_hex::<8>().unwrap();
+        let b = random_hex::<8>().unwrap();
+        assert_eq!(a.len(), 16);
+        assert!(
+            a.bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "{a}"
+        );
+        assert_ne!(a, b, "two draws matched");
+        assert_eq!(random_hex::<32>().unwrap().len(), 64);
+        assert_eq!(
+            sha_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     fn claims(sub: &str, email: &str) -> GoogleClaims {
@@ -1340,7 +1361,8 @@ mod tests {
         // Kept in use, so only its age can end it.
         assert!(a.who_at(&old, T0 + 9 * DAY).is_some());
         assert_eq!(a.summaries_at(T0 + 9 * DAY).unwrap().len(), 1);
-        assert!(a.summaries_at(T0 + 11 * DAY).unwrap().is_empty());
+        let left = a.summaries_at(T0 + 11 * DAY).unwrap();
+        assert!(left.is_empty(), "{left:?}");
         a.sign_in_at(&claims("s", "perry@example.com"), T0 + 11 * DAY)
             .unwrap();
         let emails: Vec<String> = a
@@ -1356,7 +1378,7 @@ mod tests {
 
     #[test]
     fn use_is_written_at_most_hourly() {
-        let a = accounts().with_max_idle(Duration::from_secs(2 * 3600));
+        let a = accounts().with_max_idle(Duration::from_hours(2));
         let (t, _) = a.sign_in_at(&claims("s", "perry@example.com"), T0).unwrap();
         let last_used = || -> i64 {
             a.conn()
@@ -1540,7 +1562,7 @@ mod tests {
         );
         let many: Vec<String> = (0..=MAX_CRAGS).map(|i| format!("area-{i}")).collect();
         for bad in [
-            vec!["".to_string()],
+            vec![String::new()],
             vec!["x".repeat(65)],
             vec!["a\nb".into()],
             many,

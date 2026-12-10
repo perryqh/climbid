@@ -42,7 +42,7 @@ pub struct Suggestion {
     #[serde(serialize_with = "crate::accounts::email_or_deleted")]
     pub suggester: Person,
     pub request_id: String,
-    /// What identify answered: match, no_match or no_coverage.
+    /// What identify answered: match, `no_match` or `no_coverage`.
     pub answer: String,
     pub area_uuid: Option<String>,
     /// Filled from the pack when the server has one.
@@ -146,7 +146,9 @@ impl Suggestions {
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+        self.db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn keeps_photos(&self) -> bool {
@@ -619,7 +621,8 @@ mod tests {
         let s = open_with_people(&dir.path().join("s.db"), None);
         assert!(!s.keeps_photos());
         assert!(s.add(&suggestion("a"), &capture(), b"x").is_err());
-        assert!(s.list(true).unwrap().is_empty());
+        let left = s.list(true).unwrap();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
@@ -696,7 +699,8 @@ mod tests {
         assert!(s.photo("a").unwrap().is_some());
         assert!(s.pending("a").unwrap().is_some());
         // and it drops out of the waiting list.
-        assert!(s.list(false).unwrap().is_empty());
+        let left = s.list(false).unwrap();
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(s.list(true).unwrap()[0].state, "applying");
 
         // Applying failed: back to waiting, photo kept, anyone may decide.

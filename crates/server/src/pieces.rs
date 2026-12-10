@@ -2,7 +2,7 @@
 //! each with a guess of rock or not, so the desk can build the photo's rock mask
 //! from a few taps instead of drawing it.
 //!
-//! The model (MobileSAM) is too heavy for the Droplet. It runs as a nightly batch
+//! The model (`MobileSAM`) is too heavy for the Droplet. It runs as a nightly batch
 //! on GitHub Actions (`scripts/rock_pieces/`, workflow `rock-pieces.yml`), which
 //! asks this server for photos that have no pieces yet and sends their pieces
 //! back, with a batch key:
@@ -132,11 +132,11 @@ pub fn mask_from(width: u32, height: u32, pieces: &[Piece], rock: &[bool]) -> Op
     let (gw, gh) = if width >= height {
         (
             GRID,
-            ((GRID as f64 * height as f64 / width as f64).round() as usize).max(2),
+            ((GRID as f64 * f64::from(height) / f64::from(width)).round() as usize).max(2),
         )
     } else {
         (
-            ((GRID as f64 * width as f64 / height as f64).round() as usize).max(2),
+            ((GRID as f64 * f64::from(width) / f64::from(height)).round() as usize).max(2),
             GRID,
         )
     };
@@ -730,7 +730,7 @@ mod tests {
         // A comb: many teeth along the top edge.
         let mut ring = vec![[0.05, 0.95]];
         for k in 0..60 {
-            let x = 0.05 + k as f64 * 0.015;
+            let x = 0.05 + f64::from(k) * 0.015;
             ring.push([x, 0.3]);
             ring.push([x + 0.0075, 0.1]);
         }
@@ -789,8 +789,8 @@ mod tests {
 
     #[test]
     fn checks_refuse_bad_pieces_with_a_reason() {
-        assert_eq!(ok_in().check(), Ok(()));
         type Breaks = Box<dyn Fn(&mut PiecesIn)>;
+        assert_eq!(ok_in().check(), Ok(()));
         let cases: Vec<(&str, Breaks)> = vec![
             ("model", Box::new(|p| p.model = " ".into())),
             ("model", Box::new(|p| p.model = "x".repeat(81))),

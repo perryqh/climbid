@@ -311,7 +311,7 @@ async fn assets_have_their_types() {
         if !ty.starts_with("image/") {
             assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{path}");
         }
-        assert!(!body.is_empty());
+        assert!(!body.is_empty(), "empty body");
     }
 }
 
@@ -636,7 +636,10 @@ async fn web_identify_finds_the_wall_and_its_lines() {
     assert_fits("IdentifyResponse", &v);
     assert_eq!(v["status"], "match");
     assert_eq!(v["area_uuid"], AREA);
-    assert!(!v["climbs"].as_array().unwrap().is_empty());
+    assert!(
+        !v["climbs"].as_array().unwrap().is_empty(),
+        "no climbs: {v}"
+    );
     assert_eq!(v["photo_kept"], false);
 }
 
@@ -899,12 +902,12 @@ async fn web_identify_takes_only_the_cookie_and_the_api_only_the_bearer() {
 
 #[tokio::test]
 async fn web_identify_refuses_bad_uploads() {
+    type Case = (Option<Vec<u8>>, Vec<(&'static str, &'static str)>);
     let app = build(Opts {
         references: true,
         ..Default::default()
     });
     let c = signed_in(&app, PERRY).await;
-    type Case = (Option<Vec<u8>>, Vec<(&'static str, &'static str)>);
     let cases: Vec<Case> = vec![
         (None, vec![]),                                       // no photo
         (Some(b"not a jpeg".to_vec()), vec![]),               // not a JPEG
@@ -1001,7 +1004,7 @@ async fn web_identify_counts_against_the_account_rate_limit() {
 // ---- Desk ----
 
 struct Desk {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     server: Arc<Server>,
     app: Router,
     photos: PathBuf,
@@ -1083,7 +1086,7 @@ fn desk_server_full(
         annotations,
         captures,
         cache,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -1321,7 +1324,8 @@ async fn desk_save_needs_an_editor_and_our_origin() {
 async fn desk_save_updates_identify_and_keeps_history() {
     let d = desk_server(true);
     let perry = signed_in(&d.app, PERRY).await;
-    assert!(index_lines(&d.server).is_empty());
+    let left = index_lines(&d.server);
+    assert!(left.is_empty(), "{left:?}");
 
     // Draw a line: the photo becomes a reference and identify finds it.
     let body = sidecar_with_line(&d, &perry, "Left Crack").await;
@@ -1375,7 +1379,8 @@ async fn an_invalid_desk_save_changes_nothing() {
         "wall"
     ));
     climbid_engine_server::testing::settled(&d.server).await;
-    assert!(index_lines(&d.server).is_empty());
+    let left = index_lines(&d.server);
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
@@ -1450,7 +1455,8 @@ async fn capture_starts_need_an_editor_and_our_origin() {
         serde_json::json!(["local:left-crack"])
     );
     climbid_engine_server::testing::settled(&d.server).await;
-    assert!(index_lines(&d.server).is_empty());
+    let left = index_lines(&d.server);
+    assert!(left.is_empty(), "{left:?}");
 }
 
 // ---- Naming, deleting and restoring desk photos ----
@@ -2196,6 +2202,7 @@ async fn capture_is_for_editors_from_our_origin() {
 
 #[tokio::test]
 async fn capture_refuses_bad_uploads_and_writes_nothing() {
+    type Case = (&'static str, Option<Vec<u8>>, Vec<(&'static str, String)>);
     let d = desk_server_with(true, true);
     let c = signed_in(&d.app, PERRY).await;
     let now = now_ms();
@@ -2211,7 +2218,6 @@ async fn capture_refuses_bad_uploads_and_writes_nothing() {
         fs
     };
     let good = Some(jpeg(21));
-    type Case = (&'static str, Option<Vec<u8>>, Vec<(&'static str, String)>);
     let cases: Vec<Case> = vec![
         ("no photo", None, capture_fields(now)),
         ("not a jpeg", Some(b"GIF89a".to_vec()), capture_fields(now)),
@@ -2275,7 +2281,8 @@ async fn capture_refuses_bad_uploads_and_writes_nothing() {
         assert_eq!(s, StatusCode::BAD_REQUEST, "{what}: {body}");
         assert_eq!(json(&body)["error"]["code"], "bad_request", "{what}");
     }
-    assert!(captured(&d).is_empty());
+    let left = captured(&d);
+    assert!(left.is_empty(), "{left:?}");
     let files = std::fs::read_dir(d.captures.join("photos"))
         .unwrap()
         .count();
@@ -2857,7 +2864,7 @@ fn suggest_server_over(keep: bool, files: &[(&str, u64)]) -> (Desk, PathBuf) {
 
 fn suggest_server_full(keep: bool, files: &[(&str, u64)], pack: bool) -> (Desk, PathBuf) {
     let Desk {
-        _dir,
+        dir,
         server,
         app,
         photos,
@@ -2865,7 +2872,7 @@ fn suggest_server_full(keep: bool, files: &[(&str, u64)], pack: bool) -> (Desk, 
         captures,
         cache,
     } = desk_server_full(true, true, files, pack);
-    let kept = _dir.path().join("kept").join("suggestions");
+    let kept = dir.path().join("kept").join("suggestions");
     let s = climbid_engine_store::suggestions::Suggestions::open(
         &annotations,
         keep.then(|| kept.clone()),
@@ -2889,7 +2896,7 @@ fn suggest_server_full(keep: bool, files: &[(&str, u64)], pack: bool) -> (Desk, 
         annotations,
         captures,
         cache,
-        _dir,
+        dir,
     };
     (d, kept)
 }
@@ -2953,7 +2960,7 @@ fn suggest_req_with(
 }
 
 fn files_in(dir: &Path) -> usize {
-    std::fs::read_dir(dir).map_or(0, |d| d.count())
+    std::fs::read_dir(dir).map_or(0, std::iter::Iterator::count)
 }
 
 #[tokio::test]
@@ -2997,7 +3004,7 @@ async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
 /// Rebuilds `d` around the same folders with `storage`'s free-space floor.
 fn with_storage(d: Desk, storage: climbid_engine_store::storage::Storage) -> Desk {
     let Desk {
-        _dir,
+        dir,
         server,
         app,
         photos,
@@ -3016,7 +3023,7 @@ fn with_storage(d: Desk, storage: climbid_engine_store::storage::Storage) -> Des
         annotations,
         captures,
         cache,
-        _dir,
+        dir,
     }
 }
 
@@ -3117,9 +3124,9 @@ async fn suggestions_and_captures_are_refused_when_the_disk_is_nearly_full() {
 async fn delete_my_data_removes_a_climbers_photos_and_name_and_signs_them_out() {
     let (d, kept) = suggest_server(true);
     // Reports that keep shared photos, next to the suggestions.
-    let report_photos = d._dir.path().join("kept").join("reports");
+    let report_photos = d.dir.path().join("kept").join("reports");
     let Desk {
-        _dir,
+        dir,
         server,
         app,
         photos,
@@ -3147,7 +3154,7 @@ async fn delete_my_data_removes_a_climbers_photos_and_name_and_signs_them_out() 
         annotations,
         captures,
         cache,
-        _dir,
+        dir,
     };
 
     let phone = signed_in(&d.app, FRIEND).await;
@@ -3417,7 +3424,7 @@ async fn an_admin_who_deletes_their_data_is_unnamed_everywhere_and_keeps_their_c
     assert_eq!(s, StatusCode::OK, "{body}");
     // What they approved and deleted stays, and names nobody.
     let origins = store.origins_of_photo(&id).unwrap();
-    assert!(!origins.is_empty());
+    assert!(!origins.is_empty(), "no origins");
     assert!(
         origins
             .iter()
@@ -3539,7 +3546,8 @@ async fn a_climbers_lines_wait_for_review_and_join_identify_once_approved() {
     assert_eq!(files_in(&kept), 1);
     // Pending: not on the desk, not in identify.
     assert!(!desk_photo_ids(&d, &crag).await.contains(&id));
-    assert!(index_lines(&d.server).is_empty());
+    let left = index_lines(&d.server);
+    assert!(left.is_empty(), "{left:?}");
 
     // Only editors review.
     let (s, _, _) = send(&d.app, get("/web/suggestions", Some(&friend))).await;
@@ -4031,7 +4039,8 @@ async fn a_rejected_suggestions_photo_is_deleted() {
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert!(index_lines(&d.server).is_empty());
+    let left = index_lines(&d.server);
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
@@ -4385,7 +4394,7 @@ fn crag_admin_of(server: &Server, email: &str, areas: &[&str]) {
         climbid_engine_store::accounts::Role::CragAdmin,
     )
     .unwrap();
-    let areas: Vec<String> = areas.iter().map(|a| a.to_string()).collect();
+    let areas: Vec<String> = areas.iter().map(std::string::ToString::to_string).collect();
     a.set_areas(a.by(PERRY), email, &areas).unwrap();
 }
 
@@ -4417,6 +4426,7 @@ fn capture_at(
 
 #[tokio::test]
 async fn a_crag_admin_adds_reference_photos_to_their_crags_only() {
+    type Case<'a> = (&'a str, &'a str, Vec<(&'static str, String)>, StatusCode);
     use climbid_engine_topo::pack::testing as pk;
     let d = desk_server_full(true, true, &[("wall", 7)], true);
     crag_admin_of(&d.server, EAST, &[pk::PARK]);
@@ -4427,7 +4437,6 @@ async fn a_crag_admin_adds_reference_photos_to_their_crags_only() {
     let t = now_ms() - 60_000;
     let pedestal = Some([43.41372, -89.71205]);
     let far_away = Some([10.0, 10.0]);
-    type Case<'a> = (&'a str, &'a str, Vec<(&'static str, String)>, StatusCode);
     let cases: Vec<Case> = vec![
         (
             "their wall",
@@ -4850,7 +4859,7 @@ fn lines_if_any(d: &Desk, id: &str) -> Option<Vec<(String, Vec<[f64; 2]>)>> {
 }
 
 /// Where each line on photo `id` came from, as the desk shows it: climb name
-/// -> (status, kind, from_photo).
+/// -> (status, kind, `from_photo`).
 async fn origins_of(
     d: &Desk,
     cookie: &str,
@@ -5046,16 +5055,20 @@ async fn a_new_photo_gets_no_guesses_without_a_match_or_once_it_has_lines() {
     *req.uri_mut() = "/desk/api/photos/gold/annotation".parse().unwrap();
     let (s, _, body) = send(&d.app, req).await;
     assert_eq!(s, StatusCode::OK, "{body}");
-    assert!(prefill(st.clone(), "gold".into()).await.is_empty());
-    assert!(saved_lines(&d, "gold").is_empty());
+    let left = prefill(st.clone(), "gold".into()).await;
+    assert!(left.is_empty(), "{left:?}");
+    let left = saved_lines(&d, "gold");
+    assert!(left.is_empty(), "{left:?}");
 
     // No reference of its rock: nothing written, not even an empty sidecar.
-    assert!(prefill(st.clone(), "lonely".into()).await.is_empty());
+    let left = prefill(st.clone(), "lonely".into()).await;
+    assert!(left.is_empty(), "{left:?}");
     assert!(lines_if_any(&d, "lonely").is_none());
 
     // A line that is itself a guess isn't carried on (a guess of a guess) ...
     guessed(&d, "wall", &["local:left-crack"]);
-    assert!(prefill(st.clone(), "twin".into()).await.is_empty());
+    let left = prefill(st.clone(), "twin".into()).await;
+    assert!(left.is_empty(), "{left:?}");
     assert!(lines_if_any(&d, "twin").is_none());
     // ... until someone checks it.
     let (s, _, body) = send(
@@ -5074,11 +5087,13 @@ async fn a_new_photo_gets_no_guesses_without_a_match_or_once_it_has_lines() {
     assert_eq!(got[0].from, "wall");
     assert_eq!(saved_lines(&d, "twin")[0].0, "Left Crack");
     // Running again (a retried upload) changes nothing: it has lines now.
-    assert!(prefill(st.clone(), "twin".into()).await.is_empty());
+    let left = prefill(st.clone(), "twin".into()).await;
+    assert!(left.is_empty(), "{left:?}");
 
     // Lines drawn on the desk first are left exactly as they are.
     draw(&d, &c, "late", &[("Pine", 0.7)]).await;
-    assert!(prefill(st.clone(), "late".into()).await.is_empty());
+    let left = prefill(st.clone(), "late".into()).await;
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(
         saved_lines(&d, "late"),
         vec![(
@@ -5095,7 +5110,8 @@ async fn a_new_photo_gets_no_guesses_without_a_match_or_once_it_has_lines() {
         .unwrap();
     let (s, _, body) = send(&d.app, del).await;
     assert!(s.is_success(), "{s}: {body}");
-    assert!(prefill(st.clone(), "gone".into()).await.is_empty());
+    let left = prefill(st.clone(), "gone".into()).await;
+    assert!(left.is_empty(), "{left:?}");
     assert!(lines_if_any(&d, "gone").is_none());
 }
 
@@ -5306,7 +5322,7 @@ async fn lines_carry_by_spots_picked_by_hand_as_guesses() {
             "{got:?}"
         );
         assert!(
-            (b[0] - (0.25 + (x + 0.1) / 2.0)).abs() < 0.01 && (b[1] - 0.25).abs() < 0.01,
+            (b[0] - (0.25 + f64::midpoint(x, 0.1))).abs() < 0.01 && (b[1] - 0.25).abs() < 0.01,
             "{got:?}"
         );
     }
@@ -5496,7 +5512,8 @@ async fn carrying_by_spots_is_refused_without_an_editor_good_spots_or_lines() {
     let (s, e) = go(Some(&perry), Some(ORIGIN), "steep", &ok).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
     assert!(e.contains("test photo"), "{e}");
-    assert!(saved_lines(&d, "steep").is_empty());
+    let left = saved_lines(&d, "steep");
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test]
@@ -5746,7 +5763,8 @@ async fn only_the_lines_a_climber_changed_are_redrawn_on_other_photos() {
         v.sort();
         v
     };
-    assert!(methods(&id).is_empty());
+    let left = methods(&id);
+    assert!(left.is_empty(), "{left:?}");
 
     let approve = format!("/web/suggestions/{id}/approve");
     let (s, _, body) = send(
@@ -5831,7 +5849,8 @@ async fn lines_sent_without_the_licence_are_refused_and_nothing_is_kept() {
     }
     assert_eq!(files_in(&kept), 0, "no photo kept");
     assert_eq!(captured(&d).len(), before, "no reference photo added");
-    assert!(index_lines(&d.server).is_empty());
+    let left = index_lines(&d.server);
+    assert!(left.is_empty(), "{left:?}");
     let (_, _, body) = send(&d.app, get("/web/suggestions", Some(&crag))).await;
     assert_eq!(json(&body)["suggestions"], serde_json::json!([]));
 }
@@ -5907,7 +5926,8 @@ async fn a_licence_grant_is_kept_once_with_the_photo_it_came_with() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert!(grants_of(&d, &waiting).is_empty());
+    let left = grants_of(&d, &waiting);
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(files_in(&kept), 0);
 }
 
@@ -6076,7 +6096,7 @@ fn digest_server(fail: usize, digest: bool) -> (Desk, Arc<Flaky>) {
     use climbid_engine_topo::pack::testing as pk;
     let (d, _) = suggest_server_full(true, &[("wall", 7)], true);
     let Desk {
-        _dir,
+        dir,
         server,
         app,
         photos,
@@ -6088,7 +6108,7 @@ fn digest_server(fail: usize, digest: bool) -> (Desk, Arc<Flaky>) {
     let server = Arc::try_unwrap(server).ok().expect("one owner");
     let mail = Arc::new(Flaky {
         fail: fail.into(),
-        sent: Default::default(),
+        sent: std::sync::Mutex::default(),
     });
     let server = server.with_mailer(mail.clone()).unwrap();
     let server = Arc::new(if digest {
@@ -6104,7 +6124,7 @@ fn digest_server(fail: usize, digest: bool) -> (Desk, Arc<Flaky>) {
         annotations,
         captures,
         cache,
-        _dir,
+        dir,
     };
     (d, mail)
 }
@@ -6368,7 +6388,7 @@ async fn the_reports_page_box_turns_the_digest_off_and_on_for_admins_only() {
     let (d, mail) = digest_server(0, true);
     let friend = signed_in(&d.app, FRIEND).await;
     let east = signed_in(&d.app, EAST).await;
-    let set = |cookie: &str, origin: Option<&str>, daily: bool| {
+    let set_daily = |cookie: &str, origin: Option<&str>, daily: bool| {
         admin_req(
             "PUT",
             "/web/digest",
@@ -6380,12 +6400,12 @@ async fn the_reports_page_box_turns_the_digest_off_and_on_for_admins_only() {
     // Regular climbers have no digest.
     let (s, _, _) = send(&d.app, get("/web/digest", Some(&friend))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, _, _) = send(&d.app, set(&friend, Some(ORIGIN), true)).await;
+    let (s, _, _) = send(&d.app, set_daily(&friend, Some(ORIGIN), true)).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _, _) = send(&d.app, get("/web/digest", None)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     // A write needs our origin and a proper body.
-    let (s, _, _) = send(&d.app, set(&east, Some(EVIL), false)).await;
+    let (s, _, _) = send(&d.app, set_daily(&east, Some(EVIL), false)).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _, _) = send(
         &d.app,
@@ -6402,7 +6422,7 @@ async fn the_reports_page_box_turns_the_digest_off_and_on_for_admins_only() {
     let (_, _, body) = send(&d.app, get("/web/digest", Some(&east))).await;
     assert_eq!(json(&body)["daily"], true);
 
-    let (s, _, body) = send(&d.app, set(&east, Some(ORIGIN), false)).await;
+    let (s, _, body) = send(&d.app, set_daily(&east, Some(ORIGIN), false)).await;
     assert_eq!(s, StatusCode::OK, "{body}");
     assert_eq!(
         json(&body),
@@ -6419,7 +6439,7 @@ async fn the_reports_page_box_turns_the_digest_off_and_on_for_admins_only() {
 
     // On again: the next digest has what came since the last one they got
     // (none yet, so the last day).
-    let (s, _, _) = send(&d.app, set(&east, Some(ORIGIN), true)).await;
+    let (s, _, _) = send(&d.app, set_daily(&east, Some(ORIGIN), true)).await;
     assert_eq!(s, StatusCode::OK);
     until(now).await;
     report_on(&d, &friend, pk::FLATIRON).await;
