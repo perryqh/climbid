@@ -655,23 +655,20 @@ pub(crate) fn warm_up(slots: Slots) -> tokio::task::JoinHandle<bool> {
         let started = Instant::now();
         let done = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            climbid_engine_matcher::xfeat::warm_up()
+            climbid_engine_matcher::warm_up()
         })
         .await;
         match done {
             Ok(Ok(())) => {
-                eprintln!(
-                    "xfeat: models ready in {} ms",
-                    started.elapsed().as_millis()
-                );
+                eprintln!("matcher: ready in {} ms", started.elapsed().as_millis());
                 true
             }
             Ok(Err(e)) => {
-                eprintln!("xfeat: warm-up failed: {e:#}");
+                eprintln!("matcher: warm-up failed: {e:#}");
                 false
             }
             Err(e) => {
-                eprintln!("xfeat: warm-up failed: {e}");
+                eprintln!("matcher: warm-up failed: {e}");
                 false
             }
         }
@@ -1445,8 +1442,8 @@ pub(crate) mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use climbid_engine_matcher::features::tests_support::texture;
     use climbid_engine_matcher::identify::Reference;
+    use climbid_engine_matcher::testing::texture;
     use climbid_engine_topo::format::{Line, Sidecar};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -1726,7 +1723,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_match_on_a_narrow_spread_says_new_view_and_a_wide_one_says_nothing() {
-        use climbid_engine_matcher::homography::Warp;
+        use climbid_engine_matcher::Warp;
         use climbid_engine_matcher::identify::{Candidate, Identification, Verdict};
         let matched = |spread: f64| {
             let id = Identification {

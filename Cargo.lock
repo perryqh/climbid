@@ -424,6 +424,7 @@ name = "climbid-engine-matcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "climbid-engine-topo",
  "image",
  "imageproc",

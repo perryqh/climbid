@@ -26,9 +26,9 @@ What ClimbID is and isn't, and how to judge whether a feature belongs: [`docs/GO
 | Path | What |
 | --- | --- |
 | `crates/topo` | Route-line sidecar format, validation, photo facts (EXIF orientation, hash, GPS), climb lookup in a climbid-data `pack.db` |
-| `crates/matcher` | Feature matching (XFeat run in pure Rust with tract), homographies with RANSAC, route-line transfer, and the hold-one-out evaluation |
+| `crates/matcher` | Feature matching (XFeat run in pure Rust with tract), homographies with RANSAC, route-line transfer, the hold-one-out evaluation, and the `climbid-matcher` command (`eval-lines`, `identify`, `eval-identify`) |
 | `crates/server` | The identify API and the web app's routes: sign-in, roles, invites, desk, capture, suggestions, reports, rate limits |
-| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `eval-lines`, `identify`, `eval-identify`, `serve` (runs `crates/server`), `annotations import/export` and `backup-db` |
+| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `serve` (runs `crates/server`), `annotations import/export` and `backup-db` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus pinned copies of climbid-data's `pack-v3.sql` and `pack-v2.sql`. Tests check against them |
 | `crates/server/web` | The web app's pages (`app/`) and the desk tool's browser page (pointer input and drawing only; everything else is in Rust) |
@@ -79,7 +79,7 @@ Exits 1 on any error. `--json` prints machine-readable results.
 ## Testing lines on other photos
 
 ```sh
-cargo run --release -- eval-lines ~/Software/climbid-project/field/2026-12-02 --annotations climbid.db --out eval-lines
+cargo run --release --bin climbid-matcher -- eval-lines ~/Software/climbid-project/field/2026-12-02 --annotations climbid.db --out eval-lines
 ```
 
 For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
@@ -91,7 +91,7 @@ XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https:/
 ## Identifying a wall from one photo
 
 ```sh
-cargo run --release -- identify new-photo.jpg --photos ~/Software/climbid-project/field/2026-12-02 \
+cargo run --release --bin climbid-matcher -- identify new-photo.jpg --photos ~/Software/climbid-project/field/2026-12-02 \
   --annotations climbid.db --out identify
 ```
 
@@ -109,7 +109,7 @@ Below that, references with at least 15 inliers (5% of matches, no fold) make it
 
 ```sh
 scripts/fetch_negatives.sh eval-negatives    # 23 public photos with no reference rock
-cargo run --release -- eval-identify ~/Software/climbid-project/field/2026-12-02 \
+cargo run --release --bin climbid-matcher -- eval-identify ~/Software/climbid-project/field/2026-12-02 \
   --labels eval/labels-2026-12-02.json --negatives eval-negatives --out eval-identify
 ```
 
