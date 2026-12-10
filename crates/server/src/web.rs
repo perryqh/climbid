@@ -768,6 +768,7 @@ async fn save_capture(
         return Err(ApiError::storage_full());
     }
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let _upload = st.upload_permit().await?;
     let mut c = NewCapture::default();
     let mut photo: Option<Vec<u8>> = None;
     let mut captured_at = None;
@@ -1494,6 +1495,7 @@ pub(crate) mod tests {
         // The landing page says photos aren't kept without opting in. The web
         // identify page never sends the opt-in, so the server never keeps them.
         assert!(LANDING_HTML.contains("Your photo isn't kept unless you choose to share it."));
+        assert!(LANDING_HTML.contains("passes through Cloudflare"));
         assert!(!IDENTIFY_JS.contains("keep_photo"));
         assert!(!IDENTIFY_HTML.contains("keep_photo"));
     }

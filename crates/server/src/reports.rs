@@ -473,6 +473,8 @@ async fn create(
     st.take(key, Instant::now())
         .map_err(ApiError::rate_limited)?;
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    // A report can carry a photo: held until it's written or dropped.
+    let _upload = st.upload_permit().await?;
     let mut r = NewReport {
         reporter: Some(who.id),
         ..Default::default()

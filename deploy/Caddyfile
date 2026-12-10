@@ -1,3 +1,16 @@
+# Cut off connections that send their request too slowly, so a slow trickle of
+# uploads can't tie up the server. read_body is generous: a 15 MB photo over
+# a weak signal at the crag can take a few minutes.
+{
+	servers {
+		timeouts {
+			read_header 15s
+			read_body 5m
+			idle 2m
+		}
+	}
+}
+
 # HTTPS for the identify API. remote-update.sh replaces DOMAIN (from /etc/climbid-engine/domain). No access log: requests
 # carry photos and GPS, and the server logs only request id, status and timing.
 DOMAIN {

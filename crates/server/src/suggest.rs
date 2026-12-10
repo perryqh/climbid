@@ -672,6 +672,7 @@ async fn create(
         return Err(ApiError::storage_full());
     }
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let _upload = st.upload_permit().await?;
     let mut f = Form::default();
     let mut photo: Option<Vec<u8>> = None;
     while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
