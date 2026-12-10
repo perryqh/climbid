@@ -21,6 +21,24 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system
 /* The app icon, as on the landing page and the favicon. */
 .brand::before { content: ""; width: 30px; height: 30px; flex: none; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3ece2'/%3E%3Cg transform='translate(16 16.3) scale(.48) translate(-54 -53)'%3E%3Cpath d='M54 84C54 84 30 62 30 46a24 24 0 0 1 48 0C78 62 54 84 54 84Z' fill='%2324382e'/%3E%3Cpath d='M38 58L48 36L54 42L60 30L70 58Z' fill='%23e8c4a0'/%3E%3Cpath d='M50 57C52 51 51 47 55 42S59 35 60 32' fill='none' stroke='%23c24e2f' stroke-width='3.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat; }
 #who { color: var(--pine-muted); font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The header's menu (☰): a panel from the right, built by climbid.menu() in common.js. */
+.bar.has-menu #who { display: none; }
+.menu-button { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin: -6px -10px -6px 0; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--pine-fg); cursor: pointer; }
+.menu-button:focus-visible { outline: 2px solid var(--sand); }
+.menu-dot { position: absolute; top: 7px; right: 6px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); border: 2px solid var(--pine); }
+.menu { position: fixed; inset: 0 0 0 auto; width: min(300px, 84vw); height: 100%; max-height: none; max-width: none; margin: 0; padding: 0 0 12px; border: 0; background: var(--card); color: var(--fg); box-shadow: -8px 0 24px rgba(0, 0, 0, .25); overflow-y: auto; }
+.menu::backdrop { background: rgba(0, 0, 0, .4); }
+.menu-who { background: var(--pine); color: var(--pine-fg); padding: 16px 18px 14px; font-size: 14px; }
+.menu-who strong { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-who span { color: var(--pine-muted); }
+.menu-who span:empty { display: none; }
+.menu h2 { margin: 14px 18px 2px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.menu a { display: flex; align-items: center; gap: 14px; min-height: 46px; padding: 8px 18px; color: var(--fg); text-decoration: none; }
+.menu a .i { width: 22px; height: 22px; color: var(--pine); }
+.menu a .badge { margin-left: auto; }
+.menu a[aria-current="page"] { background: var(--tint); font-weight: 700; box-shadow: inset 3px 0 var(--accent); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+@media (prefers-color-scheme: dark) { .menu a .i { color: var(--sand); } }
 main { max-width: 720px; margin: 0 auto; padding: 16px; }
 h1 { font-size: 22px; margin: 8px 0 16px; }
 .muted { color: var(--muted); font-size: 14px; }

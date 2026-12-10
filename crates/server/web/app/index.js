@@ -33,11 +33,7 @@ async function historyLine(waiting) {
 async function reportsBadge() {
   const badge = document.getElementById("reports-badge");
   try {
-    const [{ reports }, { suggestions }] = await Promise.all([
-      climbid.call("/web/reports"),
-      climbid.call("/web/suggestions"),
-    ]);
-    const n = reports.length + suggestions.length;
+    const n = await climbid.waiting();
     badge.textContent = n > 99 ? "99+" : String(n);
     badge.hidden = n === 0;
   } catch (_) {
