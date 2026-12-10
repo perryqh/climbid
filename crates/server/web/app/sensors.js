@@ -16,8 +16,19 @@ const sensors = {
   /** The reading when the page was last hidden, {heading, pitch, roll, at}. */
   hidden: null,
 
-  /** Watches the location; `onText` gets a line to show the climber. */
-  watch(onText) {
+  /**
+   * Watches the location; `onText` gets a line to show the climber. With
+   * `pretendAt` (a wall from pretend.js), reports that wall's position instead
+   * and never asks for the phone's: the fix carries `pretend: true`.
+   */
+  watch(onText, pretendAt = null) {
+    if (pretendAt) {
+      const at = () => { this.fix = { lat: pretendAt.lat, lng: pretendAt.lng, accuracy_m: 5, at: Date.now(), pretend: true }; };
+      at();
+      setInterval(at, 5000); // always fresh, as a real fix would be
+      onText(`Location: pretending you're at ${pretendAt.name}`);
+      return;
+    }
     if (!("geolocation" in navigator)) { onText("Location: not available in this browser."); return; }
     navigator.geolocation.watchPosition(
       (p) => {

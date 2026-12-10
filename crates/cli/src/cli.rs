@@ -212,6 +212,11 @@ pub struct ServeArgs {
     /// Send no daily digest emails.
     #[arg(long)]
     pub no_digest: bool,
+    /// This is a staging copy, not the real thing: the web app shows a Staging
+    /// badge, and Field Mode may use a pretend location, which the real
+    /// server refuses so test photos can't join the real reference set.
+    #[arg(long)]
+    pub staging: bool,
     /// Days a sign-in session may go unused before it ends.
     #[arg(long, default_value_t = accounts::SESSION_MAX_IDLE.as_secs() / 86_400,
           value_parser = clap::value_parser!(u64).range(1..=3650))]
