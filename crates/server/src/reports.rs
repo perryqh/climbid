@@ -224,7 +224,7 @@ fn in_crags(st: &Server, who: &Who, r: &Report) -> bool {
         ),
         None => r.area_uuid.clone(),
     };
-    crags.allows(desk.and_then(|d| d.pack()), area.as_deref())
+    crags.allows(desk.and_then(|d| d.pack()).as_deref(), area.as_deref())
 }
 
 /// Report `id`, if it is for `who`'s crags.

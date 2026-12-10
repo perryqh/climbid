@@ -507,6 +507,7 @@ fn token_ok(s: &str, max: usize) -> bool {
 /// them like any capture's.
 fn targets(st: &Server, area: Option<&str>, lines: &[Line]) -> Vec<Target> {
     let pack = st.desk.as_ref().and_then(|d| d.pack());
+    let pack = pack.as_deref();
     let mut out = Vec::new();
     if let Some(a) = area {
         let name = pack
@@ -825,6 +826,7 @@ fn spread_now(
     // Tell the crag admins about every line that couldn't follow.
     if let Some(reports) = &st.reports {
         let pack = desk.pack();
+        let pack = pack.as_deref();
         for s in out.iter().filter(|s| s.what != "redrawn") {
             let name = pack
                 .and_then(|p| p.climbs.get(&s.climb))
@@ -906,6 +908,7 @@ fn area_of(
 /// Whether `who` may change the reference set in `area`.
 fn in_crags(st: &Server, who: &climbid_engine_store::accounts::Who, area: Option<&str>) -> bool {
     let pack = st.desk.as_ref().and_then(|d| d.pack());
+    let pack = pack.as_deref();
     who.crags().is_some_and(|c| c.allows(pack, area))
 }
 
