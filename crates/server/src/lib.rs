@@ -4,6 +4,7 @@
 //! - [`web`]: the web app pages and their routes (`web/app/`).
 //! - [`auth`]: Google sign-in, sessions, accounts and roles.
 //! - [`invites`]: invite links.
+//! - [`kept`]: keeping a photo Identify couldn't place, when the climber says yes afterwards.
 //! - [`email_link`]: sign-in by emailed link.
 //! - [`admin`]: the people page for super admins.
 //! - [`desk`]: drawing route lines on reference photos (`web/desk.*`).
@@ -30,6 +31,7 @@ pub mod digest;
 pub mod email_link;
 pub mod health;
 pub mod invites;
+pub mod kept;
 pub mod limit;
 pub mod merge;
 pub mod pieces;

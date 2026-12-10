@@ -194,6 +194,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/session", post(sign_in).delete(sign_out))
         .route("/web/me", get(me).delete(delete_me))
         .route("/web/identify", post(identify))
+        .merge(crate::kept::routes())
         .merge(crate::admin::routes())
         .merge(crate::invites::routes())
         .merge(crate::email_link::routes())
@@ -715,9 +716,13 @@ async fn identify(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let who = web_user(&st, &headers, true)?;
-    // Same rate-limit bucket as the account's app sessions.
-    let key: [u8; 32] = Sha256::digest(format!("google:{}", who.sub).as_bytes()).into();
-    identify_as(st, key, mp).await
+    identify_as(st, account_key(&who), mp, true).await
+}
+
+/// An account's rate-limit bucket, the same as its app sessions'. Also whose a
+/// no-match answer is, for keeping its photo afterwards (`kept.rs`).
+pub(crate) fn account_key(who: &Who) -> [u8; 32] {
+    Sha256::digest(format!("google:{}", who.sub).as_bytes()).into()
 }
 
 #[derive(Serialize)]
@@ -900,13 +905,13 @@ pub(crate) mod tests {
     pub(crate) const FRIEND: &str = "friend@example.com"; // regular: identify only
     const AREA: &str = "0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10";
 
-    struct Opts {
-        web: bool,
-        origins: Vec<&'static str>,
-        keep_dir: Option<PathBuf>,
-        rate_per_hour: Option<u32>,
-        references: bool,
-        storage: Option<crate::storage::Storage>,
+    pub(crate) struct Opts {
+        pub(crate) web: bool,
+        pub(crate) origins: Vec<&'static str>,
+        pub(crate) keep_dir: Option<PathBuf>,
+        pub(crate) rate_per_hour: Option<u32>,
+        pub(crate) references: bool,
+        pub(crate) storage: Option<crate::storage::Storage>,
     }
 
     impl Default for Opts {
@@ -922,7 +927,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn build(o: Opts) -> Router {
+    pub(crate) fn build(o: Opts) -> Router {
         let accounts = test_accounts();
         let db = accounts.path().to_path_buf();
         let references = if o.references {

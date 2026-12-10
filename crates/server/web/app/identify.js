@@ -223,6 +223,72 @@ function show(item, resp, secs, dark) {
   // Flag a wrong answer. A no-coverage answer has nothing to be wrong about.
   if (resp.status !== "no_coverage") slot.append(reportButton(entry, slot));
   else slot.append(coverageLink(entry));
+  // No wall found: offer to keep the photo, so an admin can add the wall.
+  const keep = keepOffer(entry);
+  if (keep) slot.prepend(keep);
+}
+
+/**
+ * When Identify found no wall, the answer (`keep_later_days`) lets the climber
+ * keep the photo on ClimbID, to help add the wall. Off unless they tick the box
+ * and tap Keep: the server threw its copy away with the answer, so only then
+ * does the same photo go up again. Null when there's no offer.
+ */
+function keepOffer(entry) {
+  const resp = entry.resp;
+  const days = resp.keep_later_days;
+  if (!days || resp.status === "match" || resp.photo_kept || !entry.blob) return null;
+  const box = document.createElement("div");
+  box.className = "field offer keep-offer";
+  const what = document.createElement("p");
+  what.textContent = `Your photo can help ClimbID learn this wall. If you keep it, ClimbID's admins can see it and use it to add the wall. It's deleted after ${days} days.`;
+  const label = document.createElement("label");
+  label.className = "choice";
+  const tick = document.createElement("input");
+  tick.type = "checkbox";
+  tick.className = "keep-tick";
+  label.append(tick, " Keep this photo to help improve ClimbID");
+  const send = document.createElement("button");
+  send.type = "button";
+  send.className = "button keep-send";
+  send.textContent = "Keep photo";
+  send.disabled = true;
+  const status = document.createElement("p");
+  status.className = "muted keep-status";
+  status.setAttribute("role", "status");
+  box.append(what, label, send, status);
+  tick.addEventListener("change", () => { send.disabled = !tick.checked; });
+  send.addEventListener("click", async () => {
+    // Checked again here: nothing goes up without the tick.
+    if (!tick.checked) return;
+    send.disabled = true;
+    status.textContent = "Sending…";
+    const form = new FormData();
+    form.append("request_id", resp.request_id);
+    for (const k of ["lat", "lng", "accuracy_m", "heading_deg"]) if (entry[k] != null) form.append(k, String(entry[k]));
+    form.append("photo", entry.blob, "photo.jpg");
+    let r;
+    try {
+      r = await climbid.call("/web/identify/keep", { method: "POST", body: form });
+    } catch (e) {
+      if (e.status === 410) {
+        label.remove();
+        send.remove();
+        status.textContent = "It's too late to keep this one. Identify the photo again, then keep it.";
+        return;
+      }
+      send.disabled = !tick.checked;
+      status.textContent = e.status
+        ? `Couldn't keep it: ${e.message}`
+        : "No signal. Try again when you have a bar; the photo is still only on this phone.";
+      return;
+    }
+    label.remove();
+    send.remove();
+    what.remove();
+    status.textContent = `Thanks. Your photo is kept for ${r.keep_days} days to help add this wall.`;
+  });
+  return box;
 }
 
 // What the scan's caption says, and from how many seconds into the wait.
