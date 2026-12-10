@@ -17,7 +17,7 @@ Esc or Cancel leaves the mask as it was.
 
 ## The nightly job
 
-`.github/workflows/rock-pieces.yml` runs at 2:20 AM Central on the home
+`.github/workflows/rock-pieces.yml` runs at 2:20 AM Central on a GitHub-hosted
 runner (never on the Droplet, which has 1 GB of memory). It:
 
 1. downloads MobileSAM (Apache-2.0) with `scripts/rock_pieces/fetch_model.sh`,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Once: lets the `server` workflow deploy every merge to main by itself.
 #   deploy/setup-deploy-key.sh <droplet-ip> [domain]
-# e.g. deploy/setup-deploy-key.sh 104.236.16.201 api.climbid.app
+# e.g. deploy/setup-deploy-key.sh 203.0.113.10 api.climbid.app
 #
 # Makes a new SSH key just for deploys and adds it to the Droplet's root account
 # restricted to one command, /usr/local/sbin/climbid-engine-update (no shell, no

@@ -3,7 +3,7 @@
 //! from a few taps instead of drawing it.
 //!
 //! The model (MobileSAM) is too heavy for the Droplet. It runs as a nightly batch
-//! on the home box (`scripts/rock_pieces/`, workflow `rock-pieces.yml`), which
+//! on GitHub Actions (`scripts/rock_pieces/`, workflow `rock-pieces.yml`), which
 //! asks this server for photos that have no pieces yet and sends their pieces
 //! back, with a batch key:
 //!

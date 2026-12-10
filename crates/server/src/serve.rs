@@ -50,7 +50,7 @@ pub struct Server {
     pub index: Arc<RwLock<Index>>,
     /// SHA-256 of each accepted API key. The keys themselves aren't kept.
     key_hashes: Vec<[u8; 32]>,
-    /// SHA-256 of each key for batch jobs (the home box's nightly rock pieces).
+    /// SHA-256 of each key for batch jobs (the nightly rock pieces).
     /// Separate from the identify keys: these read reference photos.
     batch_key_hashes: Vec<[u8; 32]>,
     /// Where opted-in photos and their consent records go. None: never keep photos.

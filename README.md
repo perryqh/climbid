@@ -1,6 +1,6 @@
 # climbid
 
-Private (`perryqh/climbid`; the repo was named climbid-engine until 2026-12-04). The server binary, systemd units, Linux user and `/srv/climbid-engine` paths keep the climbid-engine name. ClimbID: photo-based wall and climb identification, and the web app at https://climbid.app that climbers use it through.
+Source available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md) (see [License](#license)). The repo was named climbid-engine until 2026-12-04; the server binary, systemd units, Linux user and `/srv/climbid-engine` paths keep the climbid-engine name. ClimbID: photo-based wall and climb identification, and the web app at https://climbid.app that climbers use it through.
 
 A climber photographs a wall or boulder. The web app (installable on a phone's home screen) uploads the photo with its GPS fix, and climbid-engine sends back the climbs on it: names plus a line for each route. Crag admins add reference photos from the same app at `/capture` and draw lines at `/desk/`.
 
@@ -149,7 +149,7 @@ Reference features are loaded from `--cache` (built on first start), so the firs
 
 ## Deploying
 
-The server runs on one $6 DigitalOcean Droplet (1 vCPU, 1 GB, Ubuntu 24.04): about 5 s and 150 MB per photo, one at a time. Caddy terminates HTTPS with a Let's Encrypt certificate and proxies to the server on localhost. The `server` GitHub workflow builds every push and, on main, publishes the Linux binary as the `server-latest` release once every `ci.yml` job has passed (format, clippy, tests, deploy-script tests, the restore drill, contracts, browser tests, dependency audit); nothing is built on the Droplet. CI and builds run on a self-hosted runner at home, not GitHub-hosted machines; see [docs/home-runner.md](docs/home-runner.md).
+The server runs on one $6 DigitalOcean Droplet (1 vCPU, 1 GB, Ubuntu 24.04): about 5 s and 150 MB per photo, one at a time. Caddy terminates HTTPS with a Let's Encrypt certificate and proxies to the server on localhost. The `server` GitHub workflow builds every push and, on main, publishes the Linux binary as the `server-latest` release once every `ci.yml` job has passed (format, clippy, tests, deploy-script tests, the restore drill, contracts, browser tests, dependency audit); nothing is built on the Droplet. CI and builds run on GitHub-hosted runners only: this repo is public, so no job may use a self-hosted runner.
 
 **Merging to main deploys.** After publishing, the workflow pipes a bundle (binary, service, Caddyfile, backup timer) over SSH to the Droplet, where `deploy/remote-update.sh` installs it, stops the server, snapshots every database (`backup-db`, into `/var/lib/climbid-engine-deploy/prev/databases`), starts the new version and checks health. If the new version isn't healthy it puts the previous binary, config and database snapshots back (so a migration the old version can't read is undone) and the workflow fails. Caddy sends `Strict-Transport-Security` (one year) on every site. The deploy key can run only that one command. The binary carries the commit and build time it was built from: `GET /v1/health` answers `{"status":"ok","commit":"<first 12 of the commit>"}` (`dev` for a local build), the deploy waits until that shows the new commit, and the super admin health page shows it with the build time.
 
@@ -224,9 +224,16 @@ Before 2026-12 these were separate files (`accounts.db`, `annotations.db`, `sugg
 
 Annotations (`crates/topo/src/store.rs`): table `sidecars` (the `topo@1` JSON as saved), `sidecar_history` (each version a save replaced), `photo_names`, `photo_areas`, `trash`, `line_origins` (where each photo's line for a climb came from, and how it was made: `method`), `line_checks` (lines confirmed standing at the crag, with the line's shape when checked), `climb_aliases` (a `local:` climb and the OpenBeta id it later got; lines on that climb's crag move over and later saves are mapped), `photo_notes` and `photo_voice` (a note and a voice clip per photo from the capture page or the desk), and `photo_uploaders` (the signed-in account that uploaded each capture, or whose suggestion became the photo; first upload wins, shown only on that crag's desk, cleared by **Delete my data**; photos from before 2026-12-09 and field imports have none). `annotations export` leaves the last three out. A save and its history entry, a delete, and a restore are each one transaction. On its first start with no annotations in the database the server imports the older folder layout given by `--import-annotations` (`<id>.json`, `.history/`, `.desk/`) once and leaves that folder as it was. `climbid-engine annotations import <folder> <db>` and `annotations export <db> <folder>` do the same by hand, and `check`, `eval-lines` and `identify` read either a database or a folder.
 
-To turn it on: `WEB_DOMAINS=climbid.app,getclimbid.com EDITORS=perry@hertler.org deploy/deploy.sh <ip> api.climbid.app` (the first hostname serves the app, the rest redirect to it).
+To turn it on: `WEB_DOMAINS=climbid.app,getclimbid.com EDITORS=you@example.com deploy/deploy.sh <ip> api.climbid.app` (the first hostname serves the app, the rest redirect to it).
 
-## Design docs
+## Data
 
-- Wall identification: https://claude.ai/artifact/BRaSAdQeDz6VxkFpTaSndd
-- Route-line annotation and transfer: https://claude.ai/artifact/Hszg9bJQ1pmopRAGyLjN4o
+The code is here; the data is not. Reference photos, drawn lines, accounts and everything climbers upload live on the server (`/srv/climbid-engine`) and its backups, never in this repo. Don't commit photos, databases, annotation exports, keys or server addresses.
+
+## License
+
+Copyright 2026 Perry Hertler. ClimbID is source available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may read, run, change and share it for any noncommercial purpose. Commercial use needs a separate licence; ask. It is not "open source" in the OSI sense.
+
+Third-party parts keep their own licences: the XFeat model in `crates/matcher/models/` is Apache-2.0 (`LICENSE-xfeat` beside it), and Rust dependencies are checked by `cargo deny` against `deny.toml`.
+
+Contributions are welcome, but pull requests can only be merged after you agree that Perry may license your change under these terms or others.

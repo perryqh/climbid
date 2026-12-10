@@ -1,15 +1,14 @@
 name: Rock pieces
 
-# Nightly: splits new desk photos into pieces with MobileSAM on the home
-# runner and sends them to the server with a rock / not rock guess, for the
+# Nightly: splits new desk photos into pieces with MobileSAM on a
+# GitHub-hosted runner and sends them to the server with a rock / not rock guess, for the
 # desk's "Pick rock pieces" (issue 87). The model never runs on the Droplet.
 #
 # Needs the secret ROCK_PIECES_KEY (deploy/setup-batch-key.sh sets it and the
 # server's key together). Without it the job does nothing.
 #
-# The home runner runs one job at a time, so a run stops after
-# MAX_MINUTES and leaves the rest for the next night instead of holding up
-# pull request checks. About 35 s a photo.
+# A run stops after MAX_MINUTES and leaves the rest for the next night.
+# About 35 s a photo.
 
 on:
   schedule:
@@ -32,13 +31,12 @@ env:
 
 jobs:
   pieces:
-    # Always the home runner: hours of CPU would use up GitHub-hosted minutes.
-    runs-on: climbid-home
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       CLIMBID_BATCH_KEY: ${{ secrets.ROCK_PIECES_KEY }}
-      VENV: ${{ github.workspace }}/../../rock-pieces/venv
-      MODEL_DIR: ${{ github.workspace }}/../../rock-pieces/MobileSAM
+      VENV: ${{ runner.temp }}/rock-pieces/venv
+      MODEL_DIR: ${{ runner.temp }}/rock-pieces/MobileSAM
     steps:
       - name: Skip without a batch key
         id: key
@@ -49,15 +47,13 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.key.outputs.skip != '1'
-      # The venv and model live next to the runner's work folder, so they stay
-      # between runs and only change when requirements.txt does.
       - name: Python environment
         if: steps.key.outputs.skip != '1'
         run: |
           want=$(sha256sum scripts/rock_pieces/requirements.txt | cut -d' ' -f1)
           if [ "$(cat "$VENV/.requirements" 2>/dev/null)" != "$want" ]; then
             rm -rf "$VENV"
-            python3 -m venv "$VENV" || { echo "python3 -m venv failed: install python3-venv on the runner box"; exit 1; }
+            python3 -m venv "$VENV"
             "$VENV/bin/pip" install --quiet --upgrade pip
             "$VENV/bin/pip" install --quiet --index-url https://download.pytorch.org/whl/cpu \
               --extra-index-url https://pypi.org/simple -r scripts/rock_pieces/requirements.txt

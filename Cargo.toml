@@ -6,7 +6,7 @@ members = ["crates/topo", "crates/matcher", "crates/server", "crates/cli"]
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
 anyhow = "1.0.105"

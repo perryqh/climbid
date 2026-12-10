@@ -17,7 +17,7 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# Permissive licenses only: this is a closed-source server.
+# Permissive licenses only, so dependencies never constrain how ClimbID is licensed.
 allow = [
   "0BSD",
   "Apache-2.0",

@@ -2,7 +2,7 @@
 # Copies the Droplet's reference photos, web captures and database (the master
 # copy) here.
 #   deploy/pull.sh <droplet-ip> <photos-folder> <local-db> [captures-folder]
-# e.g. deploy/pull.sh 104.236.16.201 ~/Software/climbid-project/field/server \
+# e.g. deploy/pull.sh 203.0.113.10 ~/Software/climbid-project/field/server \
 #        ~/Software/climbid-project/climbid.db
 # Captures default to a "captures" folder next to the photos folder. They're laid
 # out like a field export, so the desk can open that folder on its own.

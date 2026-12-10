@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Once: turns on "Email me a sign-in link" on the web sign-in pages.
 #   deploy/setup-mail.sh <droplet-ip>
-# e.g. deploy/setup-mail.sh 104.236.16.201
+# e.g. deploy/setup-mail.sh 203.0.113.10
 #
 # Asks for a Resend API key (https://resend.com, "Sending access" to the
 # verified domain) without echoing it, for mail from ClimbID <signin@climbid.app>

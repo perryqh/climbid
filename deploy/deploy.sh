@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # First install of the identify server on a Droplet, or a manual update.
 #   deploy/deploy.sh <droplet-ip> <domain>
-# e.g. deploy/deploy.sh 104.236.16.201 api.climbid.app
+# e.g. deploy/deploy.sh 203.0.113.10 api.climbid.app
 #
 # Ships code and config only. It never copies photos or annotations: the Droplet
 # holds their master copy (the web desk and capture edit it there). On a new

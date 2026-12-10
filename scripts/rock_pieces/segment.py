@@ -2,7 +2,7 @@
 each with a guess of rock / not rock. On the desk, an editor taps the wrong
 guesses to flip them and uses the result as the photo's rock mask.
 
-Runs nightly on the home runner (.github/workflows/rock-pieces.yml):
+Runs nightly on a GitHub-hosted runner (.github/workflows/rock-pieces.yml):
 
     CLIMBID_BATCH_KEY=... python -I segment.py --model-dir DIR [--server URL] [--limit N]
     python -I segment.py --model-dir DIR --local OUT_DIR photo.jpg ...   # try it, sends nothing

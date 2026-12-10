@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Once: sends the nightly backups off the Droplet, encrypted (offsite.sh).
 #   deploy/setup-offsite.sh <droplet-ip>
-# e.g. deploy/setup-offsite.sh 104.236.16.201
+# e.g. deploy/setup-offsite.sh 203.0.113.10
 #
 # Before running it, make a bucket and a key for it (README, "Backups and
 # alerts"). Then this:

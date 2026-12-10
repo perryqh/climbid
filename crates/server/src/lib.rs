@@ -20,7 +20,7 @@
 //! - [`coverage`]: which walls have reference photos and lines.
 //! - [`storage`]: the free-space floor for uploads, and photo retention.
 //! - [`trace`]: desk lines that follow cracks and edges between two taps.
-//! - [`pieces`]: rock pieces from the home box's nightly model run, for the desk's rock mask.
+//! - [`pieces`]: rock pieces from the nightly model run, for the desk's rock mask.
 
 pub mod admin;
 pub mod auth;
