@@ -17,7 +17,7 @@ This repo is the whole service behind [climbid.app](https://climbid.app): the Ru
 4. **Check before answering.** A match must clear inlier, coverage and geometry checks (no mirrored or folded views, sane scale and stretch). Below that bar it abstains instead of drawing wrong lines.
 5. **Project.** The verified homography carries each reference line onto the climber's photo.
 
-Accuracy is measured, not guessed: `eval-identify` reports precision when answering against answer rate on held-out photos split by visit, plus false matches on photos of rock the index has never seen. The details are in [docs/command-line.md](docs/command-line.md).
+Accuracy is measured, not guessed: `eval-identify` reports precision when answering against answer rate on held-out photos split by visit, plus false matches on photos of rock the index has never seen. The whole pipeline, with every threshold and why it's there, is in [docs/how-it-works.md](docs/how-it-works.md).
 
 **Built with:** Rust (axum, tokio, SQLite through rusqlite, tract for the neural network), plain HTML, CSS and JavaScript for the installable web app, Playwright browser tests, and one $6 DigitalOcean Droplet behind Cloudflare and Caddy, deployed by GitHub Actions on every merge.
 
@@ -26,6 +26,7 @@ Accuracy is measured, not guessed: `eval-identify` reports precision when answer
 | Page | What's in it |
 | --- | --- |
 | [docs/GOALS.md](docs/GOALS.md) | What ClimbID is and isn't, and how to judge whether a feature belongs |
+| [docs/how-it-works.md](docs/how-it-works.md) | How identify works, step by step, and how its accuracy is measured |
 | [docs/command-line.md](docs/command-line.md) | The desk, sidecar checks, the matcher evals and the identify API, run locally |
 | [docs/web-app.md](docs/web-app.md) | Roles, crags, sign-in, invites, suggestions, reports and the database |
 | [docs/operations.md](docs/operations.md) | Deploying, backups, restoring and alerts |
