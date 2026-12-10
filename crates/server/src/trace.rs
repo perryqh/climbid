@@ -139,13 +139,8 @@ pub async fn trace_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::Crags;
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use http_body_util::BodyExt;
+
     use image::{GrayImage, Luma};
-    use tower::ServiceExt;
 
     /// Crack centre x (upright pixels) at upright height y.
     fn crack_x(y: f64) -> f64 {
@@ -173,6 +168,7 @@ mod tests {
         climbid_engine_topo::photo::testing::with_orientation(&plain, 6)
     }
 
+    #[allow(dead_code)] // the unit tests here use only some of it
     struct Fixture {
         _dir: tempfile::TempDir,
         state: Arc<State>,
@@ -204,131 +200,6 @@ mod tests {
             state,
             photo,
         }
-    }
-
-    async fn post(app: Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
-        let req = Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_owned()))
-            .unwrap();
-        let res = app.oneshot(req).await.unwrap();
-        let status = res.status();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
-        )
-    }
-
-    fn body(from: [f64; 2], to: [f64; 2]) -> String {
-        serde_json::json!({ "from": from, "to": to }).to_string()
-    }
-
-    fn points(v: &serde_json::Value) -> Vec<[f64; 2]> {
-        serde_json::from_value(v["points"].clone()).unwrap()
-    }
-
-    #[tokio::test]
-    async fn a_segment_follows_the_crack_in_upright_fractions_of_a_sideways_photo() {
-        let f = fixture();
-        let from = [crack_x(15.0) / 300.0, 15.0 / 400.0];
-        let to = [crack_x(385.0) / 300.0, 385.0 / 400.0];
-        let (s, out) = post(
-            crate::desk::app(f.state.clone()),
-            "/api/photos/crack_1/trace",
-            &body(from, to),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK, "{out}");
-        assert_eq!(out["followed"], true, "{out}");
-        let pts = points(&out);
-        assert_eq!(pts[0], from);
-        assert_eq!(*pts.last().unwrap(), to);
-        assert!(pts.len() > 4, "{pts:?}");
-        for p in &pts {
-            let (x, y) = (p[0] * 300.0, p[1] * 400.0);
-            assert!(
-                (x - crack_x(y)).abs() < 5.0,
-                "{x:.0},{y:.0} is off the crack"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_segment_on_plain_rock_stays_straight() {
-        let f = fixture();
-        let (s, out) = post(
-            crate::desk::app(f.state.clone()),
-            "/api/photos/blank_1/trace",
-            &body([0.1, 0.2], [0.8, 0.9]),
-        )
-        .await;
-        assert_eq!(s, StatusCode::OK, "{out}");
-        assert_eq!(out["followed"], false);
-        assert_eq!(points(&out), vec![[0.1, 0.2], [0.8, 0.9]]);
-    }
-
-    #[tokio::test]
-    async fn bad_points_are_refused() {
-        let f = fixture();
-        for bad in [
-            r#"{"from": [0.1, 0.2], "to": [1.2, 0.5]}"#,
-            r#"{"from": [-0.1, 0.2], "to": [0.2, 0.5]}"#,
-            r#"{"from": [0.1, 0.2], "to": [0.5, 1e999]}"#,
-        ] {
-            let (s, _) = post(
-                crate::desk::app(f.state.clone()),
-                "/api/photos/crack_1/trace",
-                bad,
-            )
-            .await;
-            assert!(
-                s == StatusCode::UNPROCESSABLE_ENTITY || s == StatusCode::BAD_REQUEST,
-                "{bad}: {s}"
-            );
-        }
-        for bad in [
-            r#"{"from": [0.1], "to": [0.2, 0.5]}"#,
-            r#"{"to": [0.2, 0.5]}"#,
-            "nope",
-        ] {
-            let (s, _) = post(
-                crate::desk::app(f.state.clone()),
-                "/api/photos/crack_1/trace",
-                bad,
-            )
-            .await;
-            assert!(s.is_client_error(), "{bad}: {s}");
-        }
-    }
-
-    #[tokio::test]
-    async fn an_unknown_photo_is_not_found() {
-        let f = fixture();
-        let (s, _) = post(
-            crate::desk::app(f.state.clone()),
-            "/api/photos/nope/trace",
-            &body([0.1, 0.1], [0.2, 0.2]),
-        )
-        .await;
-        assert_eq!(s, StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn a_photo_outside_the_editors_crags_is_refused() {
-        let f = fixture();
-        let app = crate::desk::app(f.state.clone()).layer(Extension(Scope(Crags::Within(vec![
-            "some-other-crag".into(),
-        ]))));
-        let (s, _) = post(
-            app,
-            "/api/photos/crack_1/trace",
-            &body([0.1, 0.1], [0.2, 0.2]),
-        )
-        .await;
-        assert_eq!(s, StatusCode::FORBIDDEN);
     }
 
     #[test]

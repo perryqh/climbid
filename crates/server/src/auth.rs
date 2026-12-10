@@ -900,7 +900,7 @@ fn role_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<Role>> {
 #[cfg(any(test, feature = "testing"))]
 impl Accounts {
     /// The user signed in as `email`. Panics when there is none.
-    pub(crate) fn person(&self, email: &str) -> Person {
+    pub fn person(&self, email: &str) -> Person {
         climbid_engine_topo::db::person(&self.conn(), email).unwrap()
     }
 

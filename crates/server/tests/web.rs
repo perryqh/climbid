@@ -1306,12 +1306,12 @@ async fn desk_save_needs_an_editor_and_our_origin() {
         assert_eq!(s, want, "{cookie:?} from {origin:?}");
     }
     assert!(
-        !climbid_engine_server::desk::testdb::has(&d.annotations, "wall"),
+        !climbid_engine_server::testing::db::has(&d.annotations, "wall"),
         "nothing written by a refused save"
     );
     let (s, _, out) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
     assert_eq!(s, StatusCode::OK, "{out}");
-    assert!(climbid_engine_server::desk::testdb::has(
+    assert!(climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1344,7 +1344,7 @@ async fn desk_save_updates_identify_and_keeps_history() {
     let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), body)).await;
     assert_eq!(s, StatusCode::OK);
     wait_for_index(&d.server, &["Left Crack Direct"]).await;
-    let history = climbid_engine_server::desk::testdb::history(&d.annotations, "wall");
+    let history = climbid_engine_server::testing::db::history(&d.annotations, "wall");
     assert_eq!(history.len(), 1);
 
     // Remove every line: the photo stops being a reference.
@@ -1370,7 +1370,7 @@ async fn an_invalid_desk_save_changes_nothing() {
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), "{oops".into())).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(!climbid_engine_server::desk::testdb::has(
+    assert!(!climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1386,7 +1386,7 @@ async fn a_photo_with_only_start_points_saves_but_is_not_matched_until_drawn() {
     sc["lines"][0]["points"] = serde_json::json!([[0.3, 0.9]]); // a start only
     let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(climbid_engine_server::desk::testdb::has(
+    assert!(climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1439,7 +1439,7 @@ async fn capture_starts_need_an_editor_and_our_origin() {
         let (s, _, _) = send(&d.app, put(Some(cookie), origin)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{origin:?}");
     }
-    assert!(!climbid_engine_server::desk::testdb::has(
+    assert!(!climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1572,7 +1572,7 @@ async fn a_crag_admin_names_a_photo_and_it_survives_a_restart() {
     assert_eq!(rows[0]["name"], "East Rampart, left");
     // The photo keeps its id, so its sidecar and the index are untouched.
     assert_eq!(rows[0]["id"], "wall");
-    assert!(!climbid_engine_server::desk::testdb::has(
+    assert!(!climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1590,7 +1590,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
     let (s, _, _) = send(&d.app, desk_put(Some(&crag), Some(ORIGIN), body)).await;
     assert_eq!(s, StatusCode::OK);
     wait_for_index(&d.server, &["Left Crack"]).await;
-    let saved = climbid_engine_server::desk::testdb::text(&d.annotations, "wall");
+    let saved = climbid_engine_server::testing::db::text(&d.annotations, "wall");
 
     let (s, _, out) = send(
         &d.app,
@@ -1629,7 +1629,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
     assert_eq!(trash[0]["id"], "wall");
     assert_eq!(trash[0]["deleted_by"], CRAG);
     assert_eq!(trash[0]["lines"], 1);
-    assert!(!climbid_engine_server::desk::testdb::has(
+    assert!(!climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1649,7 +1649,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
     let stale = sidecar_from_trash(&d);
     let (s, _, _) = send(&d.app, desk_put(Some(&crag), Some(ORIGIN), stale)).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert!(!climbid_engine_server::desk::testdb::has(
+    assert!(!climbid_engine_server::testing::db::has(
         &d.annotations,
         "wall"
     ));
@@ -1669,7 +1669,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
 
     // A restart keeps it deleted, and the start-up index leaves it out.
     let deleted = climbid_engine_server::desk::deleted_ids(
-        &climbid_engine_server::desk::testdb::db(&d.annotations),
+        &climbid_engine_server::testing::db::db(&d.annotations),
     )
     .unwrap();
     assert!(deleted.contains("wall"));
@@ -1691,7 +1691,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
     .await;
     assert_eq!(s, StatusCode::OK, "{out}");
     assert_eq!(
-        climbid_engine_server::desk::testdb::text(&d.annotations, "wall"),
+        climbid_engine_server::testing::db::text(&d.annotations, "wall"),
         saved
     );
     wait_for_index(&d.server, &["Left Crack"]).await;
@@ -1704,7 +1704,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
         serde_json::json!([])
     );
     assert!(
-        climbid_engine_server::desk::deleted_ids(&climbid_engine_server::desk::testdb::db(
+        climbid_engine_server::desk::deleted_ids(&climbid_engine_server::testing::db::db(
             &d.annotations
         ))
         .unwrap()
@@ -1726,7 +1726,7 @@ async fn deleting_a_photo_drops_it_from_identify_and_restoring_brings_it_back() 
 
 /// The sidecar kept in the trash record for `wall`.
 fn sidecar_from_trash(d: &Desk) -> String {
-    let trash = climbid_engine_server::desk::testdb::db(&d.annotations)
+    let trash = climbid_engine_server::testing::db::db(&d.annotations)
         .trash()
         .unwrap();
     let record = trash.iter().find(|t| t.id == "wall").expect("in the trash");
@@ -2144,7 +2144,7 @@ async fn a_captured_photo_drawn_on_the_desk_joins_the_index_now_and_after_a_rest
     let folder =
         climbid_engine_topo::folder::Folder::open_all(&d.photos, &[d.captures.as_path()]).unwrap();
     assert!(folder.photos.contains_key(&id) && folder.photos.contains_key("wall"));
-    let store = Arc::new(climbid_engine_server::desk::testdb::db(&d.annotations));
+    let store = Arc::new(climbid_engine_server::testing::db::db(&d.annotations));
     let ix = Index::build_from(&folder, &store, &d.cache).unwrap();
     let ids: Vec<&str> = ix.references.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, [id.as_str()]);
@@ -3582,10 +3582,7 @@ async fn a_climbers_lines_wait_for_review_and_join_identify_once_approved() {
             .join(format!("{id}.jpg"))
             .is_file()
     );
-    assert!(climbid_engine_server::desk::testdb::has(
-        &d.annotations,
-        &id
-    ));
+    assert!(climbid_engine_server::testing::db::has(&d.annotations, &id));
     // The pending copy is gone, and it can't be approved twice.
     assert_eq!(files_in(&kept), 0);
     let (s, _, _) = send(
@@ -3740,7 +3737,7 @@ async fn a_new_view_waits_for_review_and_its_guessed_lines_overwrite_nothing() {
     .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     wait_until("the new view on the desk", || {
-        climbid_engine_server::desk::testdb::has(&d.annotations, &id)
+        climbid_engine_server::testing::db::has(&d.annotations, &id)
     })
     .await;
     assert!(desk_photo_ids(&d, &crag).await.contains(&id));
@@ -4222,7 +4219,7 @@ async fn only_editors_from_our_origin_link_local_climbs() {
 }
 
 fn saved_lines(d: &Desk, id: &str) -> Vec<(String, Vec<[f64; 2]>)> {
-    let text = climbid_engine_server::desk::testdb::text(&d.annotations, id);
+    let text = climbid_engine_server::testing::db::text(&d.annotations, id);
     climbid_engine_topo::format::Sidecar::from_json(&text)
         .unwrap()
         .lines
@@ -4282,7 +4279,7 @@ async fn an_approved_line_is_redrawn_on_the_walls_other_photos_or_set_aside() {
         vec![[0.6, 0.9], [0.65, 0.5], [0.7, 0.1]]
     );
     // The version before is in the history.
-    let history = climbid_engine_server::desk::testdb::history(&d.annotations, "wall").len();
+    let history = climbid_engine_server::testing::db::history(&d.annotations, "wall").len();
     assert!(history >= 1);
 
     // "other" doesn't match: its Left Crack is set aside, Pine stays.
@@ -4843,7 +4840,7 @@ async fn a_crag_admin_reviews_suggestions_for_their_crags_only() {
 
 /// Photo `id`'s saved lines (name, points), or None with no sidecar yet.
 fn lines_if_any(d: &Desk, id: &str) -> Option<Vec<(String, Vec<[f64; 2]>)>> {
-    climbid_engine_server::desk::testdb::has(&d.annotations, id).then(|| saved_lines(d, id))
+    climbid_engine_server::testing::db::has(&d.annotations, id).then(|| saved_lines(d, id))
 }
 
 /// Where each line on photo `id` came from, as the desk shows it: climb name
@@ -4958,9 +4955,10 @@ async fn a_new_capture_of_an_annotated_wall_opens_with_its_lines_guessed() {
     let wall_left = saved_lines(&d, "wall")[0].1.clone();
     assert_eq!(wall_left.len(), 3, "the wall's line as drawn");
     let mut sc: climbid_engine_topo::format::Sidecar =
-        climbid_engine_topo::format::Sidecar::from_json(
-            &climbid_engine_server::desk::testdb::text(&d.annotations, &id),
-        )
+        climbid_engine_topo::format::Sidecar::from_json(&climbid_engine_server::testing::db::text(
+            &d.annotations,
+            &id,
+        ))
         .unwrap();
     sc.lines[1].points = vec![[0.62, 0.9], [0.66, 0.5], [0.7, 0.1]];
     let mut req = desk_put(Some(&c), Some(ORIGIN), serde_json::to_string(&sc).unwrap());
@@ -5320,7 +5318,7 @@ async fn lines_carry_by_spots_picked_by_hand_as_guesses() {
     );
 
     // Again: both climbs are there already, so nothing changes.
-    let before = climbid_engine_server::desk::testdb::text(&d.annotations, "steep");
+    let before = climbid_engine_server::testing::db::text(&d.annotations, "steep");
     let (s, _, body) = send(
         &d.app,
         carry_req(Some(&c), Some(ORIGIN), "steep", &picks_json("wall", None)),
@@ -5332,7 +5330,7 @@ async fn lines_carry_by_spots_picked_by_hand_as_guesses() {
         serde_json::json!({"carried": [], "unplaced": [], "skipped": ["local:left-crack", "local:right-face"]})
     );
     assert_eq!(
-        climbid_engine_server::desk::testdb::text(&d.annotations, "steep"),
+        climbid_engine_server::testing::db::text(&d.annotations, "steep"),
         before
     );
 
