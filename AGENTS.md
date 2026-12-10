@@ -30,6 +30,7 @@ Contracts:
 - The identify server and its deploy config (DigitalOcean).
 - Accuracy eval: held-out photos split by visit, the eval command, results.
 - The opt-in consent log. Uploaded photos are not kept unless the climber opts in.
+- The operator MCP server (`crates/mcp`, `climbid-engine mcp`) for Perry and crag admins: it calls the matcher and stores in process, never the HTTP API (docs/mcp.md).
 
 ## Does not belong in climbid
 

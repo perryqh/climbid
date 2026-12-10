@@ -96,6 +96,12 @@ pub fn routes() -> Router<Arc<Server>> {
 
 fn store(st: &Server) -> Option<&Suggestions> {
     web(st)?;
+    on(st)
+}
+
+/// The suggestions store, when the parts it needs are on (the web pages aside:
+/// [`approve_as`] and [`reject_as`] also serve the operator's MCP server).
+fn on(st: &Server) -> Option<&Suggestions> {
     st.desk.as_ref()?;
     st.captures.as_ref()?;
     st.suggestions.as_deref()
@@ -968,7 +974,7 @@ async fn list(
 
 /// The suggestions for walls in `who`'s crags (decided ones too when `all`),
 /// newest first, with their wall's name. The review list and the daily digest.
-pub(crate) fn for_crags(
+pub fn for_crags(
     st: &Server,
     suggestions: &Suggestions,
     who: &climbid_engine_store::accounts::Who,
@@ -1051,30 +1057,54 @@ async fn approve(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Some(suggestions) = store(&st) else {
+    if store(&st).is_none() {
         return Ok(not_found());
-    };
+    }
     let who = editor(&st, &headers, true)?;
-    let pending = pending_for(&st, suggestions, &who, &id)?;
+    approve_as(&st, &who, &id).await?;
+    Ok(Json(Decided {
+        id,
+        state: "approved",
+    })
+    .into_response())
+}
+
+/// Approves suggestion `id` as `who`, a crag admin or super admin whose crags
+/// hold its wall: its photo becomes a reference photo with its lines, as on the
+/// review page, and the lines the climber drew spread to other photos in the
+/// background ([`Server::settle`] waits for that). The review page's approve,
+/// and the operator's MCP server's.
+pub async fn approve_as(
+    st: &Arc<Server>,
+    who: &climbid_engine_store::accounts::Who,
+    id: &str,
+) -> Result<(), ApiError> {
+    let Some(suggestions) = on(st) else {
+        return Err(ApiError::not_found("suggestions are off"));
+    };
+    if !who.can_edit() {
+        return Err(ApiError::not_allowed());
+    }
+    let pending = pending_for(st, suggestions, who, id)?;
     let by = who.person();
     // Claim it first: a second approve, or a reject, that arrives while this one
     // applies is refused rather than racing it.
-    if !suggestions.claim(&id, by.id).map_err(ApiError::internal)? {
+    if !suggestions.claim(id, by.id).map_err(ApiError::internal)? {
         return Err(ApiError::conflict(
             "someone else is deciding this suggestion; reload the list",
         ));
     }
     let claim = Claim {
         suggestions,
-        id: &id,
+        id,
         done: false,
     };
     let photo = suggestions
-        .photo(&id)
+        .photo(id)
         .map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::not_found("the suggestion's photo is missing"))?;
     let record = origins(
-        &id,
+        id,
         &pending.lines,
         pending.edited.as_deref(),
         &pending.methods,
@@ -1082,7 +1112,7 @@ async fn approve(
         Some(&by),
     );
     apply(
-        &st,
+        st,
         pending.capture,
         photo,
         pending.lines,
@@ -1090,7 +1120,7 @@ async fn approve(
     )
     .await?;
     if !suggestions
-        .approved(&id, by.id)
+        .approved(id, by.id)
         .map_err(ApiError::internal)?
     {
         // Only a restart can take a claim away, and that ends this request too.
@@ -1099,14 +1129,10 @@ async fn approve(
         )));
     }
     claim.keep();
-    record_origins(&st, &record);
-    spread_edited(&st, &id, pending.edited);
+    record_origins(st, &record);
+    spread_edited(st, id, pending.edited);
     eprintln!("suggest {id}: approved");
-    Ok(Json(Decided {
-        id,
-        state: "approved",
-    })
-    .into_response())
+    Ok(())
 }
 
 async fn reject(
@@ -1114,25 +1140,40 @@ async fn reject(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Some(suggestions) = store(&st) else {
+    if store(&st).is_none() {
         return Ok(not_found());
-    };
-    let who = editor(&st, &headers, true)?;
-    pending_for(&st, suggestions, &who, &id)?;
-    if !suggestions
-        .reject(&id, who.id)
-        .map_err(ApiError::internal)?
-    {
-        return Err(ApiError::conflict(
-            "someone else is deciding this suggestion; reload the list",
-        ));
     }
-    eprintln!("suggest {id}: rejected, photo deleted");
+    let who = editor(&st, &headers, true)?;
+    reject_as(&st, &who, &id)?;
     Ok(Json(Decided {
         id,
         state: "rejected",
     })
     .into_response())
+}
+
+/// Rejects suggestion `id` as `who`, a crag admin or super admin whose crags
+/// hold its wall, and deletes its photo. Blocking (SQLite and a file). The
+/// review page's reject, and the operator's MCP server's.
+pub fn reject_as(
+    st: &Server,
+    who: &climbid_engine_store::accounts::Who,
+    id: &str,
+) -> Result<(), ApiError> {
+    let Some(suggestions) = on(st) else {
+        return Err(ApiError::not_found("suggestions are off"));
+    };
+    if !who.can_edit() {
+        return Err(ApiError::not_allowed());
+    }
+    pending_for(st, suggestions, who, id)?;
+    if !suggestions.reject(id, who.id).map_err(ApiError::internal)? {
+        return Err(ApiError::conflict(
+            "someone else is deciding this suggestion; reload the list",
+        ));
+    }
+    eprintln!("suggest {id}: rejected, photo deleted");
+    Ok(())
 }
 
 #[cfg(test)]

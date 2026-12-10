@@ -171,12 +171,7 @@ async fn list(
 
 /// The reports for walls in `who`'s crags (resolved ones too when `all`), newest
 /// first, with wall and climb names. The reports list and the daily digest.
-pub(crate) fn for_crags(
-    st: &Server,
-    reports: &Reports,
-    who: &Who,
-    all: bool,
-) -> Result<Vec<Report>> {
+pub fn for_crags(st: &Server, reports: &Reports, who: &Who, all: bool) -> Result<Vec<Report>> {
     let mut out = reports.list(all)?;
     // A crag admin sees the reports for their crags only.
     out.retain(|r| in_crags(st, who, r));

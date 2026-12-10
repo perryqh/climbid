@@ -155,12 +155,20 @@ pub struct Warp {
     pub anisotropy: f64,
 }
 
+/// The smallest and largest [`Warp::scale`] a plausible view change has.
+pub const MIN_SCALE: f64 = 1.0 / 6.0;
+pub const MAX_SCALE: f64 = 6.0;
+/// The largest [`Warp::anisotropy`] a plausible view change has.
+pub const MAX_ANISOTROPY: f64 = 4.0;
+
 impl Warp {
     /// A view change two photos of the same wall can plausibly have. The bounds are
     /// loose on purpose; real pairs are measured by `climbid-matcher eval-identify`.
     /// `scale_range` isn't bounded: photos tilted up a cliff legitimately reach 6.
     pub fn plausible(&self) -> bool {
-        !self.folds && (1.0 / 6.0..=6.0).contains(&self.scale) && self.anisotropy <= 4.0
+        !self.folds
+            && (MIN_SCALE..=MAX_SCALE).contains(&self.scale)
+            && self.anisotropy <= MAX_ANISOTROPY
     }
 }
 

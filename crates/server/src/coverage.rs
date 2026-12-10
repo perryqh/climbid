@@ -419,6 +419,42 @@ pub fn help_queue(walls: &mut [Wall], photos: &[Drawable]) -> Vec<HelpItem> {
     out
 }
 
+/// The coverage `viewer` sees on this server: every wall from [`compute`], and
+/// for crag admins and super admins the help-draw queue. Blocking: reads the
+/// desk and the live index. The page's answer, and the operator's MCP server's.
+pub fn for_viewer(st: &Server, viewer: &Viewer) -> CoverageOut {
+    let empty = || CoverageOut {
+        has_pack: false,
+        walls: vec![],
+        totals: Totals::default(),
+        more: 0,
+        unplaced: None,
+        help_draw: None,
+    };
+    let Some(desk) = st.desk.as_ref() else {
+        return empty();
+    };
+    let Some(pack) = desk.pack() else {
+        return empty();
+    };
+    let photos = desk.photo_areas();
+    let references: Vec<Reference> = {
+        let ix = st
+            .index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ix.references
+            .iter()
+            .map(|r| Reference::of(&r.id, &r.sidecar))
+            .collect()
+    };
+    let mut out = compute(&pack, &photos, &references, viewer);
+    if let Some(crags) = &viewer.crags {
+        out.help_draw = Some(help_queue(&mut out.walls, &desk.drawables(crags)));
+    }
+    out
+}
+
 async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Response, ApiError> {
     if web(&st).is_none() {
         return Ok(not_found());
@@ -426,40 +462,9 @@ async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
     let who = web_user(&st, &headers, false)?;
     let viewer = Viewer::of(&who);
     let st2 = st.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        let empty = || CoverageOut {
-            has_pack: false,
-            walls: vec![],
-            totals: Totals::default(),
-            more: 0,
-            unplaced: None,
-            help_draw: None,
-        };
-        let Some(desk) = st2.desk.as_ref() else {
-            return empty();
-        };
-        let Some(pack) = desk.pack() else {
-            return empty();
-        };
-        let photos = desk.photo_areas();
-        let references: Vec<Reference> = {
-            let ix = st2
-                .index
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ix.references
-                .iter()
-                .map(|r| Reference::of(&r.id, &r.sidecar))
-                .collect()
-        };
-        let mut out = compute(&pack, &photos, &references, &viewer);
-        if let Some(crags) = &viewer.crags {
-            out.help_draw = Some(help_queue(&mut out.walls, &desk.drawables(crags)));
-        }
-        out
-    })
-    .await
-    .map_err(ApiError::internal)?;
+    let out = tokio::task::spawn_blocking(move || for_viewer(&st2, &viewer))
+        .await
+        .map_err(ApiError::internal)?;
     let mut r = Json(out).into_response();
     // Changes with every desk save; private to the signed-in browser.
     r.headers_mut().insert(

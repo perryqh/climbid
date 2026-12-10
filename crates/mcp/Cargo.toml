@@ -1,0 +1,34 @@
+[package]
+name = "climbid-engine-mcp"
+description = "The operator's MCP server: run identify, explain its answers, run the evals and review the queues from an AI agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.23"
+climbid-engine-topo = { path = "../topo" }
+climbid-engine-matcher = { path = "../matcher" }
+climbid-engine-store = { path = "../store" }
+climbid-engine-server = { path = "../server" }
+image.workspace = true
+# The official MCP Rust SDK. chrono is left out (RUSTSEC-2026-0543), so the
+# default features are listed by hand.
+rmcp = { version = "3.13.0", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+schemars = "1.1.0"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+climbid-engine-topo = { path = "../topo", features = ["testing"] }
+climbid-engine-matcher = { path = "../matcher", features = ["testing"] }
+climbid-engine-store = { path = "../store", features = ["testing"] }
+rmcp = { version = "3.13.0", default-features = false, features = ["base64", "macros", "server", "client"] }
+image.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

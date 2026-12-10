@@ -13,11 +13,13 @@ climbid-engine-topo = { path = "../topo" }
 climbid-engine-matcher = { path = "../matcher" }
 climbid-engine-server = { path = "../server" }
 climbid-engine-store = { path = "../store" }
+climbid-engine-mcp = { path = "../mcp" }
 serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+climbid-engine-topo = { path = "../topo", features = ["testing"] }
 
 [lints]
 workspace = true

@@ -126,3 +126,58 @@ fn backup_db_needs_both_paths() {
         Command::BackupDb { .. }
     ));
 }
+
+#[test]
+fn mcp_reads_the_data_folders_layout_and_writes_stay_off_by_default() {
+    assert!(parse(&["mcp"]).is_err(), "--data is required");
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let Command::Mcp(a) = parse(&["mcp", "--data", data.to_str().unwrap()])
+        .unwrap()
+        .command
+    else {
+        panic!("not mcp");
+    };
+    let c = climbid_engine::mcp_config(a);
+    assert_eq!(c.photos, data.join("photos"));
+    assert_eq!(c.db, data.join("climbid.db"));
+    assert_eq!(c.cache, data.join("cache"));
+    assert_eq!(c.eval_dir.to_str(), Some("eval"));
+    // Optional parts are on only when they're there.
+    assert_eq!((c.pack, c.captures, c.keep_dir), (None, None, None));
+    assert!(!c.allow_writes, "writes are off unless asked");
+    assert_eq!(c.operator, None);
+    assert_eq!(c.radius_m, climbid_engine_matcher::identify::RADIUS_M);
+
+    for part in ["captures", "kept"] {
+        std::fs::create_dir_all(data.join(part)).unwrap();
+    }
+    std::fs::write(data.join("pack.db"), "").unwrap();
+    let Command::Mcp(a) = parse(&[
+        "mcp",
+        "--data",
+        data.to_str().unwrap(),
+        "--db",
+        "elsewhere.db",
+        "--captures",
+        "caps",
+        "--as",
+        "crag@example.com",
+        "--allow-writes",
+        "--radius",
+        "80",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("not mcp");
+    };
+    let c = climbid_engine::mcp_config(a);
+    assert_eq!(c.db.to_str(), Some("elsewhere.db"));
+    assert_eq!(c.pack, Some(data.join("pack.db")));
+    assert_eq!(c.captures.as_deref().and_then(|p| p.to_str()), Some("caps"));
+    assert_eq!(c.keep_dir, Some(data.join("kept")));
+    assert_eq!(c.operator.as_deref(), Some("crag@example.com"));
+    assert!(c.allow_writes);
+    assert_eq!(c.radius_m, 80.0);
+}

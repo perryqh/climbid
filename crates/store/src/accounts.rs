@@ -520,6 +520,43 @@ impl Accounts {
         })
     }
 
+    /// The invited person with this address and their role, as a session of
+    /// theirs would see it, for a caller who has no session: an operator tool on
+    /// the server's own machine acting as that person. None for an address nobody
+    /// invited, or one that was removed. `sub` is empty.
+    pub fn who_by_email(&self, email: &str) -> Result<Option<Who>> {
+        let Some(email) = normalize_email(email) else {
+            return Ok(None);
+        };
+        let conn = self.conn();
+        let row: Option<(UserId, String)> = conn
+            .query_row(
+                "SELECT id, role FROM users WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, role)) = row else {
+            return Ok(None);
+        };
+        // Removed and retired rows aren't roles.
+        let Ok(role) = role.parse::<Role>() else {
+            return Ok(None);
+        };
+        let areas = if role == Role::CragAdmin {
+            areas_of(&conn, id)?
+        } else {
+            Vec::new()
+        };
+        Ok(Some(Who {
+            id,
+            sub: String::new(),
+            email,
+            role,
+            areas,
+        }))
+    }
+
     /// Everyone invited, super admins first, then by email.
     pub fn users(&self) -> Result<Vec<User>> {
         let conn = self.conn();
@@ -973,6 +1010,46 @@ mod tests {
             sha_hex("abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn who_by_email_reads_the_role_and_crags_and_skips_the_uninvited_and_removed() {
+        let a = accounts();
+        let perry = a.who_by_email(" PERRY@example.com ").unwrap().unwrap();
+        assert_eq!(perry.email, "perry@example.com");
+        assert_eq!(perry.role, Role::SuperAdmin);
+        assert_eq!(perry.crags(), Some(Crags::All));
+        assert_eq!(perry.sub, "");
+
+        let friend = a.who_by_email("friend@example.com").unwrap().unwrap();
+        assert_eq!(friend.role, Role::Regular);
+        assert_eq!(friend.crags(), None);
+
+        a.set_role(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            Role::CragAdmin,
+        )
+        .unwrap();
+        a.set_areas(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            &["area-b".into(), "area-a".into()],
+        )
+        .unwrap();
+        let friend = a.who_by_email("friend@example.com").unwrap().unwrap();
+        assert_eq!(friend.role, Role::CragAdmin);
+        assert_eq!(
+            friend.crags(),
+            Some(Crags::Within(vec!["area-a".into(), "area-b".into()]))
+        );
+        assert_eq!(friend.id, a.uid("friend@example.com"));
+
+        assert_eq!(a.who_by_email("stranger@example.com").unwrap(), None);
+        assert_eq!(a.who_by_email("not an email").unwrap(), None);
+        a.remove_user(a.by("perry@example.com"), "friend@example.com")
+            .unwrap();
+        assert_eq!(a.who_by_email("friend@example.com").unwrap(), None);
     }
 
     fn claims(sub: &str, email: &str) -> GoogleClaims {

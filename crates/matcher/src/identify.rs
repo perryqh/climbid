@@ -416,6 +416,16 @@ pub fn identify_with(
     }
 }
 
+/// Where the photo-wide inliers between `reference` and `query` lie in the
+/// query, in its working-image pixels: the points identify's verdict on that
+/// reference rests on. Matches the pair again (about as long as one comparison).
+pub fn query_inliers(reference: &Reference, query: &Extracted, p: &Params) -> Vec<[f64; 2]> {
+    let g = PairGeometry::new(&reference.features, query, p);
+    g.global.as_ref().map_or_else(Vec::new, |fit| {
+        fit.inliers.iter().map(|&i| g.pairs[i].1).collect()
+    })
+}
+
 /// Takes the far references to compare out of `far`: all of them when there are at
 /// most [`FALLBACK_MAX`], else the [`FALLBACK_MAX`] with the most [`prescreen`] hits
 /// (ties by id, so runs repeat). The rest stay in `far`.
@@ -781,6 +791,29 @@ mod tests {
         let ids =
             |v: &[(&Reference, Option<f64>)]| v.iter().map(|r| r.0.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&fallback_shortlist(&mut again, &query)), ids(&picked));
+    }
+
+    #[test]
+    fn query_inliers_lie_inside_the_query_and_number_the_candidates_inliers() {
+        let r = reference("wall", None, 7);
+        let query =
+            Extracted::from_image(crate::features::tests_support::texture(480, 640, 7)).unwrap();
+        let p = Params::default();
+        let pts = query_inliers(&r, &query, &p);
+        let index = Index {
+            references: vec![reference("wall", None, 7)],
+        };
+        let id = identify(&index, &query, None, &[], RADIUS_M, &p);
+        assert_eq!(pts.len(), id.candidates[0].inliers);
+        assert!(pts.len() >= p.min_global);
+        let (w, h) = (f64::from(query.width), f64::from(query.height));
+        assert!(
+            pts.iter()
+                .all(|q| (0.0..=w).contains(&q[0]) && (0.0..=h).contains(&q[1]))
+        );
+        // Other rock: too few to be the same rock.
+        let other = reference("other", None, 99);
+        assert!(query_inliers(&other, &query, &p).len() < p.min_global);
     }
 
     #[test]
