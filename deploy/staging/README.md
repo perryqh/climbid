@@ -1,0 +1,27 @@
+# Staging copy
+
+A second ClimbID, on a home box, for trying things without touching the real
+data: Field Mode photos taken from home with "Pretend I'm at…", test lines,
+notes, suggestions and reports. It runs main's build with `serve --staging`,
+which shows a Staging badge on every page and takes uploads sent from a pretend
+location (the real server refuses those).
+
+It's reached at https://staging.climbid.app through a Cloudflare Tunnel, so the
+box opens no ports. Its data is a copy of production's, made by `refresh.sh`
+whenever you want a clean start.
+
+| Step | Run from the Mac |
+| --- | --- |
+| Once: make a tunnel in the Cloudflare dashboard (Zero Trust > Networks > Tunnels), public hostname `staging.climbid.app` to `http://localhost:8091`, and copy its token | |
+| Once: set up the box (asks for the token and your sudo password) | `GOOGLE_CLIENT_ID=... deploy/staging/setup.sh perry@wilson.local staging.climbid.app` |
+| Once: add `https://staging.climbid.app` to the Google OAuth web client's JavaScript origins | |
+| Copy production's data in (again any time) | `deploy/staging/refresh.sh <droplet-ip> perry@wilson.local` |
+| Run main's latest build | `deploy/staging/update.sh perry@wilson.local` |
+
+On the box: `sudo systemctl status climbid-staging`, logs with
+`sudo journalctl -u climbid-staging -f`. Data is in `/srv/climbid-staging`,
+settings in `/etc/climbid-staging`.
+
+The copy holds what production's database does, people's emails and roles
+included, so everyone signs in as they do on production. Keep the box and the
+Mac's `~/.cache/climbid-staging` as private as the Droplet.
