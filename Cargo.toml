@@ -33,3 +33,28 @@ opt-level = 3
 
 [profile.dev.package.climbid-engine-matcher]
 opt-level = 3
+
+# Pedantic Clippy on for every crate. CI runs clippy with `-D warnings`, so any
+# warning fails the build. The lints allowed below are ones whose fixes would add
+# noise without catching bugs here; each says why.
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Internal crates (publish = false) that mostly return anyhow::Result: an
+# "# Errors" / "# Panics" section on every function would restate the code.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Would put #[must_use] on ~150 plain getters and constructors; the compiler
+# already warns on unused Result, which is where ignoring a value is a bug.
+must_use_candidate = "allow"
+# Image and geometry code converts between pixel counts (usize/u32), signed
+# offsets and f32/f64 constantly, with values far inside every type's range.
+# Checked conversions there would bury the maths.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# x, y, w, h, dx, dy are the clearest names in geometry code.
+many_single_char_names = "allow"
+# Long handlers and matcher pipelines read top to bottom; splitting them only
+# to get under 100 lines would scatter one flow across helpers.
+too_many_lines = "allow"

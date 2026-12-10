@@ -57,3 +57,6 @@ tempfile.workspace = true
 tower.workspace = true
 # Reads the database file directly, to check nothing still names a deleted account.
 rusqlite.workspace = true
+
+[lints]
+workspace = true
