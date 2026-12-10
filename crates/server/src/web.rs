@@ -7862,7 +7862,10 @@ pub(crate) mod tests {
         assert_eq!(crate::digest::run_once(&d.server, now).await, 0);
         until(now).await;
         report_on(&d, &friend, pk::FLATIRON).await;
-        assert_eq!(crate::digest::run_once(&d.server, now + 3600).await, 0);
+        // An hour on, but never past the next 14:00 slot: run between 13:00 and
+        // 14:00 UTC, a plain hour on is tomorrow's digest.
+        let later = (now + 3600).min(crate::digest::slot_at(now, 14) + 86_400 - 1);
+        assert_eq!(crate::digest::run_once(&d.server, later).await, 0);
         // Next day: only what's new since, with the running totals.
         let tomorrow = crate::digest::slot_at(now, 14) + 86_400 + 60;
         assert_eq!(crate::digest::run_once(&d.server, tomorrow).await, 3);
