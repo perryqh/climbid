@@ -2,14 +2,14 @@
 //! sign in, from the server. Both are safe to run while `serve` is running.
 
 use crate::cli::{SessionsAction, UsersAction};
-use climbid_engine_server::auth;
+use climbid_engine_store::accounts;
 use std::path::Path;
 
 /// `sessions list|revoke`.
 pub fn sessions(db: &Path, action: SessionsAction) -> anyhow::Result<()> {
     anyhow::ensure!(db.exists(), "{} doesn't exist; pass --db", db.display());
     // No config files here: these commands only read and delete sessions.
-    let accounts = auth::Accounts::open(db, &[], &[])?;
+    let accounts = accounts::Accounts::open(db, &[], &[])?;
     match action {
         SessionsAction::List => {
             let rows = accounts.summaries()?;
@@ -39,7 +39,7 @@ pub fn sessions(db: &Path, action: SessionsAction) -> anyhow::Result<()> {
 /// `users list|set|crags|remove`.
 pub fn users(db: &Path, action: UsersAction) -> anyhow::Result<()> {
     anyhow::ensure!(db.exists(), "{} doesn't exist; pass --db", db.display());
-    let accounts = auth::Accounts::open(db, &[], &[])?;
+    let accounts = accounts::Accounts::open(db, &[], &[])?;
     match action {
         UsersAction::List => {
             let users = accounts.users()?;
@@ -47,7 +47,7 @@ pub fn users(db: &Path, action: UsersAction) -> anyhow::Result<()> {
                 println!("Nobody is invited.");
             }
             for u in users {
-                let crags = if u.role == auth::Role::CragAdmin {
+                let crags = if u.role == accounts::Role::CragAdmin {
                     match u.areas.as_slice() {
                         [] => "  crags: none".to_string(),
                         a => format!("  crags: {}", a.join(" ")),
@@ -59,12 +59,12 @@ pub fn users(db: &Path, action: UsersAction) -> anyhow::Result<()> {
             }
         }
         UsersAction::Set { email, role } => {
-            let email = accounts.set_role(climbid_engine_server::auth::By::CLI, &email, role)?;
+            let email = accounts.set_role(climbid_engine_store::accounts::By::CLI, &email, role)?;
             println!("{email} is now {role}");
         }
         UsersAction::Crags { email, areas } => {
             let (email, areas) =
-                accounts.set_areas(climbid_engine_server::auth::By::CLI, &email, &areas)?;
+                accounts.set_areas(climbid_engine_store::accounts::By::CLI, &email, &areas)?;
             println!(
                 "{email} crags: {}",
                 if areas.is_empty() {
@@ -75,7 +75,7 @@ pub fn users(db: &Path, action: UsersAction) -> anyhow::Result<()> {
             );
         }
         UsersAction::Remove { email } => {
-            let email = accounts.remove_user(climbid_engine_server::auth::By::CLI, &email)?;
+            let email = accounts.remove_user(climbid_engine_store::accounts::By::CLI, &email)?;
             println!("Removed {email} and ended their sessions");
         }
     }

@@ -1,19 +1,23 @@
 //! Servers for the health and coverage route tests.
 
-use crate::auth::Accounts;
 use crate::auth::testing::{CLIENT_ID, verifier};
 use crate::serve::Server;
 use crate::testing::http::{CRAG, FRIEND, ORIGIN, PERRY};
 use crate::web::WebConfig;
 use climbid_engine_matcher::identify::Index;
+use climbid_engine_store::accounts::Accounts;
 use std::path::Path;
 use std::sync::Arc;
 
 /// PERRY super admin, CRAG crag admin of `crag_areas`, FRIEND regular.
 pub fn accounts(crag_areas: &[&str]) -> Accounts {
     let a = Accounts::temp(&[PERRY.into(), CRAG.into(), FRIEND.into()], &[PERRY.into()]);
-    a.set_role(a.by(PERRY), CRAG, crate::auth::Role::CragAdmin)
-        .unwrap();
+    a.set_role(
+        a.by(PERRY),
+        CRAG,
+        climbid_engine_store::accounts::Role::CragAdmin,
+    )
+    .unwrap();
     let areas: Vec<String> = crag_areas.iter().map(|x| x.to_string()).collect();
     a.set_areas(a.by(PERRY), CRAG, &areas).unwrap();
     a
@@ -43,7 +47,7 @@ pub fn web_server(
     .with_web(WebConfig::new(vec![ORIGIN.into()], CLIENT_ID.into()))
     .unwrap();
     let s = if reports {
-        s.with_reports(crate::reports::Reports::open(&db, None).unwrap())
+        s.with_reports(climbid_engine_store::reports::Reports::open(&db, None).unwrap())
             .unwrap()
     } else {
         s

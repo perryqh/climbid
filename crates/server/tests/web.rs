@@ -1070,7 +1070,7 @@ fn desk_server_full(
         s
     };
     let s = if with_captures {
-        s.with_captures(climbid_engine_server::capture::Store::open(&captures).unwrap())
+        s.with_captures(climbid_engine_store::capture::Store::open(&captures).unwrap())
             .unwrap()
     } else {
         s
@@ -1857,7 +1857,7 @@ fn capture_req(
 }
 
 fn now_ms() -> i64 {
-    climbid_engine_server::clock::now_millis()
+    climbid_engine_store::clock::now_millis()
 }
 
 fn captured(d: &Desk) -> Vec<String> {
@@ -2358,7 +2358,7 @@ fn capture_needs_the_desk() {
     let server = Arc::try_unwrap(server).ok().unwrap();
     assert!(
         server
-            .with_captures(climbid_engine_server::capture::Store::open(dir.path()).unwrap())
+            .with_captures(climbid_engine_store::capture::Store::open(dir.path()).unwrap())
             .is_err()
     );
 }
@@ -2424,10 +2424,10 @@ async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names(
     // The shot types offered are ones the server takes.
     for v in ["wide", "base", "up", "test"] {
         assert!(html.contains(&format!(r#"value="{v}""#)), "{v}");
-        assert!(climbid_engine_server::capture::SHOT_TYPES.contains(&v));
+        assert!(climbid_engine_store::capture::SHOT_TYPES.contains(&v));
     }
     // Every shot type the server takes is offered, the gold-set "test" too.
-    for v in climbid_engine_server::capture::SHOT_TYPES {
+    for v in climbid_engine_store::capture::SHOT_TYPES {
         assert!(html.contains(&format!(r#"value="{v}""#)), "{v}");
     }
     // The app's home page offers it to editors only, under Crag tools.
@@ -2810,8 +2810,8 @@ async fn a_reports_photo_is_kept_only_when_the_climber_shares_it() {
 }
 
 /// Storage that always reports 1 GB free against a 2 GB floor.
-fn low_disk() -> climbid_engine_server::storage::Storage {
-    climbid_engine_server::storage::Storage::new(2 << 30).with_probe(|_| Ok(1 << 30))
+fn low_disk() -> climbid_engine_store::storage::Storage {
+    climbid_engine_store::storage::Storage::new(2 << 30).with_probe(|_| Ok(1 << 30))
 }
 
 #[tokio::test]
@@ -2866,13 +2866,15 @@ fn suggest_server_full(keep: bool, files: &[(&str, u64)], pack: bool) -> (Desk, 
         cache,
     } = desk_server_full(true, true, files, pack);
     let kept = _dir.path().join("kept").join("suggestions");
-    let s =
-        climbid_engine_server::suggest::Suggestions::open(&annotations, keep.then(|| kept.clone()))
-            .unwrap();
+    let s = climbid_engine_store::suggestions::Suggestions::open(
+        &annotations,
+        keep.then(|| kept.clone()),
+    )
+    .unwrap();
     // Rebuild the server around the same folders, now with suggestions.
     drop(app);
     let server = Arc::try_unwrap(server).ok().expect("one owner");
-    let reports = climbid_engine_server::reports::Reports::open(&annotations, None).unwrap();
+    let reports = climbid_engine_store::reports::Reports::open(&annotations, None).unwrap();
     let server = Arc::new(
         server
             .with_suggestions(s)
@@ -2933,7 +2935,10 @@ fn suggest_req_with(
         // The page sends the licence with the consent; a test that wants
         // it missing passes its own "licence" field.
         if !more.iter().any(|(k, _)| *k == "licence") {
-            fs.push(("licence", climbid_engine_server::suggest::LICENCE_VERSION));
+            fs.push((
+                "licence",
+                climbid_engine_store::suggestions::LICENCE_VERSION,
+            ));
         }
     }
     fs.extend_from_slice(more);
@@ -2990,7 +2995,7 @@ async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
 }
 
 /// Rebuilds `d` around the same folders with `storage`'s free-space floor.
-fn with_storage(d: Desk, storage: climbid_engine_server::storage::Storage) -> Desk {
+fn with_storage(d: Desk, storage: climbid_engine_store::storage::Storage) -> Desk {
     let Desk {
         _dir,
         server,
@@ -3002,10 +3007,8 @@ fn with_storage(d: Desk, storage: climbid_engine_server::storage::Storage) -> De
     } = d;
     drop(app);
     let server = Arc::try_unwrap(server).ok().expect("one owner");
-    let server = Arc::new(server.with_storage(
-        storage,
-        climbid_engine_server::storage::Retention::default(),
-    ));
+    let server =
+        Arc::new(server.with_storage(storage, climbid_engine_store::storage::Retention::default()));
     Desk {
         app: climbid_engine_server::serve::app(server.clone()),
         server,
@@ -3021,7 +3024,7 @@ fn with_storage(d: Desk, storage: climbid_engine_server::storage::Storage) -> De
 async fn a_climber_may_have_twenty_suggestions_waiting_and_no_more() {
     let (d, kept) = suggest_server(true);
     let friend = signed_in(&d.app, FRIEND).await;
-    let max = climbid_engine_server::suggest::MAX_PENDING_PER_ACCOUNT;
+    let max = climbid_engine_store::suggestions::MAX_PENDING_PER_ACCOUNT;
     for i in 0..max {
         let (s, _, body) = send(
             &d.app,
@@ -3129,7 +3132,7 @@ async fn delete_my_data_removes_a_climbers_photos_and_name_and_signs_them_out() 
     let server = Arc::new(
         server
             .with_reports(
-                climbid_engine_server::reports::Reports::open(
+                climbid_engine_store::reports::Reports::open(
                     &annotations,
                     Some(report_photos.clone()),
                 )
@@ -3265,7 +3268,7 @@ async fn delete_my_data_removes_a_climbers_photos_and_name_and_signs_them_out() 
     assert_eq!(list[0]["id"], approved.as_str());
     assert_eq!(
         list[0]["suggester"],
-        climbid_engine_server::auth::DELETED_ACCOUNT
+        climbid_engine_store::accounts::DELETED_ACCOUNT
     );
     assert!(desk_photo_ids(&d, &crag).await.contains(&approved));
     assert_eq!(uploader_of(desk_uploaders(&d, &crag).await), None);
@@ -3287,7 +3290,7 @@ async fn delete_my_data_removes_a_climbers_photos_and_name_and_signs_them_out() 
     assert_eq!(reports.len(), 2);
     let theirs = reports
         .iter()
-        .find(|r| r["reporter"] == climbid_engine_server::auth::DELETED_ACCOUNT)
+        .find(|r| r["reporter"] == climbid_engine_store::accounts::DELETED_ACCOUNT)
         .unwrap();
     assert_eq!(theirs["has_photo"], false);
     assert_eq!(theirs["note"], "");
@@ -3434,7 +3437,7 @@ async fn an_admin_who_deletes_their_data_is_unnamed_everywhere_and_keeps_their_c
     assert_eq!(row["suggester"], FRIEND);
     assert_eq!(
         row["decided_by"],
-        climbid_engine_server::auth::DELETED_ACCOUNT
+        climbid_engine_store::accounts::DELETED_ACCOUNT
     );
     assert_eq!(places_naming(&d.annotations, CRAG), ["users.email"]);
     // Signed out, but still a crag admin of the same crags on signing in again.
@@ -3796,7 +3799,7 @@ async fn a_crag_admins_new_view_is_a_reference_photo_at_once() {
 async fn new_views_count_toward_the_waiting_cap_and_stop_when_the_disk_is_nearly_full() {
     let (d, kept) = suggest_server(true);
     let friend = signed_in(&d.app, FRIEND).await;
-    let max = climbid_engine_server::suggest::MAX_PENDING_PER_ACCOUNT;
+    let max = climbid_engine_store::suggestions::MAX_PENDING_PER_ACCOUNT;
     for i in 0..max {
         let (s, _, body) = send(
             &d.app,
@@ -4297,7 +4300,7 @@ async fn an_approved_line_is_redrawn_on_the_walls_other_photos_or_set_aside() {
         .unwrap()
         .iter()
         .map(|r| {
-            assert_eq!(r["reporter"], climbid_engine_server::reports::CLIMBID);
+            assert_eq!(r["reporter"], climbid_engine_store::reports::CLIMBID);
             (
                 r["request_id"].as_str().unwrap().to_string(),
                 r["what"].as_str().unwrap().to_string(),
@@ -4310,11 +4313,11 @@ async fn an_approved_line_is_redrawn_on_the_walls_other_photos_or_set_aside() {
         vec![
             (
                 "lonely".into(),
-                climbid_engine_server::reports::LINE_KEPT.into()
+                climbid_engine_store::reports::LINE_KEPT.into()
             ),
             (
                 "other".into(),
-                climbid_engine_server::reports::LINE_SET_ASIDE.into()
+                climbid_engine_store::reports::LINE_SET_ASIDE.into()
             ),
         ]
     );
@@ -4379,7 +4382,7 @@ fn crag_admin_of(server: &Server, email: &str, areas: &[&str]) {
     a.set_role(
         a.by(PERRY),
         email,
-        climbid_engine_server::auth::Role::CragAdmin,
+        climbid_engine_store::accounts::Role::CragAdmin,
     )
     .unwrap();
     let areas: Vec<String> = areas.iter().map(|a| a.to_string()).collect();
@@ -4732,7 +4735,10 @@ fn suggest_on(cookie: &str, client: &str, area: &str, seed: u64) -> Request<Body
         ("lines", LINE),
         ("area_uuid", area),
         ("consent", "true"),
-        ("licence", climbid_engine_server::suggest::LICENCE_VERSION),
+        (
+            "licence",
+            climbid_engine_store::suggestions::LICENCE_VERSION,
+        ),
     ];
     let photo = jpeg(seed);
     let (ct, body) = form(Some(&photo), &fs);
@@ -5941,14 +5947,14 @@ async fn the_suggest_page_shows_the_licence_text_word_for_word() {
     let (s, _, body) = send(&d.app, get("/suggest/", Some(&friend))).await;
     assert_eq!(s, StatusCode::OK);
     assert!(
-        body.contains(climbid_engine_server::suggest::LICENCE_TEXT),
+        body.contains(climbid_engine_store::suggestions::LICENCE_TEXT),
         "page text and LICENCE_TEXT differ"
     );
     assert!(body.contains(r#"id="licence-tick""#));
     let js = include_str!("../web/desk.js");
     assert!(js.contains(&format!(
         "const LICENCE_VERSION = '{}';",
-        climbid_engine_server::suggest::LICENCE_VERSION
+        climbid_engine_store::suggestions::LICENCE_VERSION
     )));
 }
 

@@ -12,6 +12,7 @@ clap.workspace = true
 climbid-engine-topo = { path = "../topo" }
 climbid-engine-matcher = { path = "../matcher" }
 climbid-engine-server = { path = "../server" }
+climbid-engine-store = { path = "../store" }
 serde_json.workspace = true
 tokio.workspace = true
 

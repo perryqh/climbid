@@ -3,7 +3,6 @@
 //! All reading, checking and writing of sidecars happens here. The page in
 //! `web/` only handles pointer input and draws the overlay.
 
-use crate::auth::Crags;
 use anyhow::{Context, Result};
 use axum::Extension;
 use axum::extract::{Path as UrlPath, Query, State as AxState};
@@ -11,6 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use climbid_engine_store::accounts::Crags;
 use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
@@ -1440,7 +1440,7 @@ async fn put_note(
 
 /// The most climb starts one photo takes in one request: as many climbs as
 /// a capture may tag.
-pub const MAX_STARTS: usize = crate::capture::MAX_TARGETS;
+pub const MAX_STARTS: usize = climbid_engine_store::capture::MAX_TARGETS;
 /// A climb name's length limit, as for capture tags.
 pub const MAX_START_NAME: usize = 200;
 
@@ -3197,7 +3197,8 @@ async fn put_check(
 ) -> Result<Json<CheckOut>, ApiError> {
     let input: CheckIn =
         serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
-    check_day(&input.checked_on, crate::clock::now_unix()).map_err(ApiError::unprocessable)?;
+    check_day(&input.checked_on, climbid_engine_store::clock::now_unix())
+        .map_err(ApiError::unprocessable)?;
     st.entry_in(&id, &crags(scope))?;
     let by = actor.map(|Extension(Actor(who))| who);
     let st2 = st.clone();
@@ -3445,9 +3446,7 @@ mod tests {
     }
 
     use axum::body::Body;
-
     use axum::http::Request;
-
     use climbid_engine_topo::pack::testing as pk;
 
     struct Fixture {

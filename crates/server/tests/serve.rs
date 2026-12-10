@@ -349,8 +349,8 @@ async fn opted_in_photos_are_not_kept_when_the_disk_is_nearly_full() {
         .ok()
         .unwrap()
         .with_storage(
-            climbid_engine_server::storage::Storage::new(2 << 30).with_probe(|_| Ok(1 << 30)),
-            climbid_engine_server::storage::Retention::default(),
+            climbid_engine_store::storage::Storage::new(2 << 30).with_probe(|_| Ok(1 << 30)),
+            climbid_engine_store::storage::Retention::default(),
         );
     let app = app(Arc::new(st));
     let mut f = near();

@@ -1,6 +1,5 @@
 //! A test server and the requests a browser sends it: sign-in, cookies, JSON.
 
-use crate::auth::Accounts;
 use crate::auth::testing::{CLIENT_ID, id_token, verifier};
 use crate::serve::Server;
 use crate::testing::photos::{form, reference};
@@ -9,6 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use climbid_engine_matcher::identify::Index;
+use climbid_engine_store::accounts::Accounts;
 use http_body_util::BodyExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ pub struct Opts {
     pub keep_dir: Option<PathBuf>,
     pub rate_per_hour: Option<u32>,
     pub references: bool,
-    pub storage: Option<crate::storage::Storage>,
+    pub storage: Option<climbid_engine_store::storage::Storage>,
 }
 
 impl Default for Opts {
@@ -62,13 +62,13 @@ pub fn build(o: Opts) -> Router {
     )
     .unwrap();
     let s = match o.storage {
-        Some(st) => s.with_storage(st, crate::storage::Retention::default()),
+        Some(st) => s.with_storage(st, climbid_engine_store::storage::Retention::default()),
         None => s,
     };
     let s = if o.web {
         let origins = o.origins.iter().map(|x| x.to_string()).collect();
         let photos = o.keep_dir.as_ref().map(|k| k.join("reports"));
-        let reports = crate::reports::Reports::open(&db, photos).unwrap();
+        let reports = climbid_engine_store::reports::Reports::open(&db, photos).unwrap();
         s.with_web(WebConfig::new(origins, CLIENT_ID.into()))
             .unwrap()
             .with_reports(reports)
@@ -105,10 +105,18 @@ pub fn test_accounts_at(db: &Path) -> Accounts {
 }
 
 pub fn with_test_roles(a: Accounts) -> Accounts {
-    a.set_role(a.by(PERRY), CRAG, crate::auth::Role::CragAdmin)
-        .unwrap();
-    a.set_areas(a.by(PERRY), CRAG, &[crate::auth::ALL_CRAGS.into()])
-        .unwrap();
+    a.set_role(
+        a.by(PERRY),
+        CRAG,
+        climbid_engine_store::accounts::Role::CragAdmin,
+    )
+    .unwrap();
+    a.set_areas(
+        a.by(PERRY),
+        CRAG,
+        &[climbid_engine_store::accounts::ALL_CRAGS.into()],
+    )
+    .unwrap();
     a
 }
 

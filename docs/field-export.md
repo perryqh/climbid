@@ -1,7 +1,7 @@
 # Field export format
 
 The web capture page (`/capture`) writes this `inventory.json` format into the
-server's captures folder (`crates/server/src/capture.rs`), and the server and
+server's captures folder (`crates/store/src/capture.rs`), and the server and
 desk read it (`crates/topo/src/folder.rs`). It began as the retired Android
 app's Edit Mode export (`field_export.zip`); this repo is now its source.
 

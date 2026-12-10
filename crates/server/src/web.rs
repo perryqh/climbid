@@ -14,7 +14,6 @@
 //! None of these routes are part of the identify API contract: only the pages
 //! served here call them. With no `--web-origin` they all answer 404.
 
-use crate::auth::{SignInError, Who};
 use crate::serve::{ApiError, IdentifyResponse, Server, identify_as};
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::rejection::JsonRejection;
@@ -24,6 +23,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use climbid_engine_store::accounts::{SignInError, Who};
 use climbid_engine_topo::db::UserId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -228,7 +228,9 @@ async fn desk_guard(State(st): State<Arc<Server>>, mut req: Request, next: Next)
     };
     match who {
         Ok(w) if w.can_edit() => {
-            let crags = w.crags().unwrap_or(crate::auth::Crags::Within(vec![]));
+            let crags = w
+                .crags()
+                .unwrap_or(climbid_engine_store::accounts::Crags::Within(vec![]));
             req.extensions_mut().insert(crate::desk::Scope(crags));
             req.extensions_mut().insert(crate::desk::Actor(w.person()));
         }
@@ -470,7 +472,7 @@ pub(crate) fn web_super_admin(
 #[derive(Serialize)]
 struct MeOut {
     email: String,
-    role: crate::auth::Role,
+    role: climbid_engine_store::accounts::Role,
     /// May change the reference set: the pages show the capture and desk tiles.
     editor: bool,
     /// A crag admin's crags, when they aren't given every crag. Empty: none yet.
@@ -482,7 +484,7 @@ impl MeOut {
     fn new(st: &Server, w: Who) -> Self {
         let pack = st.desk.as_ref().and_then(|d| d.pack());
         let crags = match w.crags() {
-            Some(crate::auth::Crags::Within(v)) => Some(
+            Some(climbid_engine_store::accounts::Crags::Within(v)) => Some(
                 v.iter()
                     .map(|u| climbid_engine_topo::folder::Tag {
                         uuid: u.clone(),
@@ -568,10 +570,15 @@ async fn sign_in(
                 .and_then(|c| c.email.as_deref());
             if let Some(email) = email {
                 let name = c.and_then(|c| c.name.as_deref());
-                match accounts.add_to_waitlist(email, name, crate::waitlist::Via::Google) {
+                match accounts.add_to_waitlist(
+                    email,
+                    name,
+                    climbid_engine_store::waitlist::Via::Google,
+                ) {
                     Ok(Some(t)) => {
                         eprintln!("web session: not invited; on the waiting list");
-                        let email = crate::auth::normalize_email(email).unwrap_or_default();
+                        let email = climbid_engine_store::accounts::normalize_email(email)
+                            .unwrap_or_default();
                         return Ok(crate::waitlist::waitlisted(&email, &t));
                     }
                     Ok(None) => {}
@@ -591,7 +598,7 @@ async fn sign_in(
 pub(crate) fn session_response(
     st: &Server,
     w: &WebConfig,
-    accounts: &crate::auth::Accounts,
+    accounts: &climbid_engine_store::accounts::Accounts,
     token: &str,
 ) -> Result<Response, ApiError> {
     let who = accounts.who(token).ok_or_else(ApiError::unauthorized)?;
@@ -759,11 +766,11 @@ async fn save_capture(
     st: &Server,
     headers: &HeaderMap,
     mp: Result<Multipart, MultipartRejection>,
-    store: Arc<crate::capture::Store>,
+    store: Arc<climbid_engine_store::capture::Store>,
     desk: Arc<crate::desk::State>,
 ) -> Result<(StatusCode, CaptureOut), ApiError> {
-    use crate::capture::{NewCapture, SaveError, Saved};
-    use crate::clock::now_millis;
+    use climbid_engine_store::capture::{NewCapture, SaveError, Saved};
+    use climbid_engine_store::clock::now_millis;
     let who = web_editor(st, headers)?;
     // Before reading the upload: the page keeps the photo and tries again later.
     if !st.storage.room(store.dir()) {
@@ -890,12 +897,11 @@ pub(crate) async fn record_uploader(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::Accounts;
     use crate::auth::testing::{CLIENT_ID, verifier};
     use crate::testing::http::*;
     use crate::testing::photos::{AT, jpeg};
-
     use climbid_engine_matcher::identify::Index;
+    use climbid_engine_store::accounts::Accounts;
     use climbid_engine_topo::photo::PhotoFacts;
     use std::path::Path;
 
@@ -1302,7 +1308,7 @@ mod tests {
         let st = app_server(());
         let (_, accounts) = st.sign_in.as_ref().unwrap();
         let open = |email: &str| {
-            let claims = crate::auth::GoogleClaims {
+            let claims = climbid_engine_store::accounts::GoogleClaims {
                 sub: format!("sub-{email}"),
                 email: Some(email.into()),
                 email_verified: Some(true),

@@ -2,7 +2,11 @@
 //! turns on each part of the web app the flags ask for, then runs the server.
 
 use crate::cli::ServeArgs;
-use climbid_engine_server::{auth, capture, desk, reports, serve, suggest, web};
+use climbid_engine_server::{auth, desk, serve, web};
+use climbid_engine_store::accounts;
+use climbid_engine_store::capture;
+use climbid_engine_store::reports::Reports;
+use climbid_engine_store::suggestions::Suggestions;
 
 /// Runs the server until it is stopped.
 pub fn run(args: ServeArgs) -> anyhow::Result<()> {
@@ -60,7 +64,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     // Before anything opens the database: the older separate files become
     // it, once. A merge that fails stops the server with nothing changed.
     if let Some(from) = &merge_from
-        && let Some(merged) = climbid_engine_server::merge::merge_if_new(from, &db)?
+        && let Some(merged) = climbid_engine_store::merge::merge_if_new(from, &db)?
     {
         print!("{}: {merged}", db.display());
     }
@@ -73,7 +77,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         Some(f) => auth::read_emails_file(f)?,
         None => vec![],
     };
-    let accounts = auth::Accounts::open(&db, &invited, &editor_emails)?;
+    let accounts = accounts::Accounts::open(&db, &invited, &editor_emails)?;
     let store = std::sync::Arc::new(open_annotations(&db, import_annotations.as_deref())?);
     // Photos deleted on the desk stay out of matching.
     let mut indexed = open_photos()?;
@@ -124,8 +128,8 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         sign_in,
     )?
     .with_storage(
-        climbid_engine_server::storage::Storage::new(min_free_mb.saturating_mul(1 << 20)),
-        climbid_engine_server::storage::Retention {
+        climbid_engine_store::storage::Storage::new(min_free_mb.saturating_mul(1 << 20)),
+        climbid_engine_store::storage::Retention {
             keep_days,
             report_photo_days,
         },
@@ -150,7 +154,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     }
     let server = server.with_batch_keys(&batch_keys);
     // Identify counters for the health page.
-    let server = server.with_metrics(climbid_engine_server::health::Metrics::open(&db)?);
+    let server = server.with_metrics(climbid_engine_store::metrics::Metrics::open(&db)?);
     let server = match (web_origin.is_empty(), web_client_id) {
         (true, _) => server,
         (false, Some(id)) => {
@@ -175,7 +179,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
             // opted-in photos.
             let reports_db = db.clone();
             let report_photos = keep_dir.as_ref().map(|k| k.join("reports"));
-            let reports = reports::Reports::open(&reports_db, report_photos)?;
+            let reports = Reports::open(&reports_db, report_photos)?;
             println!(
                 "reports at /reports for editors: {}{}",
                 reports_db.display(),
@@ -215,7 +219,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
                     // Lines from everyone: editors' apply at once, others'
                     // wait for review with their photo in the keep folder.
                     let photos = keep_dir.as_ref().map(|k| k.join("suggestions"));
-                    let suggestions = suggest::Suggestions::open(&db, photos)?;
+                    let suggestions = Suggestions::open(&db, photos)?;
                     println!(
                         "suggested lines at /suggest/: {}{}",
                         db.display(),

@@ -30,12 +30,9 @@ fn inside(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
 
 // ---- routes ----
 
-use climbid_engine_server::auth::{Accounts, Crags};
-
 use axum::body::Body;
-
 use axum::http::Request;
-
+use climbid_engine_store::accounts::{Accounts, Crags};
 use std::path::Path;
 
 const BATCH_KEY: &str = "batch-key-for-tests";

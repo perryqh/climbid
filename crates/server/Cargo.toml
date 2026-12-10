@@ -11,14 +11,12 @@ anyhow.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 climbid-engine-topo = { path = "../topo" }
 climbid-engine-matcher = { path = "../matcher" }
+climbid-engine-store = { path = "../store" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-getrandom = "0.4.3"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto", "use_pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
-rusqlite.workspace = true
-rustix = { version = "1.1.6", features = ["fs"] }
 tokio.workspace = true
 # Only with the `testing` feature.
 tempfile = { workspace = true, optional = true }
@@ -40,6 +38,7 @@ testing = [
     "dep:serde_norway",
     "climbid-engine-topo/testing",
     "climbid-engine-matcher/testing",
+    "climbid-engine-store/testing",
 ]
 
 [dev-dependencies]
@@ -49,9 +48,12 @@ climbid-engine-server = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 climbid-engine-topo = { path = "../topo", features = ["testing"] }
 climbid-engine-matcher = { path = "../matcher", features = ["testing"] }
+climbid-engine-store = { path = "../store", features = ["testing"] }
 jsonschema = { version = "0.64.1", default-features = false }
 serde_norway = "0.9.42"
 http-body-util.workspace = true
 image.workspace = true
 tempfile.workspace = true
 tower.workspace = true
+# Reads the database file directly, to check nothing still names a deleted account.
+rusqlite.workspace = true

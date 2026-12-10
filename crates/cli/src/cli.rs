@@ -2,7 +2,7 @@
 //! Each command's work is in its own module (see `lib.rs`).
 
 use clap::{Args, Parser, Subcommand};
-use climbid_engine_server::auth;
+use climbid_engine_store::accounts;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -95,7 +95,7 @@ pub enum UsersAction {
     /// Everyone invited, with their role.
     List,
     /// Invite an email, or change its role: super_admin, crag_admin or regular.
-    Set { email: String, role: auth::Role },
+    Set { email: String, role: accounts::Role },
     /// Set the crags a crag admin may change: OpenBeta area ids, or `*` for all.
     /// No ids: none.
     Crags { email: String, areas: Vec<String> },
@@ -202,24 +202,24 @@ pub struct ServeArgs {
     #[arg(long)]
     pub no_digest: bool,
     /// Days a sign-in session may go unused before it ends.
-    #[arg(long, default_value_t = auth::SESSION_MAX_IDLE.as_secs() / 86_400,
+    #[arg(long, default_value_t = accounts::SESSION_MAX_IDLE.as_secs() / 86_400,
           value_parser = clap::value_parser!(u64).range(1..=3650))]
     pub session_max_idle_days: u64,
     /// Days a sign-in session lasts from sign-in, however often it's used.
-    #[arg(long, default_value_t = auth::SESSION_MAX_AGE.as_secs() / 86_400,
+    #[arg(long, default_value_t = accounts::SESSION_MAX_AGE.as_secs() / 86_400,
           value_parser = clap::value_parser!(u64).range(1..=3650))]
     pub session_max_age_days: u64,
     /// Refuse photo uploads (captures, suggestions, kept and report photos)
     /// when the disk has less than this many MB free. 0: never refuse.
-    #[arg(long, default_value_t = climbid_engine_server::storage::MIN_FREE_MB)]
+    #[arg(long, default_value_t = climbid_engine_store::storage::MIN_FREE_MB)]
     pub min_free_mb: u64,
     /// Days an opted-in identify photo stays in --keep-dir. Also the most any
     /// report photo is kept.
-    #[arg(long, default_value_t = climbid_engine_server::storage::KEEP_DAYS,
+    #[arg(long, default_value_t = climbid_engine_store::storage::KEEP_DAYS,
           value_parser = clap::value_parser!(u64).range(1..=3650))]
     pub keep_days: u64,
     /// Days a report's photo stays once the report is resolved.
-    #[arg(long, default_value_t = climbid_engine_server::storage::REPORT_PHOTO_DAYS,
+    #[arg(long, default_value_t = climbid_engine_store::storage::REPORT_PHOTO_DAYS,
           value_parser = clap::value_parser!(u64).range(0..=3650))]
     pub report_photo_days: u64,
     /// Requests each API key may make per hour, after a burst of 10. 0: no limit.
