@@ -1,0 +1,14 @@
+name: Idea
+description: Suggest a feature or a change
+labels: [idea]
+body:
+  - type: markdown
+    attributes:
+      value: "Please check docs/GOALS.md first: ideas that serve a goal there are the most likely to happen."
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What would you like, and what problem does it solve for climbers or crag admins?
+    validations:
+      required: true

@@ -1,9 +1,7 @@
 //! The matcher: which reference photo a new photo shows, and its route lines carried
 //! onto it.
 //!
-//! The server uses the modules below plus the few names re-exported here, and
-//! nothing else. Keep it that way: the public repo builds the server against a
-//! stand-in crate that provides exactly this surface.
+//! How it fits together, step by step: `docs/how-it-works.md`.
 
 pub mod canonical;
 pub mod descriptors;

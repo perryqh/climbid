@@ -1,0 +1,24 @@
+name: Bug report
+description: Something in ClimbID doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Security problems go through the Security tab, not here (see SECURITY.md). Please don't attach photos of people or anything private."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: The page (for example /identify or /desk/), or the command you ran.
+  - type: input
+    id: device
+    attributes:
+      label: Phone or browser
+      description: For example "Pixel 8, Chrome" or "iPhone 15, installed web app".

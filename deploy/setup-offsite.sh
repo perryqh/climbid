@@ -3,7 +3,7 @@
 #   deploy/setup-offsite.sh <droplet-ip>
 # e.g. deploy/setup-offsite.sh 203.0.113.10
 #
-# Before running it, make a bucket and a key for it (README, "Backups and
+# Before running it, make a bucket and a key for it (docs/operations.md, "Backups and
 # alerts"). Then this:
 #   1. makes the encryption key on this Mac, at ~/.config/climbid/offsite-backup-key.txt,
 #      unless it's there already. Only its public half goes to the Droplet, so
