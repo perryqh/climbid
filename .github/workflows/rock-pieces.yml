@@ -35,8 +35,6 @@ jobs:
     timeout-minutes: 120
     env:
       CLIMBID_BATCH_KEY: ${{ secrets.ROCK_PIECES_KEY }}
-      VENV: ${{ runner.temp }}/rock-pieces/venv
-      MODEL_DIR: ${{ runner.temp }}/rock-pieces/MobileSAM
     steps:
       - name: Skip without a batch key
         id: key
@@ -47,6 +45,13 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.key.outputs.skip != '1'
+      # The runner context isn't available in a job's env, so the paths are
+      # set here, in the job's temp folder.
+      - name: Paths
+        if: steps.key.outputs.skip != '1'
+        run: |
+          echo "VENV=$RUNNER_TEMP/rock-pieces/venv" >> "$GITHUB_ENV"
+          echo "MODEL_DIR=$RUNNER_TEMP/rock-pieces/MobileSAM" >> "$GITHUB_ENV"
       - name: Python environment
         if: steps.key.outputs.skip != '1'
         run: |
