@@ -155,6 +155,8 @@ jobs:
         run: node crates/server/web/tests/invite_links.cjs
       - name: Sign-in page (/app signed out and /join) tests
         run: node crates/server/web/tests/sign_in_page.cjs
+      - name: Dark mode (landing page and every page's bar colour)
+        run: node crates/server/web/tests/dark_mode.cjs
       - name: Waiting list and crag admin requests
         run: node crates/server/web/tests/waitlist.cjs
       - name: Identify upload and scan
