@@ -168,6 +168,7 @@ deploy/pull.sh <ip> ~/Software/climbid-project/field/server ~/Software/climbid-p
 deploy/setup-offsite.sh <ip>                   # once: encrypted off-site backups (bucket first, see below)
 deploy/setup-alerts.sh <ip> <email>            # once: hourly checks on the Droplet email you (after setup-mail.sh)
 deploy/setup-uptime.sh <email>                 # once: DigitalOcean checks the site from outside
+deploy/setup-firewall.sh <ip>                  # once, after Cloudflare proxies the domains: only Cloudflare reaches 80/443
 ```
 
 `seed.sh` refuses when the Droplet already has photos (pass `--force` to add and update; it never deletes). On first install `deploy.sh` makes an API key for `/v1/identify` in `/etc/climbid-engine/api-keys` and prints it once. Add keys there (one per line) and restart to rotate. Opted-in photos land in `/srv/climbid-engine/kept/`. Logs: `ssh root@<ip> journalctl -u climbid-engine`.
