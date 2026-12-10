@@ -143,6 +143,7 @@ async fn set_crags(
         )
     })?;
     let pack = st.desk.as_ref().and_then(|d| d.pack());
+    let pack = pack.as_deref();
     for a in areas.iter().map(|a| a.trim()).filter(|a| *a != ALL_CRAGS) {
         let known = match pack {
             Some(p) => p.areas.contains_key(a),
@@ -166,7 +167,7 @@ async fn areas(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Resp
     }
     web_super_admin(&st, &headers, false)?;
     let out = match st.desk.as_ref().and_then(|d| d.pack()) {
-        Some(p) => crate::desk::area_choices(p, &Crags::All),
+        Some(p) => crate::desk::area_choices(&p, &Crags::All),
         None => vec![],
     };
     Ok(Json(out).into_response())

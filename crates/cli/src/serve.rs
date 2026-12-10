@@ -26,6 +26,9 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         editors,
         web_origin,
         pack,
+        pack_releases_url,
+        pack_id,
+        no_pack_updates,
         captures,
         mail_api_key_file,
         mail_from,
@@ -159,6 +162,8 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         (true, _) => server,
         (false, Some(id)) => {
             println!("web app on for {}", web_origin.join(", "));
+            // Pack updates install to --pack even when it doesn't exist yet.
+            let pack_file = pack.clone().filter(|_| !no_pack_updates);
             let pack = pack.filter(|p| {
                 let ok = p.exists();
                 if !ok {
@@ -193,6 +198,21 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
                 .with_web(web::WebConfig::new(web_origin, id))?
                 .with_reports(reports)?
                 .with_desk(desk, cache.clone())?;
+            let server = match pack_file {
+                Some(p) => {
+                    println!(
+                        "pack updates on for super admins: {pack_id} from {pack_releases_url}"
+                    );
+                    server.with_pack_updates(
+                        climbid_engine_server::pack_update::PackUpdates::new(
+                            p,
+                            pack_releases_url,
+                            pack_id,
+                        )?,
+                    )?
+                }
+                None => server,
+            };
             let server = match &mail_api_key_file {
                 Some(f) => {
                     println!("email sign-in links on, from {mail_from}");

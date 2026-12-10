@@ -20,7 +20,7 @@ use climbid_engine_topo::store::{
 };
 use climbid_engine_topo::validate::{self, Issue, Level};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -82,12 +82,21 @@ struct AreaBook {
     set: BTreeMap<String, String>,
 }
 
+/// See [`State::pack_uses`]: photo ids by climb uuid and by area uuid.
+#[derive(Default, Debug)]
+pub struct PackUses {
+    pub climbs: BTreeMap<String, Vec<String>>,
+    pub areas: BTreeMap<String, Vec<String>>,
+}
+
 pub struct State {
     /// The photos. Web capture adds to it while serving.
     folder: RwLock<Folder>,
     /// Sidecars, their history, names, desk-set areas and deleted photos.
     store: Arc<Store>,
-    pack: Option<Pack>,
+    /// The climbid-data pack. A super admin can swap in a newer one while the
+    /// server runs (see `pack_update.rs`), so readers take a cheap `Arc` copy.
+    pack: RwLock<Option<Arc<Pack>>>,
     /// Photo facts by id. Reading one hashes a 5 MB file, so keep them.
     facts: Mutex<HashMap<String, PhotoFacts>>,
     /// Keep the previous version of a sidecar in the store's history on save.
@@ -147,7 +156,7 @@ impl State {
         }
         Ok(Self {
             folder: RwLock::new(folder),
-            pack,
+            pack: RwLock::new(pack.map(Arc::new)),
             facts: Mutex::default(),
             keep_history: false,
             on_save: None,
@@ -247,7 +256,7 @@ impl State {
         }
         let sidecar = self.read_sidecar(&entry.id).ok().flatten();
         self.areas_mut()
-            .place(&mut entry, self.pack.as_ref(), sidecar.as_ref());
+            .place(&mut entry, self.pack().as_deref(), sidecar.as_ref());
         let mut f = self.folder.write().unwrap_or_else(|e| e.into_inner());
         f.photos.insert(entry.id.clone(), entry);
     }
@@ -289,12 +298,12 @@ impl State {
         if let Some(a) = area {
             return Some(a.to_string());
         }
-        let pack = self.pack.as_ref()?;
+        let pack = self.pack()?;
         climbs
             .iter()
             .find_map(|c| pack.climbs.get(*c))
             .map(|c| c.area_uuid.clone())
-            .or_else(|| nearest_area(pack, gps?))
+            .or_else(|| nearest_area(&pack, gps?))
     }
 
     /// The photo, if `crags` covers it. A photo outside them is refused, not
@@ -307,7 +316,7 @@ impl State {
 
     fn check_area(&self, entry: &PhotoEntry, crags: &Crags) -> Result<(), ApiError> {
         let area = entry.area.as_ref().map(|a| a.uuid.as_str());
-        if crags.allows(self.pack.as_ref(), area) {
+        if crags.allows(self.pack().as_deref(), area) {
             return Ok(());
         }
         Err(ApiError::forbidden(match &entry.area {
@@ -346,12 +355,55 @@ impl State {
     }
 
     pub fn has_pack(&self) -> bool {
-        self.pack.is_some()
+        self.pack().is_some()
     }
 
-    /// The climbid-data pack, when the server was started with one.
-    pub fn pack(&self) -> Option<&Pack> {
-        self.pack.as_ref()
+    /// The climbid-data pack, when the server has one. A copy of the handle:
+    /// a pack swapped in meanwhile doesn't change it.
+    pub fn pack(&self) -> Option<Arc<Pack>> {
+        self.pack.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Puts `pack` in place of the current one, for every request from now on.
+    /// Photos with no area yet get another try at one, areas set on the desk
+    /// take their names from it, and the photo list's statuses, which checked
+    /// climb ids against the old pack, are forgotten. Areas found before keep
+    /// what was found, as they would over a restart.
+    pub fn set_pack(&self, pack: Pack) {
+        let pack = Arc::new(pack);
+        *self.pack.write().unwrap_or_else(|e| e.into_inner()) = Some(pack.clone());
+        {
+            // Same order as `add_photo`: areas, then the folder.
+            let mut book = self.areas_mut();
+            let mut f = self.folder.write().unwrap_or_else(|e| e.into_inner());
+            for entry in f.photos.values_mut() {
+                let sidecar = self.read_sidecar(&entry.id).ok().flatten();
+                book.place(entry, Some(&pack), sidecar.as_ref());
+            }
+        }
+        self.statuses().clear();
+    }
+
+    /// Which climbs and areas the desk's photos use, each with the photos that
+    /// use it: climbs drawn, started or tagged on a photo, and each photo's area.
+    /// A pack that drops one of these would leave those photos pointing at
+    /// nothing.
+    pub fn pack_uses(&self) -> PackUses {
+        let mut uses = PackUses::default();
+        for d in self.drawables(&Crags::All) {
+            let climbs: BTreeSet<&String> =
+                d.tagged.iter().chain(&d.starts).chain(&d.drawn).collect();
+            for c in climbs {
+                uses.climbs.entry(c.clone()).or_default().push(d.id.clone());
+            }
+            if let Some(a) = d.area {
+                uses.areas.entry(a).or_default().push(d.id.clone());
+            }
+        }
+        for v in uses.climbs.values_mut().chain(uses.areas.values_mut()) {
+            v.sort();
+        }
+        uses
     }
 
     fn entry(&self, id: &str) -> Result<PhotoEntry, ApiError> {
@@ -489,7 +541,7 @@ pub async fn serve(state: State, host: &str, port: u16) -> Result<()> {
         "climbid-engine desk: {n} photos from {}, sidecars in {}{}",
         state.folder().root.display(),
         state.store.source().display(),
-        if state.pack.is_some() {
+        if state.has_pack() {
             ""
         } else {
             " (no --pack: climb list limited to Edit Mode tags)"
@@ -706,10 +758,11 @@ impl State {
             Ok(None) => ("none", 0, 0),
             Err(_) => ("invalid", 0, 0),
             Ok(Some(s)) => {
+                let pack = self.pack();
                 let ctx = validate::Context {
                     file_stem: Some(id),
                     photo: None,
-                    pack: self.pack.as_ref(),
+                    pack: pack.as_deref(),
                 };
                 let issues = validate::validate(&s, &ctx);
                 let status = if validate::has_errors(&issues) {
@@ -849,10 +902,11 @@ async fn get_annotation(
             format!("existing sidecar can't be read: {e}"),
         )
     })?;
+    let pack = st.pack();
     let ctx = validate::Context {
         file_stem: Some(&id),
         photo: Some(&facts),
-        pack: st.pack.as_ref(),
+        pack: pack.as_deref(),
     };
     let issues = validate::validate(&sidecar, &ctx);
     let version = version_of(&text);
@@ -1115,10 +1169,11 @@ impl State {
         }
         // A local climb OpenBeta has since listed is saved under its new id.
         self.resolve_aliases(entry, &mut sidecar.lines);
+        let pack = self.pack();
         let ctx = validate::Context {
             file_stem: Some(id),
             photo: Some(&facts),
-            pack: self.pack.as_ref(),
+            pack: pack.as_deref(),
         };
         let issues = validate::validate(&sidecar, &ctx);
         if validate::has_errors(&issues) {
@@ -1128,7 +1183,7 @@ impl State {
         // Deleted while this save was being checked: don't bring its sidecar back.
         self.entry(id)?;
         // A photo with no area may get one from the climbs just drawn on it.
-        let inferred = match (&entry.area, &self.pack) {
+        let inferred = match (&entry.area, self.pack().as_deref()) {
             (None, Some(pack)) => infer_area(pack, entry, Some(&sidecar)),
             _ => None,
         };
@@ -1250,10 +1305,11 @@ impl State {
         let id = photo.id.clone();
         let mut s = Sidecar::new(photo, folder::now_rfc3339());
         s.lines = lines;
+        let pack = self.pack();
         let ctx = validate::Context {
             file_stem: Some(&id),
             photo: Some(facts),
-            pack: self.pack.as_ref(),
+            pack: pack.as_deref(),
         };
         validate::validate(&s, &ctx)
     }
@@ -1267,7 +1323,8 @@ impl State {
         gps: Option<[f64; 2]>,
         on_photo: &[String],
     ) -> PhotoClimbs {
-        let Some(pack) = &self.pack else {
+        let pack = self.pack();
+        let Some(pack) = pack.as_deref() else {
             return PhotoClimbs {
                 area_name: None,
                 tagged: vec![],
@@ -1294,8 +1351,8 @@ impl State {
 
     /// Climbs by name, as the desk's search gives them. Empty with no pack.
     pub fn search(&self, q: &str) -> Vec<ClimbOut> {
-        self.pack
-            .as_ref()
+        self.pack()
+            .as_deref()
             .map(|p| p.search(q, 30).into_iter().map(ClimbOut::from).collect())
             .unwrap_or_default()
     }
@@ -2101,7 +2158,8 @@ async fn put_area(
     let input: AreaIn =
         serde_json::from_str(&body).map_err(|e| ApiError::unprocessable(format!("body: {e}")))?;
     let crags = crags(scope);
-    let Some(pack) = &st.pack else {
+    let pack = st.pack();
+    let Some(pack) = pack.as_deref() else {
         return Err(ApiError::unprocessable(
             "areas come from the pack, and this desk has none",
         ));
@@ -2215,7 +2273,7 @@ pub fn area_choices(pack: &Pack, crags: &Crags) -> Vec<AreaChoice> {
 
 /// The areas this editor can put a photo in.
 async fn list_areas(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Json<Vec<AreaChoice>> {
-    Json(match &st.pack {
+    Json(match st.pack().as_deref() {
         Some(pack) => area_choices(pack, &crags(scope)),
         None => vec![],
     })
@@ -2271,7 +2329,7 @@ async fn photo_climbs(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<PhotoClimbs>, ApiError> {
     let entry = &st.entry_in(&id, &crags(scope))?;
-    let mut tagged: Vec<ClimbOut> = match &st.pack {
+    let mut tagged: Vec<ClimbOut> = match st.pack().as_deref() {
         Some(pack) => {
             let mut known: Vec<&Climb> = entry
                 .tagged_climbs
@@ -2294,7 +2352,7 @@ async fn photo_climbs(
             });
         }
     }
-    let areas = match &st.pack {
+    let areas = match st.pack().as_deref() {
         Some(pack) => area_groups(&st, pack, entry, &tagged),
         None => vec![],
     };
@@ -2389,7 +2447,7 @@ struct SearchQuery {
 }
 
 async fn search_climbs(AxState(st): Shared, Query(q): Query<SearchQuery>) -> Json<Vec<ClimbOut>> {
-    if let Some(pack) = &st.pack {
+    if let Some(pack) = st.pack().as_deref() {
         return Json(
             pack.search(&q.q, 30)
                 .into_iter()
@@ -2444,7 +2502,7 @@ struct AllClimbs {
 /// Climbs by name; areas with no pack are empty and climbs are the ones
 /// already tagged somewhere in the folder.
 async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
-    let (mut climbs, mut areas) = match &st.pack {
+    let (mut climbs, mut areas) = match st.pack().as_deref() {
         Some(pack) => (
             pack.climbs
                 .values()
@@ -2849,17 +2907,17 @@ fn alias_reach(pack: &Pack, climb: &Climb) -> String {
 impl State {
     /// The OpenBeta climb a `local:` climb on photo `entry` now is, if an alias
     /// says so and the photo is on that climb's crag.
-    fn alias_for<'a>(
-        &'a self,
+    fn alias_for(
+        &self,
         aliases: &BTreeMap<String, Alias>,
         entry: &PhotoEntry,
         local: &str,
-    ) -> Option<&'a Climb> {
-        let pack = self.pack.as_ref()?;
+    ) -> Option<Climb> {
+        let pack = self.pack()?;
         let climb = pack.climbs.get(&aliases.get(local)?.climb_uuid)?;
         let area = entry.area.as_ref()?;
-        pack.area_within(&area.uuid, &alias_reach(pack, climb))
-            .then_some(climb)
+        pack.area_within(&area.uuid, &alias_reach(&pack, climb))
+            .then(|| climb.clone())
     }
 
     /// Renames lines for `local:` climbs that have an alias to their OpenBeta
@@ -2963,7 +3021,7 @@ async fn list_aliases(
                 }
             }
         }
-        if let Some(pack) = &st.pack {
+        if let Some(pack) = st.pack().as_deref() {
             for row in local.values_mut() {
                 let areas = areas_of.get(&row.local_uuid).cloned().unwrap_or_default();
                 let mut c: Vec<CandidateOut> = pack
@@ -2990,10 +3048,10 @@ async fn list_aliases(
         let aliases = aliases
             .into_values()
             .filter(|a| {
-                st.pack
-                    .as_ref()
+                let pack = st.pack();
+                pack.as_deref()
                     .and_then(|p| p.climbs.get(&a.climb_uuid))
-                    .is_some_and(|c| crags.allows(st.pack.as_ref(), Some(&c.area_uuid)))
+                    .is_some_and(|c| crags.allows(pack.as_deref(), Some(&c.area_uuid)))
             })
             .collect();
         Ok(Json(AliasesOut {
@@ -3037,9 +3095,9 @@ async fn put_alias(
             "only a local: climb can have an alias",
         ));
     }
-    let pack = st
-        .pack
-        .as_ref()
+    let pack = st.pack();
+    let pack = pack
+        .as_deref()
         .ok_or_else(|| ApiError::unprocessable("this desk has no pack to check climbs against"))?;
     let climb = pack.climbs.get(&input.climb_uuid).cloned().ok_or_else(|| {
         ApiError::unprocessable(format!("{} is not a climb in the pack", input.climb_uuid))
@@ -3120,10 +3178,10 @@ async fn delete_alias(
             return Ok(StatusCode::NOT_FOUND);
         };
         let theirs = st2
-            .pack
-            .as_ref()
+            .pack()
+            .as_deref()
             .and_then(|p| p.climbs.get(&a.climb_uuid))
-            .is_some_and(|c| crags.allows(st2.pack.as_ref(), Some(&c.area_uuid)));
+            .is_some_and(|c| crags.allows(st2.pack().as_deref(), Some(&c.area_uuid)));
         if !theirs {
             return Err(ApiError::forbidden(format!(
                 "{local}'s climb isn't on one of your crags"
@@ -3348,8 +3406,8 @@ async fn find_lines(
             };
             for l in s.lines.iter().filter(|l| l.points.len() >= 2) {
                 let name = st2
-                    .pack
-                    .as_ref()
+                    .pack()
+                    .as_deref()
                     .and_then(|p| p.climbs.get(&l.climb_uuid))
                     .map_or_else(|| l.climb_name.clone(), |c| c.name.clone());
                 if !name.to_lowercase().contains(&needle) {

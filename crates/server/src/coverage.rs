@@ -449,7 +449,7 @@ async fn coverage(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
                 .map(|r| Reference::of(&r.id, &r.sidecar))
                 .collect()
         };
-        let mut out = compute(pack, &photos, &references, &viewer);
+        let mut out = compute(&pack, &photos, &references, &viewer);
         if let Some(crags) = &viewer.crags {
             out.help_draw = Some(help_queue(&mut out.walls, &desk.drawables(crags)));
         }

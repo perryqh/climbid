@@ -196,6 +196,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/identify", post(identify))
         .merge(crate::kept::routes())
         .merge(crate::admin::routes())
+        .merge(crate::pack_update::routes())
         .merge(crate::invites::routes())
         .merge(crate::email_link::routes())
         .merge(crate::waitlist::routes())
@@ -483,6 +484,7 @@ struct MeOut {
 impl MeOut {
     fn new(st: &Server, w: Who) -> Self {
         let pack = st.desk.as_ref().and_then(|d| d.pack());
+        let pack = pack.as_deref();
         let crags = match w.crags() {
             Some(climbid_engine_store::accounts::Crags::Within(v)) => Some(
                 v.iter()
@@ -837,7 +839,7 @@ async fn save_capture(
     );
     if !who
         .crags()
-        .is_some_and(|cr| cr.allows(desk.pack(), area.as_deref()))
+        .is_some_and(|cr| cr.allows(desk.pack().as_deref(), area.as_deref()))
     {
         return Err(ApiError::forbidden(
             "this photo isn't tagged with a wall in your crags; tag one of yours, \
