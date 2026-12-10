@@ -9,19 +9,56 @@
   --terra-dark: #9a3a20;
   --focus: #2b5d4a;
   --shadow: 0 18px 40px rgba(28, 25, 21, 0.08);
+  /* Text in terracotta (kickers, step numbers); buttons keep --terra. */
+  --terra-ink: #c24e2f;
+  /* The step that's playing in How it works. */
+  --bg-hi: #fffaf6;
+  --icon-bg: #efe4d6;
+  --icon-ink: #24382e;
+  --glow-warm: #e7d7c4;
+  --glow-cool: #dce6e0;
+  /* The How it works phone shows the app as this visitor would see it. */
+  --screen: #f7f4ef;
+  --screen-line: #e6dfd5;
+  --screen-bar: var(--pine);
+  color-scheme: light dark;
   --loop: 16s;
   --demo: 15s;
   --radius: 22px;
   --serif: ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
   --sans: "Segoe UI", "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
 }
+/* Dark: the app's dark colours (app.css). The pictures (hero scene, wall photo)
+   stay as they are, like photos do in the app. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141815;
+    --bg-elev: #1f2521;
+    --ink: #ecebe8;
+    --ink-soft: #a8aea9;
+    --line: #353d37;
+    --pine: #1b2a22;
+    --terra-dark: #d85a38;
+    --focus: #8fc2a8;
+    --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    --terra-ink: #ec8a66;
+    --bg-hi: #2a352e;
+    --icon-bg: #2a352e;
+    --icon-ink: #e8c4a0;
+    --glow-warm: #2a2119;
+    --glow-cool: #1a2a22;
+    --screen: #141815;
+    --screen-line: #353d37;
+    --screen-bar: #1b2a22;
+  }
+}
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
   background:
-    radial-gradient(1200px 500px at 80% -10%, #e7d7c4 0%, transparent 55%),
-    radial-gradient(900px 420px at 0% 0%, #dce6e0 0%, transparent 50%),
+    radial-gradient(1200px 500px at 80% -10%, var(--glow-warm) 0%, transparent 55%),
+    radial-gradient(900px 420px at 0% 0%, var(--glow-cool) 0%, transparent 50%),
     var(--bg);
   color: var(--ink);
   font-family: var(--sans);
@@ -82,7 +119,7 @@ nav a:not(.btn):hover { color: var(--ink); }
   margin: 0 0 0.7rem;
   font-size: 0.78rem; font-weight: 700;
   letter-spacing: 0.14em; text-transform: uppercase;
-  color: var(--terra);
+  color: var(--terra-ink);
 }
 .hero h1 {
   margin: 0;
@@ -764,12 +801,12 @@ nav a:not(.btn):hover { color: var(--ink); }
 }
 .screen {
   position: relative; height: 100%; overflow: hidden;
-  border-radius: 30px; background: #f7f4ef;
+  border-radius: 30px; background: var(--screen);
 }
 .d-app { height: 100%; display: flex; flex-direction: column; }
 .d-bar {
   flex: none; padding: 1.15rem 0.9rem 0.45rem;
-  background: var(--pine); color: #f4efe7;
+  background: var(--screen-bar); color: #f4efe7;
   font-weight: 700; font-size: 0.82rem; letter-spacing: -0.01em;
 }
 .d-wall {
@@ -812,7 +849,7 @@ nav a:not(.btn):hover { color: var(--ink); }
 .d-list { margin: 0.35rem 0 0; padding: 0 0.6rem; list-style: none; overflow: hidden; }
 .d-row {
   display: flex; align-items: center; gap: 0.45rem;
-  padding: 0.34rem 0.15rem; border-bottom: 1px solid #e6dfd5;
+  padding: 0.34rem 0.15rem; border-bottom: 1px solid var(--screen-line);
   font-size: 0.74rem; white-space: nowrap;
 }
 .d-sw { width: 0.62rem; height: 0.62rem; border-radius: 50%; flex: none; }
@@ -945,18 +982,18 @@ nav a:not(.btn):hover { color: var(--ink); }
   95%, 100% { opacity: 0; transform: none; }
 }
 @keyframes d-s1 {
-  0%, 18% { border-color: var(--terra); background: #fffaf6; }
+  0%, 18% { border-color: var(--terra); background: var(--bg-hi); }
   20%, 96% { border-color: var(--line); background: var(--bg-elev); }
-  99%, 100% { border-color: var(--terra); background: #fffaf6; }
+  99%, 100% { border-color: var(--terra); background: var(--bg-hi); }
 }
 @keyframes d-s2 {
   0%, 18% { border-color: var(--line); background: var(--bg-elev); }
-  20%, 35% { border-color: var(--terra); background: #fffaf6; }
+  20%, 35% { border-color: var(--terra); background: var(--bg-hi); }
   37%, 100% { border-color: var(--line); background: var(--bg-elev); }
 }
 @keyframes d-s3 {
   0%, 35% { border-color: var(--line); background: var(--bg-elev); }
-  37%, 94% { border-color: var(--terra); background: #fffaf6; }
+  37%, 94% { border-color: var(--terra); background: var(--bg-hi); }
   97%, 100% { border-color: var(--line); background: var(--bg-elev); }
 }
 
@@ -997,16 +1034,16 @@ section { padding: 0.4rem 0 3.4rem; }
 }
 .step-icon {
   width: 42px; height: 42px; border-radius: 12px;
-  background: #efe4d6; display: grid; place-items: center;
+  background: var(--icon-bg); display: grid; place-items: center;
   margin-bottom: 0.85rem;
 }
-.step-icon svg { width: 24px; height: 24px; }
+.step-icon svg { width: 24px; height: 24px; stroke: var(--icon-ink); }
 .step h3 { margin: 0 0 0.3rem; font-size: 1.12rem; letter-spacing: -0.02em; }
 .step p { margin: 0; color: var(--ink-soft); font-size: 0.98rem; }
 .step-num {
   display: block; font-size: 0.72rem; font-weight: 700;
   letter-spacing: 0.12em; text-transform: uppercase;
-  color: var(--terra); margin-bottom: 0.2rem;
+  color: var(--terra-ink); margin-bottom: 0.2rem;
 }
 
 
@@ -1049,4 +1086,11 @@ footer strong { color: var(--ink); font-weight: 650; }
     display: grid; grid-template-columns: 1fr 1fr;
     gap: 1.5rem; align-items: center; padding: 2.3rem 2.4rem;
   }
+}
+
+/* Dark: an edge where a dark card would melt into the dark page. */
+@media (prefers-color-scheme: dark) {
+  .hero-art { box-shadow: var(--shadow), 0 0 0 1px var(--line); }
+  .notify { border: 1px solid var(--line); }
+  .phone { box-shadow: var(--shadow), 0 0 0 1px var(--line); }
 }
