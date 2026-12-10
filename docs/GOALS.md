@@ -2,8 +2,6 @@
 
 What ClimbID is for, and what it deliberately isn't. Check new features against this page: if a feature doesn't serve a goal here, or it lands on the non-goals list, it needs Perry's say-so before anyone builds it. Change this page in the same PR as any decision that changes it.
 
-Items marked *(inferred)* are guesses that Perry hasn't confirmed yet. Treat them as undecided, not as rules.
-
 ## What ClimbID is
 
 **Point your phone at a wall and see its climbs.** A climber photographs a wall or boulder at the crag, the server works out which rock it is, and the app draws each route's line on the climber's own photo, with names, grades and a link to Mountain Project. When it can't be sure, it says so and offers up to three walls instead of guessing.
@@ -38,14 +36,10 @@ Everything else exists to make that answer right:
 - **Not for climbing gyms.** Indoor walls are out, routes and boulders alike.
 - **Not a native app.** The Android app is retired and its code isn't developed further. Electron was rejected.
 - **Not offline matching** in v1. Identify needs the server; offline means "queue it and send when there's signal".
-- **Not a community or social site.** No comments, public ticks, ratings or user profiles; Mountain Project does those. *(inferred from the "don't compete with Mountain Project" decision)* The sends list is the one exception Perry approved (2026-12-05): kept on the phone only, never on the server or shown to anyone, and each climb links to Mountain Project to log the tick there.
+- **Not a community or social site, for now.** No comments, public ticks, ratings or user profiles; Mountain Project does those. The sends list is the one exception Perry approved (2026-12-05): kept on the phone only, never on the server or shown to anyone, and each climb links to Mountain Project to log the tick there.
 - **Not a photo host.** Climbers' photos are the input to one answer, not content to collect.
-- **Not an open platform.** The identify API (`/v1/identify`) is for scripts and evals with API keys, not for third-party apps. *(inferred)*
+- **Not an open platform.** The identify API (`/v1/identify`) is for scripts and evals with API keys, not for other apps to identify climbs through.
 
 ## Money
 
 Ideally ClimbID pays for itself one day. Nothing charges yet, but don't make choices that close that door, such as promising every feature free forever or building on data whose licence forbids commercial use.
-
-## Still open
-
-The two non-goals marked *(inferred)* above (not a community site, not an open platform) are guesses Perry hasn't confirmed.
