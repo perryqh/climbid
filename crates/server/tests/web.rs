@@ -2437,7 +2437,16 @@ async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names(
     let (s, _, html) = send(&app, get("/capture", None)).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains(r#"<input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>"#));
-    for script in ["/web/common.js", "/web/sensors.js", "/web/capture.js"] {
+    // Or one from the library, which goes with its own EXIF location.
+    assert!(
+        html.contains(r#"<input id="library" type="file" accept="image/jpeg,image/*" hidden>"#)
+    );
+    for script in [
+        "/web/common.js",
+        "/web/sensors.js",
+        "/web/pretend.js",
+        "/web/capture.js",
+    ] {
         assert!(
             html.contains(&format!(r#"<script src="{script}" defer></script>"#)),
             "{script}"
@@ -2469,13 +2478,14 @@ async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names(
         "roll_deg",
         "shot_type",
         "targets",
+        "pretend",
     ] {
         assert!(
             js.contains(&format!("\"{f}\"")) || js.contains(&format!("{f}:")),
             "{f}"
         );
     }
-    assert!(js.contains("id: `web_${now}_${client_id}`"));
+    assert!(js.contains("id: `web_${at}_${client_id}`"));
     assert!(
         js.contains("/^[a-z0-9]{8,32}$/"),
         "same client id rule as the server"

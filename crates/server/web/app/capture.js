@@ -208,30 +208,45 @@ async function prepare(file) {
   return new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.92));
 }
 
-/** The record the queue keeps and the form the server reads (see capture.rs). */
-function record(blob, now) {
-  const { fix } = sensors;
-  const { heading, pitch, roll } = sensors.atShot(now);
+/**
+ * The record the queue keeps and the form the server reads (see capture.rs).
+ * `library`: a photo chosen from the phone's library, {gps, takenAt}: it goes
+ * with its own EXIF location (or none) and time, and none of this phone's
+ * readings, which say where the phone is now, not where the photo was taken.
+ */
+function record(blob, now, library = null) {
+  const fix = library ? (library.gps && { ...library.gps, accuracy_m: null, at: null }) : sensors.fix;
+  const { heading, pitch, roll } = library ? {} : sensors.atShot(now);
+  const at = library && library.takenAt ? library.takenAt : now;
   const shot = document.querySelector("input[name=shot]:checked");
   const client_id = clientId();
   return {
-    id: `web_${now}_${client_id}`,
+    id: `web_${at}_${client_id}`,
     blob,
     client_id,
-    captured_at_millis: now,
+    captured_at_millis: at,
     lat: fix ? fix.lat : null,
     lng: fix ? fix.lng : null,
     accuracy_m: fix ? fix.accuracy_m : null,
-    fix_age_ms: fix ? Math.max(0, now - fix.at) : null,
-    heading_deg: heading,
-    pitch_deg: pitch,
-    roll_deg: roll,
+    fix_age_ms: fix && fix.at != null ? Math.max(0, now - fix.at) : null,
+    heading_deg: heading ?? null,
+    pitch_deg: pitch ?? null,
+    roll_deg: roll ?? null,
     shot_type: shot ? shot.value : null,
     // Taken with "Pretend I'm at…": only a staging server takes it (pretend.js).
     pretend: fix && fix.pretend ? 1 : null,
     targets: [...chosen].map(([uuid, name]) => ({ uuid, type: "climb", name })),
     error: null,
   };
+}
+
+/**
+ * When a library photo was taken, as near as the browser says: the file's
+ * time (a phone's camera roll keeps it), unless that's implausible, then now.
+ */
+function takenAt(file, now) {
+  const t = file.lastModified;
+  return Number.isFinite(t) && t >= Date.UTC(2020, 0, 1) && t <= now ? t : now;
 }
 
 function form(item) {
@@ -982,14 +997,12 @@ async function render(opening = false) {
   sensors.watch((text) => { fixLine.textContent = text; renderNear(); }, pretendAt);
   document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
   document.getElementById("search").addEventListener("input", (e) => search(e.target.value));
-  document.getElementById("camera").addEventListener("change", async (e) => {
-    const f = e.target.files[0];
-    e.target.value = "";
-    if (!f) return;
+  const took = async (f, fromLibrary) => {
     const now = Date.now();
     if (tapping) await finishStarts(); // the next photo: the last one's taps are kept
     document.getElementById("status").textContent = "Saving on this phone…";
-    const item = record(await prepare(f), now);
+    const library = fromLibrary ? { gps: await exifGps(f), takenAt: takenAt(f, now) } : null;
+    const item = record(await prepare(f), now, library);
     await queue.put(item);
     lastPhotoId = item.id;
     const climbs = startOrder(item.targets);
@@ -997,7 +1010,14 @@ async function render(opening = false) {
     await render();
     flush();
     openStarts(item.id);
-  });
+  };
+  for (const id of ["camera", "library"]) {
+    document.getElementById(id).addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      e.target.value = "";
+      if (f) await took(f, id === "library");
+    });
+  }
   // Try again as soon as there's a reason to: signal back, or the page shown
   // again (Android freezes a hidden tab's timers, so the 30 s retry can stall).
   window.addEventListener("online", flush);
