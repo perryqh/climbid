@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XFeat on this phone</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 1rem; max-width: 40rem; }
+  button, input { font: inherit; margin: .25rem 0; }
+  pre { background: #f3f1ee; padding: .75rem; white-space: pre-wrap; font-size: 13px; }
+  @media (prefers-color-scheme: dark) { body { background: #1b1a19; color: #eee; } pre { background: #2a2826; } }
+</style>
+</head>
+<body>
+<h1>XFeat on this phone</h1>
+<p>Times ClimbID's feature extraction running here, in the browser, instead of on the server
+(issue 144). Pick or take a photo of rock; nothing is uploaded. Then copy the results into the issue.</p>
+<p><input id="photo" type="file" accept="image/*"></p>
+<p><button id="run" disabled>Loading…</button> <button id="copy" disabled>Copy results</button></p>
+<pre id="out"></pre>
+<script type="module" src="bench.js"></script>
+</body>
+</html>

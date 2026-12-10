@@ -40,7 +40,7 @@ For every pair of annotated photos that share a climb, this projects the climb's
 
 Add `--gold` to score only the gold test set: reference photos' lines projected onto held-out test photos, against the lines a person drew there. See [gold-set.md](gold-set.md).
 
-XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/matcher/models/LICENSE-xfeat`. `crates/matcher/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
+XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/extract/models/LICENSE-xfeat`. `crates/extract/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
 
 ## Identifying a wall from one photo
 

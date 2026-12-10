@@ -24,7 +24,7 @@ type Plan = Arc<TypedRunnableModel>;
 
 /// Optimized models by input size. Photos only ever use [`INPUT_SIZES`], so this holds
 /// at most four (plus any size a parity check asks for with [`detect_on_gray`]).
-fn plan(h: usize, w: usize) -> Result<Plan> {
+pub(crate) fn plan(h: usize, w: usize) -> Result<Plan> {
     static PLANS: OnceLock<Mutex<HashMap<(usize, usize), Plan>>> = OnceLock::new();
     let plans = PLANS.get_or_init(Mutex::default);
     if let Some(p) = plans.lock().unwrap().get(&(h, w)) {
@@ -134,6 +134,14 @@ pub fn warm_up() -> Result<()> {
         plan(h, w)?;
     }
     Ok(())
+}
+
+/// Compiles the model for the one input size a working-size `w` x `h` image uses.
+/// The browser build calls this rather than [`warm_up`]: four compiles there cost
+/// seconds and memory a phone may not have.
+pub fn warm_up_for(w: u32, h: u32) -> Result<()> {
+    let (ih, iw) = input_size(w, h);
+    plan(ih, iw).map(drop)
 }
 
 /// Keypoints and descriptors for one image.
@@ -301,6 +309,33 @@ fn sample_bicubic(map: &[f32], th: usize, tw: usize, x: f32, y: f32, h: usize, w
 mod tests {
     use super::*;
 
+    /// A deterministic "rock": gray blocks at several scales, no drawing crate needed.
+    fn texture(w: u32, h: u32, seed: u64) -> DynamicImage {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut v = vec![128.0f32; (w * h) as usize];
+        for cell in [48u32, 24, 12, 6] {
+            for by in (0..h).step_by(cell as usize) {
+                for bx in (0..w).step_by(cell as usize) {
+                    let d = (next() % 97) as f32 - 48.0;
+                    for y in by..(by + cell).min(h) {
+                        for x in bx..(bx + cell).min(w) {
+                            v[(y * w + x) as usize] += d * 0.6;
+                        }
+                    }
+                }
+            }
+        }
+        DynamicImage::ImageLuma8(image::GrayImage::from_fn(w, h, |x, y| {
+            image::Luma([v[(y * w + x) as usize].clamp(0.0, 255.0) as u8])
+        }))
+    }
+
     fn solid(w: u32, h: u32, rgb: [u8; 3]) -> DynamicImage {
         DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb(rgb)))
     }
@@ -398,7 +433,7 @@ mod tests {
     fn no_keypoint_comes_from_the_padding() {
         // Rock texture in the top-left 300 x 200 of a padded input: every keypoint is a
         // fraction of that part, so inside 0..1.
-        let img = crate::features::tests_support::texture(300, 200, 3);
+        let img = texture(300, 200, 3);
         let x = gray_input(&img);
         assert_eq!((x.content_h, x.content_w), (200, 300));
         let f = detect(x).unwrap();
@@ -410,17 +445,23 @@ mod tests {
     }
 
     #[test]
-    fn runs_on_a_small_image_and_matches_itself() {
-        let img = crate::features::tests_support::texture(320, 256, 3);
-        let f = detect_and_compute(&img).unwrap();
+    fn runs_on_a_small_image_with_unit_descriptors_best_first() {
+        let f = detect_and_compute(&texture(320, 256, 3)).unwrap();
         assert!(f.len() > 100, "{}", f.len());
         assert!(
             f.iter()
                 .all(|x| (x.desc.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-3)
         );
-        let d = crate::descriptors::Descriptors::from_rows(f.iter().map(|x| x.desc.as_slice()));
-        let m = crate::descriptors::mutual_nearest(&d, &d, MIN_COSSIM);
-        assert_eq!(m.len(), f.len());
+        assert!(f.windows(2).all(|p| p[0].score >= p[1].score));
+    }
+
+    #[test]
+    fn is_deterministic() {
+        let img = texture(320, 256, 4);
+        assert_eq!(
+            detect_and_compute(&img).unwrap(),
+            detect_and_compute(&img).unwrap()
+        );
     }
 
     #[test]

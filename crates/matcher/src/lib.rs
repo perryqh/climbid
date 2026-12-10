@@ -13,7 +13,9 @@ pub mod identify;
 pub mod matcher;
 pub mod trace;
 pub mod transfer;
-pub mod xfeat;
+
+/// `XFeat` extraction lives in its own crate so it can also build for the browser.
+pub use climbid_engine_extract::xfeat;
 
 pub use features::WORK_SIZE;
 pub use homography::Warp;

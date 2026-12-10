@@ -1,0 +1,17 @@
+[package]
+name = "climbid-engine-extract"
+description = "XFeat feature extraction alone: builds natively for the server and for wasm32 for the browser"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Everything here must build for wasm32-unknown-unknown (CI's `wasm` job checks):
+# no tokio, rusqlite, filesystem or threads.
+[dependencies]
+anyhow.workspace = true
+image = { workspace = true }
+tract-onnx = "0.23.11"
+
+[lints]
+workspace = true

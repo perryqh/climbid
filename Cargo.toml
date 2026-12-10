@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/topo", "crates/matcher", "crates/store", "crates/server", "crates/cli"]
+members = ["crates/topo", "crates/extract", "crates/extract-wasm", "crates/matcher", "crates/store", "crates/server", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -61,3 +61,12 @@ too_many_lines = "allow"
 # Fires only on test helpers that return Option so they drop straight into
 # Option-typed request arguments (`name_body(..)`, `ms(..)`).
 unnecessary_wraps = "allow"
+
+# The browser build of XFeat extraction (scripts/build_extract_wasm.sh): whole-
+# program optimization and no symbols, because phones download it over crag signal.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
+# Not `strip = true`: wasm-bindgen reads the target_features section to see SIMD.
+strip = false

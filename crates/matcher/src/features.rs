@@ -1,61 +1,30 @@
 //! Photo loading for matching (upright, capped size, guarded decode), the
 //! tentative match type, and a small deterministic RNG.
 //!
+//! Decoding itself is shared with the browser build (`climbid_engine_extract::photo`).
 //! The features themselves are `XFeat`'s (`crate::xfeat`). A FAST + BRIEF baseline
 //! used to live here; it was dropped once `XFeat` replaced it everywhere.
 
 use anyhow::{Context, Result};
-use climbid_engine_topo::photo::{MAX_PIXELS, check_pixels};
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
+use climbid_engine_topo::photo::MAX_PIXELS;
+use image::{DynamicImage, ImageReader};
 use std::path::Path;
 
-/// Long side of the working image in pixels.
-pub const WORK_SIZE: u32 = 1600;
+pub use climbid_engine_extract::photo::WORK_SIZE;
 
-/// Loads a photo upright (EXIF orientation applied) and scaled so its long side is `WORK_SIZE`.
+/// Loads a photo upright (EXIF orientation applied) and scaled so its long side is
+/// `WORK_SIZE`. Refuses one over [`MAX_PIXELS`] before decoding it.
 pub fn load_upright(path: &Path) -> Result<DynamicImage> {
     let reader = ImageReader::open(path)
         .with_context(|| format!("opening {}", path.display()))?
         .with_guessed_format()?;
-    decode_upright(reader).with_context(|| format!("decoding {}", path.display()))
+    climbid_engine_extract::photo::upright_from_reader(reader, MAX_PIXELS)
+        .with_context(|| format!("decoding {}", path.display()))
 }
 
 /// As [`load_upright`], for a photo held in memory.
 pub fn load_upright_bytes(bytes: &[u8]) -> Result<DynamicImage> {
-    let reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
-    decode_upright(reader).context("decoding photo")
-}
-
-/// Decoder limits: no single allocation over a [`MAX_PIXELS`] RGBA buffer. The
-/// `image` crate's default is 512 MiB per allocation, which a few concurrent
-/// requests on a small server could still turn into an out-of-memory kill.
-fn decode_limits() -> Limits {
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_PIXELS * 4);
-    limits
-}
-
-fn decode_upright<R: std::io::BufRead + std::io::Seek>(
-    mut reader: ImageReader<R>,
-) -> Result<DynamicImage> {
-    reader.limits(decode_limits());
-    let mut dec = reader.into_decoder()?;
-    // The header's claimed size, checked before any pixels are decoded.
-    let (w, h) = dec.dimensions();
-    check_pixels(w, h)?;
-    let orientation = dec.orientation()?;
-    let mut img = DynamicImage::from_decoder(dec)?;
-    img.apply_orientation(orientation);
-    let long = img.width().max(img.height());
-    if long > WORK_SIZE {
-        let s = WORK_SIZE as f32 / long as f32;
-        img = img.resize_exact(
-            (img.width() as f32 * s).round() as u32,
-            (img.height() as f32 * s).round() as u32,
-            FilterType::Triangle,
-        );
-    }
-    Ok(img)
+    climbid_engine_extract::photo::upright_from_bytes(bytes, MAX_PIXELS)
 }
 
 /// A tentative correspondence between feature `a` in one photo and `b` in the other.
