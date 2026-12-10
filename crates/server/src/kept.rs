@@ -127,6 +127,15 @@ impl Misses {
         );
     }
 
+    /// Whether `owner` has any answer within [`WINDOW`] of `now` whose photo it
+    /// may still keep.
+    pub(crate) fn has_any(&self, owner: [u8; 32], now: Instant) -> bool {
+        let noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted
+            .values()
+            .any(|n| n.owner == owner && now.saturating_duration_since(n.at) < WINDOW)
+    }
+
     /// The answer `request_id`, if `owner` asked it within [`WINDOW`] of `now`
     /// and `photo` is the photo it was for. Taken: a photo is kept once.
     pub(crate) fn take(
@@ -163,6 +172,13 @@ impl Misses {
 
 // ---- Keeping ----
 
+fn gone() -> ApiError {
+    ApiError::gone(
+        "that answer is too old, or its photo was kept already; \
+         identify the photo again to keep it",
+    )
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 struct KeptOut {
     kept: bool,
@@ -182,7 +198,16 @@ async fn keep_after(
     let Some(dir) = st.keep_dir.clone() else {
         return Err(ApiError::not_found("this server doesn't keep photos"));
     };
+    let owner = account_key(&who);
+    // Before reading the upload: an account with no answer to keep a photo of
+    // can't make the server read one, and a loop draws on its identify allowance.
+    if !st.misses.has_any(owner, Instant::now()) {
+        return Err(gone());
+    }
+    st.take(owner, Instant::now())
+        .map_err(ApiError::rate_limited)?;
     let mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    let _upload = st.upload_permit().await?;
     let form = read_form(mp).await?;
     let gps = form.gps()?;
     let request_id = form
@@ -199,12 +224,9 @@ async fn keep_after(
     }
     let miss = st
         .misses
-        .take(&request_id, account_key(&who), photo, Instant::now())
+        .take(&request_id, owner, photo, Instant::now())
         .map_err(|r| match r {
-            Refused::Gone => ApiError::gone(
-                "that answer is too old, or its photo was kept already; \
-                 identify the photo again to keep it",
-            ),
+            Refused::Gone => gone(),
             Refused::OtherPhoto => {
                 ApiError::bad_request("that isn't the photo that was identified")
             }
@@ -233,8 +255,7 @@ async fn keep_after(
     })();
     if let Err(e) = written {
         // Put the answer back, so a retry can keep it.
-        st.misses
-            .note(&request_id, account_key(&who), miss, Instant::now());
+        st.misses.note(&request_id, owner, miss, Instant::now());
         return Err(ApiError::internal(format!(
             "keeping photo {request_id}: {e:#}"
         )));
@@ -642,6 +663,53 @@ mod tests {
         // After all that, the owner still can.
         let (s, _, body) = send(&app, keep(&c, ORIGIN, &photo)).await;
         assert_eq!(s, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn keeping_draws_on_the_identify_allowance() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = build(Opts {
+            references: true,
+            keep_dir: Some(dir.path().to_path_buf()),
+            rate_per_hour: Some(1),
+            ..Default::default()
+        });
+        let c = signed_in(&app, FRIEND).await;
+        let photo = jpeg(99);
+        let r = identify(&app, &c, &photo).await; // 1 of the burst of 10
+        let rid = r["request_id"].as_str().unwrap();
+        let fs = [("request_id", rid)];
+        // A loop of wrong photos uses up the rest...
+        for i in 0..9 {
+            let (s, _, _) =
+                send(&app, post("/web/identify/keep", &c, ORIGIN, &jpeg(98), &fs)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "attempt {i}");
+        }
+        // ...and then even the right one waits.
+        let (s, h, body) = send(&app, post("/web/identify/keep", &c, ORIGIN, &photo, &fs)).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(h.contains_key(header::RETRY_AFTER));
+        assert!(files(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_account_with_nothing_to_keep_spends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = build(Opts {
+            references: true,
+            keep_dir: Some(dir.path().to_path_buf()),
+            rate_per_hour: Some(1),
+            ..Default::default()
+        });
+        let c = signed_in(&app, FRIEND).await;
+        let fs = [("request_id", "0123456789abcdef")];
+        // Turned away before the upload is read or the allowance touched.
+        for _ in 0..15 {
+            let (s, _, _) =
+                send(&app, post("/web/identify/keep", &c, ORIGIN, &jpeg(99), &fs)).await;
+            assert_eq!(s, StatusCode::GONE);
+        }
+        identify(&app, &c, &jpeg(99)).await;
     }
 
     #[tokio::test]

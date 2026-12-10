@@ -91,6 +91,13 @@ pub struct Server {
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
     /// The hour (UTC) crag admins get their daily digest; None: no digest.
     pub(crate) digest_hour: Option<u32>,
+    /// One permit per photo upload being read or held in memory, on every route
+    /// that takes one, so a crowd of uploads can't fill the unit's memory cap
+    /// (each can be 16 MB). Waits up to `slot_wait` for one, then answers busy.
+    pub(crate) uploads: Arc<Semaphore>,
+    /// Writes from callers who aren't signed in, per client network (see
+    /// [`guard_writes`]).
+    anon_write_limit: Limiter<IpAddr>,
     /// The free-space floor uploads check before writing. Off unless set.
     pub(crate) storage: crate::storage::Storage,
     /// How long kept identify photos and report photos stay (see [`Server::sweep`]).
@@ -108,6 +115,18 @@ const BURST: u32 = 10;
 /// signs in once per device; this leaves room for retries and a shared network.
 const SIGN_IN_BURST: u32 = 10;
 const SIGN_IN_PER_HOUR: u32 = 30;
+/// Photo uploads read or held at once, across every route. Four 16 MB bodies
+/// are 64 MB, well inside the unit's 700 MB cap next to the index and model.
+pub const MAX_UPLOADS: usize = 4;
+/// Writes (anything but GET, HEAD and OPTIONS) per client network from callers
+/// who aren't signed in: a burst of 20, then 120 an hour. Those are only
+/// sign-in, emailed links, the waiting list and unsubscribe, a handful each.
+const ANON_WRITE_BURST: u32 = 20;
+const ANON_WRITES_PER_HOUR: u32 = 120;
+/// Largest body a caller who isn't signed in may send. Their requests are small
+/// JSON (a Google token is about 1 KB); everything that takes a photo needs
+/// sign-in, so a bigger body is answered as unauthorised before it's read.
+pub const ANON_MAX_BODY_BYTES: u64 = 64 * 1024;
 
 impl Server {
     pub fn new(
@@ -151,6 +170,8 @@ impl Server {
             cache: None,
             mailer: None,
             digest_hour: None,
+            uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
+            anon_write_limit: Limiter::new(ANON_WRITES_PER_HOUR, ANON_WRITE_BURST),
             storage: crate::storage::Storage::default(),
             retention: crate::storage::Retention::default(),
             metrics: Arc::new(crate::health::Metrics::memory()),
@@ -283,6 +304,34 @@ impl Server {
     pub fn with_slot_wait(mut self, wait: Duration) -> Self {
         self.slot_wait = wait;
         self
+    }
+
+    /// Allows `n` photo uploads at once instead of [`MAX_UPLOADS`].
+    pub fn with_max_uploads(mut self, n: usize) -> Self {
+        self.uploads = Arc::new(Semaphore::new(n.max(1)));
+        self
+    }
+
+    /// A permit to read a photo upload into memory, held until the request is
+    /// done with the photo. Waits up to the slot wait, then answers busy (the
+    /// client keeps the photo and tries again).
+    pub(crate) async fn upload_permit(&self) -> Result<OwnedSemaphorePermit, ApiError> {
+        // `timeout` polls once before checking the clock, so a zero wait still
+        // takes a free permit.
+        tokio::time::timeout(self.slot_wait, self.uploads.clone().acquire_owned())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(ApiError::busy)
+    }
+
+    /// Whether the request carries a working API key, batch key or web session.
+    fn signed_in(&self, headers: &HeaderMap) -> bool {
+        key_in(&self.key_hashes, headers).is_some()
+            || key_in(&self.batch_key_hashes, headers).is_some()
+            || self.sign_in.as_ref().is_some_and(|(_, accounts)| {
+                crate::web::cookie_token(headers).is_some_and(|t| accounts.who(t).is_some())
+            })
     }
 
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
@@ -667,8 +716,58 @@ pub fn app(server: Arc<Server>) -> Router {
         .merge(crate::web::desk_routes(&server))
         .merge(crate::pieces::batch_routes())
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn_with_state(
+            server.clone(),
+            guard_writes,
+        ))
         .layer(axum::middleware::map_response(security_headers))
         .with_state(server)
+}
+
+/// Runs before any route reads a body. A write (anything but GET, HEAD and
+/// OPTIONS) from a caller without a working key or session may send at most
+/// [`ANON_MAX_BODY_BYTES`], with a length up front, and draws on its network's
+/// allowance (a burst of [`ANON_WRITE_BURST`], then [`ANON_WRITES_PER_HOUR`]).
+/// Signed-in callers pass straight through: their own limits are per account.
+/// So a bot without an account can't make the server hold big bodies, and
+/// can't hammer the routes that do work before sign-in (sign-in, emailed links).
+pub(crate) async fn guard_writes(
+    State(st): State<Arc<Server>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::http::Method;
+    let m = req.method();
+    if m == Method::GET || m == Method::HEAD || m == Method::OPTIONS {
+        return next.run(req).await;
+    }
+    let headers = req.headers();
+    if st.signed_in(headers) {
+        return next.run(req).await;
+    }
+    let len = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    // No length and no chunked body is an empty body.
+    let chunked = headers.contains_key(header::TRANSFER_ENCODING);
+    if chunked || len.is_some_and(|l| l > ANON_MAX_BODY_BYTES) {
+        // Every route that takes this much needs sign-in, so that's the answer.
+        return ApiError::unauthorized().into_response();
+    }
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    if let Some(ip) = crate::limit::client_ip(headers, peer)
+        && let Err(wait_s) = st
+            .anon_write_limit
+            .take(crate::limit::rate_key(ip), Instant::now())
+    {
+        eprintln!("guard: too many writes from one address that isn't signed in");
+        return ApiError::anon_limited(wait_s).into_response();
+    }
+    next.run(req).await
 }
 
 /// Headers every response carries, API, pages, photos and errors alike, unless
@@ -785,7 +884,7 @@ impl ApiError {
             retry_after: None,
         }
     }
-    fn busy() -> Self {
+    pub(crate) fn busy() -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "busy",
@@ -813,6 +912,15 @@ impl ApiError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "busy",
             message: "too many requests with this key; retry later".into(),
+            retry_after: Some(wait_s),
+        }
+    }
+    /// Too many writes from one address that isn't signed in: 503 `busy`.
+    fn anon_limited(wait_s: u32) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "busy",
+            message: "too many requests from this address; retry later".into(),
             retry_after: Some(wait_s),
         }
     }
@@ -1187,6 +1295,8 @@ async fn identify_timed(
     st.take(key, Instant::now())
         .map_err(ApiError::rate_limited)?;
     let mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    // Held until the photo is dropped, after the answer.
+    let _upload = st.upload_permit().await?;
     // Read the upload before taking a slot: a slow phone connection shouldn't hold one.
     let form = read_form(mp).await?;
     let permit = st
@@ -1887,6 +1997,168 @@ pub(crate) mod tests {
                 .unwrap()
                 .with_slot_wait(wait),
         )
+    }
+
+    #[tokio::test]
+    async fn uploads_past_the_cap_are_busy_and_a_freed_one_goes_through() {
+        let st = server_waiting(Duration::ZERO);
+        let held = st
+            .uploads
+            .clone()
+            .try_acquire_many_owned(MAX_UPLOADS as u32)
+            .unwrap();
+        let app = app(st.clone());
+        let (status, headers, v) = post(&app, Some(KEY), Some(&jpeg(7)), &[]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+        assert_fits("Error", &v);
+        assert_eq!(v["error"]["code"], "busy");
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        drop(held);
+        let (status, _, v) = post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(
+            st.uploads.available_permits(),
+            MAX_UPLOADS,
+            "the permit is given back"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_identify_holds_its_upload_permit_while_it_waits_for_a_slot() {
+        let st = Arc::new(
+            Arc::into_inner(server_waiting(SLOT_WAIT))
+                .unwrap()
+                .with_max_uploads(1),
+        );
+        let held = st.slots.sem.clone().try_acquire_owned().unwrap();
+        let (slots, uploads) = (st.slots.clone(), st.uploads.clone());
+        let app = app(st);
+        let req =
+            tokio::spawn(
+                async move { post(&app, Some(KEY), Some(&jpeg(7)), &fields(&near())).await },
+            );
+        for _ in 0..200 {
+            if slots.waiting() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(slots.waiting(), 1, "identify isn't waiting for the slot");
+        // Its photo is in memory, so it still counts against the cap.
+        assert_eq!(uploads.available_permits(), 0);
+        drop(held);
+        let (status, _, v) = req.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(uploads.available_permits(), 1);
+    }
+
+    /// A POST to identify without a key, from `ip` through the local proxy,
+    /// optionally via a Cloudflare edge naming `visitor`.
+    async fn anon_post(
+        app: &Router,
+        ip: &str,
+        visitor: Option<&str>,
+        len: Option<u64>,
+    ) -> StatusCode {
+        let mut req = Request::post("/v1/identify").header("x-forwarded-for", ip);
+        if let Some(v) = visitor {
+            req = req.header("cf-connecting-ip", v);
+        }
+        if let Some(l) = len {
+            req = req.header(header::CONTENT_LENGTH, l);
+        }
+        let mut req = req.body(Body::empty()).unwrap();
+        let proxy: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(proxy));
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn writes_without_sign_in_are_limited_per_address() {
+        let app = app(server(None));
+        for i in 0..ANON_WRITE_BURST {
+            let s = anon_post(&app, "198.51.100.7", None, None).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "attempt {i}");
+        }
+        assert_eq!(
+            anon_post(&app, "198.51.100.7", None, None).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // Another address has its own allowance.
+        assert_eq!(
+            anon_post(&app, "203.0.113.20", None, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // Through Cloudflare each visitor has their own, not the edge's.
+        for i in 0..ANON_WRITE_BURST {
+            let s = anon_post(&app, "172.70.1.2", Some("192.0.2.1"), None).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "attempt {i}");
+        }
+        assert_eq!(
+            anon_post(&app, "172.70.1.2", Some("192.0.2.1"), None).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            anon_post(&app, "172.70.1.2", Some("192.0.2.2"), None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // A forged Cloudflare header straight to the server buys nothing.
+        assert_eq!(
+            anon_post(&app, "198.51.100.7", Some("192.0.2.3"), None).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_big_body_without_sign_in_is_refused_before_it_is_read() {
+        let app = app(server(None));
+        let s = anon_post(&app, "198.51.100.7", None, Some(ANON_MAX_BODY_BYTES + 1)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // Chunked, with no length up front, too.
+        let mut req = Request::post("/v1/identify")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
+        ));
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn signed_in_callers_and_reads_skip_the_address_limit() {
+        let app = app(server(None));
+        for i in 0..ANON_WRITE_BURST + 5 {
+            let (ct, body) = form(Some(&jpeg(7)), &fields(&near()));
+            let mut req = Request::post("/v1/identify")
+                .header(header::CONTENT_TYPE, ct)
+                .header(header::AUTHORIZATION, format!("Bearer {KEY}"))
+                .header("x-forwarded-for", "198.51.100.7")
+                .body(Body::from(body))
+                .unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
+            ));
+            let s = app.clone().oneshot(req).await.unwrap().status();
+            assert_ne!(s, StatusCode::SERVICE_UNAVAILABLE, "request {i}");
+        }
+        for _ in 0..ANON_WRITE_BURST + 5 {
+            let mut req = Request::get("/v1/health")
+                .header("x-forwarded-for", "198.51.100.7")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
+            ));
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::OK
+            );
+        }
     }
 
     #[tokio::test]

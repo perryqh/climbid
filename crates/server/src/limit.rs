@@ -73,11 +73,65 @@ impl<K: Hash + Eq> Limiter<K> {
     }
 }
 
+/// Cloudflare's addresses, from <https://www.cloudflare.com/ips/> (checked
+/// 2026-12-10; the list rarely changes). A connection from one of these is
+/// Cloudflare's proxy, which says who its visitor is in `CF-Connecting-IP`.
+const CLOUDFLARE: &[&str] = &[
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+    "2400:cb00::/32",
+    "2606:4700::/32",
+    "2803:f800::/32",
+    "2405:b500::/32",
+    "2405:8100::/32",
+    "2a06:98c0::/29",
+    "2c0f:f248::/32",
+];
+
+/// Whether `ip` is one of Cloudflare's.
+pub fn is_cloudflare(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
+    CLOUDFLARE.iter().any(|cidr| {
+        let (net, bits) = cidr.split_once('/').expect("a CIDR");
+        let bits: u32 = bits.parse().expect("a prefix length");
+        match (ip, net.parse::<IpAddr>().expect("an address")) {
+            (IpAddr::V4(a), IpAddr::V4(n)) => {
+                let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                u32::from(a) & mask == u32::from(n) & mask
+            }
+            (IpAddr::V6(a), IpAddr::V6(n)) => {
+                let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+                u128::from(a) & mask == u128::from(n) & mask
+            }
+            _ => false,
+        }
+    })
+}
+
 /// The address a request came from. Behind the local reverse proxy (a loopback
 /// peer) that is the last `X-Forwarded-For` entry, which the proxy itself appends;
-/// earlier entries come from the client and can't be trusted. From any other peer
-/// the header is ignored. None when the address isn't known (tests, or a proxy
-/// that sent no header).
+/// earlier entries come from the client and can't be trusted. When that entry is
+/// one of Cloudflare's, the request came through Cloudflare's proxy and the
+/// visitor is its `CF-Connecting-IP` (which Cloudflare always sets, replacing any
+/// the visitor sent); from anywhere else that header is ignored, since anyone
+/// can send it. From a peer that isn't the local proxy the headers are ignored.
+/// None when the address isn't known (tests, or a proxy that sent no header).
 pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
     let peer = peer?.ip();
     if !peer.is_loopback() {
@@ -90,10 +144,19 @@ pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr
         .flat_map(|v| v.split(','))
         .map(str::trim)
         .rfind(|s| !s.is_empty());
-    match forwarded {
-        Some(s) => s.parse().ok(),
-        None => Some(peer),
+    let edge = match forwarded {
+        Some(s) => s.parse().ok()?,
+        None => peer,
+    };
+    if is_cloudflare(edge)
+        && let Some(visitor) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok())
+    {
+        return Some(visitor);
     }
+    Some(edge)
 }
 
 /// The rate-limit key for a client address. One IPv6 customer usually gets a
@@ -220,5 +283,65 @@ mod tests {
         assert_eq!(client_ip(&headers(&[]), Some(local)), ip("127.0.0.1"));
         assert_eq!(client_ip(&headers(&["not an ip"]), Some(local)), None);
         assert_eq!(client_ip(&headers(&["198.51.100.7"]), None), None);
+    }
+
+    #[test]
+    fn behind_cloudflare_the_visitor_is_cf_connecting_ip() {
+        let local: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let remote: SocketAddr = "203.0.113.9:50000".parse().unwrap();
+        let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        let cf = |xff: &str, visitor: &str| {
+            let mut h = headers(&[xff]);
+            h.insert("cf-connecting-ip", HeaderValue::from_str(visitor).unwrap());
+            h
+        };
+        // Caddy's own entry is a Cloudflare edge: trust Cloudflare's header.
+        assert_eq!(
+            client_ip(&cf("198.51.100.7, 172.70.1.2", "198.51.100.7"), Some(local)),
+            ip("198.51.100.7")
+        );
+        assert_eq!(
+            client_ip(&cf("162.158.9.9", "2001:db8::5"), Some(local)),
+            ip("2001:db8::5")
+        );
+        // Straight to the server, the header is the client's to forge.
+        assert_eq!(
+            client_ip(&cf("198.51.100.7", "10.9.9.9"), Some(local)),
+            ip("198.51.100.7")
+        );
+        assert_eq!(
+            client_ip(&cf("172.70.1.2", "10.9.9.9"), Some(remote)),
+            ip("203.0.113.9")
+        );
+        // A broken header falls back to the edge.
+        assert_eq!(
+            client_ip(&cf("172.70.1.2", "nope"), Some(local)),
+            ip("172.70.1.2")
+        );
+    }
+
+    #[test]
+    fn cloudflare_ranges_match_inside_and_not_outside() {
+        let yes = [
+            "173.245.48.1",
+            "104.16.0.0",
+            "104.23.255.255",
+            "172.71.0.1",
+            "2606:4700::1111",
+            "::ffff:162.158.1.1",
+        ];
+        let no = [
+            "104.15.255.255",
+            "104.32.0.0",
+            "198.51.100.7",
+            "2606:4701::1",
+            "127.0.0.1",
+        ];
+        for a in yes {
+            assert!(is_cloudflare(a.parse().unwrap()), "{a}");
+        }
+        for a in no {
+            assert!(!is_cloudflare(a.parse().unwrap()), "{a}");
+        }
     }
 }
