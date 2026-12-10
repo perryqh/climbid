@@ -31,6 +31,7 @@ deploy/setup-firewall.sh <ip>                  # once, after Cloudflare proxies 
 
 To set up, make the bucket and key first:
 - **Backblaze B2:** a private bucket with lifecycle "Keep only the last version" plus a rule hiding files after 90 days; an application key for that bucket only, with read and write but no delete (`listBuckets`, `listFiles`, `readFiles`, `writeFiles`). The endpoint is on the bucket page (`https://s3.<region>.backblazeb2.com`).
+- **AWS S3 (what production uses):** a bucket with Block Public Access on, versioning on, and a lifecycle rule expiring objects after 90 days (noncurrent versions after 30, incomplete multipart uploads after 7). The Droplet's IAM user has an access key and only this inline policy: `s3:PutObject`, `s3:PutObjectAcl`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` on `arn:aws:s3:::<bucket>/*`, and `s3:ListBucket`, `s3:ListBucketMultipartUploads` on `arn:aws:s3:::<bucket>`. No delete. rclone reads back and lists after each upload; without the read and list permissions the upload succeeds but the job fails with 403. The endpoint is `https://s3.<region>.amazonaws.com`.
 - **DigitalOcean Spaces:** a Space in another region than the Droplet, a limited access key for that Space with read/write, and a lifecycle rule expiring objects after 90 days.
 
 Then run `deploy/setup-offsite.sh <ip>`. It sends a first backup, photos included.
