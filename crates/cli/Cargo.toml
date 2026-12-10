@@ -1,6 +1,6 @@
 [package]
 name = "climbid-engine"
-description = "climbid-engine command line: run the server, check annotation sidecars, run the desk and the evals"
+description = "The climbid-engine command: run the server, check annotation sidecars, run the desk and the evals"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

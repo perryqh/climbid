@@ -1,0 +1,44 @@
+# Contributing to ClimbID
+
+Thanks for looking. Bug reports, ideas and pull requests are all welcome. ClimbID is small and run by one person, so a short issue before a big change saves both of us time.
+
+## Before you start
+
+- Read [docs/GOALS.md](docs/GOALS.md). A feature that doesn't serve a goal there, or lands on the non-goals list, needs a yes from Perry before it's built.
+- [AGENTS.md](AGENTS.md) has the repo's rules, for people and coding agents alike: what belongs here, the contracts with climbid-data, and what never gets committed.
+- No data in pull requests: no photos, databases, annotation exports, keys or server addresses. Use example values in docs (`203.0.113.10`, `you@example.com`).
+
+## Building and testing
+
+The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it on first use.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-targets
+```
+
+The web app's browser tests use Playwright with headless Chromium and a faked server, one file per feature in `crates/server/web/tests/`:
+
+```sh
+npm install --no-save --no-package-lock playwright
+npx playwright install chromium
+node crates/server/web/tests/desk_save.cjs
+```
+
+The deploy scripts have shell tests (`deploy/test_*.sh`). CI runs all of the above, plus `cargo deny` and a backup restore drill, on every pull request: see `.github/workflows/ci.yml`.
+
+## Pull requests
+
+- Keep each one to a single change, with tests for the happy path and each refusal (bad input, wrong role, missing consent).
+- Say in the description what the tests cover.
+- If you change the identify API or the field export format, change `contracts/` and its docs in the same pull request.
+- Rust wherever it can be; plain HTML, CSS and JavaScript only where the browser needs it.
+
+## Licence of contributions
+
+ClimbID is under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). A pull request can only be merged after you agree, in the pull request, that Perry Hertler may license your change under these terms or others.
+
+## Security
+
+Please don't open a public issue for a security problem. See [SECURITY.md](SECURITY.md).
