@@ -5875,11 +5875,10 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::CREATED, "{body}");
         let fix = json(&body)["id"].as_str().unwrap().to_string();
 
+        // The job carries the fix onto one photo at a time, then flags the crag
+        // admins: wait for all of it before checking any photo.
+        crate::testing::settled(&d.server).await;
         // "wall": Left Crack now follows the fix; Right Face is untouched.
-        wait_until("wall's Left Crack to follow the fix", || {
-            saved_lines(&d, "wall")[0].1[0][0] > 0.45
-        })
-        .await;
         let wall = saved_lines(&d, "wall");
         let left = &wall.iter().find(|l| l.0 == "Left Crack").unwrap().1;
         let (a, b) = (left[0], left[left.len() - 1]);
@@ -5899,47 +5898,28 @@ pub(crate) mod tests {
         let history = crate::desk::testdb::history(&d.annotations, "wall").len();
         assert!(history >= 1);
 
-        // "other" doesn't match: its Left Crack is set aside, Pine stays. The job
-        // may reach it after "wall", so wait for it the same way.
-        let mut other: Vec<String> = vec![];
-        let start = std::time::Instant::now();
-        while start.elapsed() < BACKGROUND_DEADLINE {
-            other = saved_lines(&d, "other").into_iter().map(|l| l.0).collect();
-            if other.len() == 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        // "other" doesn't match: its Left Crack is set aside, Pine stays.
+        let other: Vec<String> = saved_lines(&d, "other").into_iter().map(|l| l.0).collect();
         assert_eq!(other, vec!["Pine".to_string()]);
         // "lonely" doesn't match either, but Left Crack is its only line: kept, so the
         // photo still helps matching.
         let lonely: Vec<String> = saved_lines(&d, "lonely").into_iter().map(|l| l.0).collect();
         assert_eq!(lonely, vec!["Left Crack".to_string()]);
 
-        // Both are flagged for the crag admins. The background job carries the
-        // fix onto one photo at a time, and "lonely" keeps its line unchanged,
-        // so its flag (not its lines) is what shows the job reached it.
-        let mut flags: Vec<(String, String)> = vec![];
-        let start = std::time::Instant::now();
-        while start.elapsed() < BACKGROUND_DEADLINE {
-            let (_, _, body) = send(&d.app, get("/web/reports", Some(&crag))).await;
-            flags = json(&body)["reports"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|r| {
-                    assert_eq!(r["reporter"], crate::reports::CLIMBID);
-                    (
-                        r["request_id"].as_str().unwrap().to_string(),
-                        r["what"].as_str().unwrap().to_string(),
-                    )
-                })
-                .collect();
-            if flags.len() >= 2 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        // Both are flagged for the crag admins.
+        let (_, _, body) = send(&d.app, get("/web/reports", Some(&crag))).await;
+        let mut flags: Vec<(String, String)> = json(&body)["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                assert_eq!(r["reporter"], crate::reports::CLIMBID);
+                (
+                    r["request_id"].as_str().unwrap().to_string(),
+                    r["what"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
         flags.sort();
         assert_eq!(
             flags,
@@ -5950,7 +5930,6 @@ pub(crate) mod tests {
         );
 
         // The desk says where each photo's Left Crack came from.
-        crate::testing::settled(&d.server).await;
         let (s, _, body) = send(&d.app, get("/desk/api/lines/local:left-crack", Some(&crag))).await;
         assert_eq!(s, StatusCode::OK, "{body}");
         let v = json(&body);
