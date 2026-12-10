@@ -1,0 +1,263 @@
+//! `climbid-engine serve`: opens the database, builds the reference index and
+//! turns on each part of the web app the flags ask for, then runs the server.
+
+use crate::cli::ServeArgs;
+use climbid_engine_server::{auth, capture, desk, reports, serve, suggest, web};
+
+/// Runs the server until it is stopped.
+pub fn run(args: ServeArgs) -> anyhow::Result<()> {
+    let ServeArgs {
+        photos,
+        db,
+        merge_from,
+        import_annotations,
+        cache,
+        radius,
+        api_keys_file,
+        batch_keys_file,
+        keep_dir,
+        max_inflight,
+        google_client_id,
+        allowed_emails,
+        editors,
+        web_origin,
+        pack,
+        captures,
+        mail_api_key_file,
+        mail_from,
+        digest_hour,
+        no_digest,
+        session_max_idle_days,
+        session_max_age_days,
+        min_free_mb,
+        keep_days,
+        report_photo_days,
+        rate_per_hour,
+        host,
+        port,
+    } = args;
+    // The unit always passes --captures; a server without the web app has no
+    // capture page, so it just doesn't read or create the folder.
+    let captures = captures.filter(|_| {
+        let on = !web_origin.is_empty();
+        if !on {
+            println!("--captures ignored: the web app is off");
+        }
+        on
+    });
+    // Create the captures folder first, so it's read with the photos.
+    let captures = captures.as_deref().map(capture::Store::open).transpose()?;
+    let extra: Vec<&std::path::Path> = captures.iter().map(|c| c.dir()).collect();
+    let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
+    let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    if let Some(f) = &api_keys_file {
+        keys.extend(serve::read_keys_file(f)?);
+    }
+    // Before anything opens the database: the older separate files become
+    // it, once. A merge that fails stops the server with nothing changed.
+    if let Some(from) = &merge_from
+        && let Some(merged) = climbid_engine_server::merge::merge_if_new(from, &db)?
+    {
+        print!("{}: {merged}", db.display());
+    }
+    // The people come first: everything else points at them.
+    let editor_emails = match &editors {
+        Some(f) => auth::read_emails_file(f)?,
+        None => vec![],
+    };
+    let invited = match &allowed_emails {
+        Some(f) => auth::read_emails_file(f)?,
+        None => vec![],
+    };
+    let accounts = auth::Accounts::open(&db, &invited, &editor_emails)?;
+    let store = std::sync::Arc::new(open_annotations(&db, import_annotations.as_deref())?);
+    // Photos deleted on the desk stay out of matching.
+    let mut indexed = open_photos()?;
+    let deleted = desk::deleted_ids(&store)?;
+    indexed.photos.retain(|id, _| !deleted.contains(id));
+    let index = climbid_engine_matcher::identify::Index::build_from(&indexed, &store, &cache)?;
+    let web_client_id = google_client_id.first().cloned();
+    let sign_in = if google_client_id.is_empty() {
+        None
+    } else {
+        anyhow::ensure!(
+            allowed_emails.is_some(),
+            "--google-client-id needs --allowed-emails"
+        );
+        let accounts = accounts
+            .with_max_idle(std::time::Duration::from_secs(
+                session_max_idle_days * 86_400,
+            ))
+            .with_max_age(std::time::Duration::from_secs(
+                session_max_age_days * 86_400,
+            ));
+        let seeded = accounts.seeded();
+        if seeded.added > 0 {
+            println!(
+                "added {} invited email(s) from the config files",
+                seeded.added
+            );
+        }
+        for e in &seeded.first_super_admins {
+            println!("no super admin yet: made editor {e} one");
+        }
+        let counts = accounts
+            .role_counts()?
+            .iter()
+            .map(|(r, n)| format!("{n} {r}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("Google sign-in on: {counts}");
+        Some((auth::GoogleVerifier::new(google_client_id)?, accounts))
+    };
+    let server = serve::Server::new(
+        index,
+        &keys,
+        keep_dir.clone(),
+        radius,
+        max_inflight,
+        Some(rate_per_hour),
+        sign_in,
+    )?
+    .with_storage(
+        climbid_engine_server::storage::Storage::new(min_free_mb.saturating_mul(1 << 20)),
+        climbid_engine_server::storage::Retention {
+            keep_days,
+            report_photo_days,
+        },
+    );
+    println!(
+        "uploads refused under {min_free_mb} MB free; kept photos {keep_days} days, \
+         report photos {report_photo_days} days after resolving"
+    );
+    let mut batch_keys: Vec<String> = std::env::var("CLIMBID_ENGINE_BATCH_KEYS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    match &batch_keys_file {
+        Some(f) if f.exists() => batch_keys.extend(serve::read_keys_file(f)?),
+        Some(f) => println!("{} doesn't exist: no batch jobs", f.display()),
+        None => {}
+    }
+    batch_keys.retain(|k| !k.trim().is_empty());
+    if !batch_keys.is_empty() {
+        println!("batch routes on ({} key(s))", batch_keys.len());
+    }
+    let server = server.with_batch_keys(&batch_keys);
+    // Identify counters for the health page.
+    let server = server.with_metrics(climbid_engine_server::health::Metrics::open(&db)?);
+    let server = match (web_origin.is_empty(), web_client_id) {
+        (true, _) => server,
+        (false, Some(id)) => {
+            println!("web app on for {}", web_origin.join(", "));
+            let pack = pack.filter(|p| {
+                let ok = p.exists();
+                if !ok {
+                    println!(
+                        "no pack at {}: desk climb list limited to Edit Mode tags",
+                        p.display()
+                    );
+                }
+                ok
+            });
+            let desk = desk::State::from_folder(open_photos()?, store.clone(), pack.as_deref())?;
+            println!(
+                "desk at /desk/ for editors: {} photos{}",
+                desk.photo_count(),
+                if desk.has_pack() { "" } else { ", no pack" }
+            );
+            // Photos climbers chose to share with a report go with the other
+            // opted-in photos.
+            let reports_db = db.clone();
+            let report_photos = keep_dir.as_ref().map(|k| k.join("reports"));
+            let reports = reports::Reports::open(&reports_db, report_photos)?;
+            println!(
+                "reports at /reports for editors: {}{}",
+                reports_db.display(),
+                if reports.keeps_photos() {
+                    ""
+                } else {
+                    ", photos never kept (no --keep-dir)"
+                }
+            );
+            let server = server
+                .with_web(web::WebConfig::new(web_origin, id))?
+                .with_reports(reports)?
+                .with_desk(desk, cache.clone())?;
+            let server = match &mail_api_key_file {
+                Some(f) => {
+                    println!("email sign-in links on, from {mail_from}");
+                    let server = server.with_mailer(std::sync::Arc::new(
+                        climbid_engine_server::email_link::Resend::from_key_file(
+                            f,
+                            mail_from.clone(),
+                        )?,
+                    ))?;
+                    if no_digest {
+                        server
+                    } else {
+                        server.with_digest(digest_hour)?
+                    }
+                }
+                None => server,
+            };
+            match captures {
+                Some(store) => {
+                    println!(
+                        "capture at /capture for editors: photos to {}",
+                        store.dir().display()
+                    );
+                    // Lines from everyone: editors' apply at once, others'
+                    // wait for review with their photo in the keep folder.
+                    let photos = keep_dir.as_ref().map(|k| k.join("suggestions"));
+                    let suggestions = suggest::Suggestions::open(&db, photos)?;
+                    println!(
+                        "suggested lines at /suggest/: {}{}",
+                        db.display(),
+                        if suggestions.keeps_photos() {
+                            ""
+                        } else {
+                            ", editors only (no --keep-dir)"
+                        }
+                    );
+                    server.with_captures(store)?.with_suggestions(suggestions)?
+                }
+                None => server,
+            }
+        }
+        (false, None) => anyhow::bail!("--web-origin needs --google-client-id"),
+    };
+    serve::runtime()?.block_on(serve::serve(server, &host, port))
+}
+
+/// Opens the server's annotations database. While it's still empty, imports
+/// `import` (a folder in the older layout) once, if given and there.
+pub fn open_annotations(
+    db: &std::path::Path,
+    import: Option<&std::path::Path>,
+) -> anyhow::Result<climbid_engine_topo::store::Store> {
+    let store = climbid_engine_topo::store::Store::open(db)?;
+    match import {
+        Some(dir) if store.is_empty()? && dir.is_dir() => {
+            let n = store.import_folder(dir)?;
+            println!(
+                "annotations: imported {n} from {} into {}",
+                dir.display(),
+                db.display()
+            );
+        }
+        _ => {
+            let from = store
+                .meta("imported_from")?
+                .map(|f| format!(" (imported from {f})"))
+                .unwrap_or_default();
+            println!("annotations: {}{from}", db.display());
+        }
+    }
+    Ok(store)
+}
