@@ -113,6 +113,9 @@ pub struct Server {
     /// Fetching a newer climbid-data pack from the Health page, when configured:
     /// needs the desk (see `pack_update.rs`).
     pub(crate) pack_updates: Option<Arc<crate::pack_update::PackUpdates>>,
+    /// A staging copy (`--staging`): the web app says so, and Field Mode may
+    /// send photos taken at a pretend location, which the real server refuses.
+    pub(crate) staging: bool,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -183,6 +186,7 @@ impl Server {
             retention: climbid_engine_store::storage::Retention::default(),
             metrics: Arc::new(climbid_engine_store::metrics::Metrics::memory()),
             pack_updates: None,
+            staging: false,
             misses: crate::kept::Misses::default(),
         })
     }
@@ -350,6 +354,13 @@ impl Server {
     #[must_use]
     pub fn with_slot_wait(mut self, wait: Duration) -> Self {
         self.slot_wait = wait;
+        self
+    }
+
+    /// Marks this server as a staging copy (see [`Server::staging`]).
+    #[must_use]
+    pub fn with_staging(mut self, staging: bool) -> Self {
+        self.staging = staging;
         self
     }
 

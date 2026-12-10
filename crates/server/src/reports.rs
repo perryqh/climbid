@@ -91,6 +91,7 @@ async fn create(
         ..Default::default()
     };
     let mut share_photo = false;
+    let mut pretend = false;
     let mut photo: Option<Vec<u8>> = None;
     while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
         let name = field.name().unwrap_or_default().to_string();
@@ -123,9 +124,11 @@ async fn create(
             "accuracy_m" => r.accuracy_m = Some(number("accuracy_m", t, 0.0, f64::MAX)?),
             // Only an explicit "true" shares the photo.
             "share_photo" => share_photo = t == "true",
+            "pretend" => pretend = crate::web::pretend_on(t),
             _ => {} // Unknown fields are ignored, so the page can send more later.
         }
     }
+    crate::web::refuse_pretend(&st, pretend)?;
     r.check().map_err(ApiError::bad_request)?;
     // Without consent the photo isn't looked at, only dropped.
     let photo = photo.filter(|_| share_photo);

@@ -57,6 +57,7 @@ pub(crate) const AUTOSHOOT_JS: &str = include_str!("../web/app/autoshoot.js");
 pub(crate) const CAPTURE_HTML: &str = include_str!("../web/app/capture.html");
 pub(crate) const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
 pub(crate) const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
+pub(crate) const PRETEND_JS: &str = include_str!("../web/app/pretend.js");
 pub(crate) const SW_JS: &str = include_str!("../web/app/sw.js");
 pub(crate) const MANIFEST: &str = include_str!("../web/app/manifest.webmanifest");
 pub(crate) const ICON_192: &[u8] = include_bytes!("../web/app/icons/icon-192.png");
@@ -170,6 +171,10 @@ pub fn routes() -> Router<Arc<Server>> {
         .route(
             "/web/sensors.js",
             get(|s| asset(s, "text/javascript", SENSORS_JS)),
+        )
+        .route(
+            "/web/pretend.js",
+            get(|s| asset(s, "text/javascript", PRETEND_JS)),
         )
         // The service worker must be served from the root to cover every page.
         .route("/sw.js", get(service_worker))
@@ -405,6 +410,9 @@ struct ConfigOut<'a> {
     google_client_id: &'a str,
     /// Whether the sign-in pages offer "Email me a sign-in link".
     email_sign_in: bool,
+    /// A staging copy: pages show a badge, and Field Mode may pretend to be
+    /// at a wall.
+    staging: bool,
 }
 
 async fn config(State(st): State<Arc<Server>>) -> Response {
@@ -412,10 +420,31 @@ async fn config(State(st): State<Arc<Server>>) -> Response {
         Some(w) => Json(ConfigOut {
             google_client_id: &w.client_id,
             email_sign_in: st.mailer.is_some(),
+            staging: st.staging,
         })
         .into_response(),
         None => not_found(),
     }
+}
+
+/// Whether a form's `pretend` field says the location was made up with
+/// "Pretend I'm at…" (anything but empty or "0").
+pub(crate) fn pretend_on(text: &str) -> bool {
+    !text.is_empty() && text != "0"
+}
+
+/// Refuses an upload sent from a pretend location, unless this is a staging
+/// copy: a photo, suggestion or report would be kept with a wall's position it
+/// wasn't taken at, and on the real server that would mislead identify and
+/// crag admins.
+pub(crate) fn refuse_pretend(st: &Server, pretend: bool) -> Result<(), ApiError> {
+    if pretend && !st.staging {
+        return Err(ApiError::bad_request(
+            "this was sent from a pretend location, which only the staging server \
+             takes; turn off \"Pretend I'm at\" to send real photos and reports",
+        ));
+    }
+    Ok(())
 }
 
 /// The session token in the request's cookie.
@@ -785,6 +814,7 @@ async fn save_capture(
     let mut c = NewCapture::default();
     let mut photo: Option<Vec<u8>> = None;
     let mut captured_at = None;
+    let mut pretend = false;
     while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
         let name = field.name().unwrap_or_default().to_string();
         if name == "photo" {
@@ -820,9 +850,11 @@ async fn save_capture(
                 c.targets = serde_json::from_str(text)
                     .map_err(|e| ApiError::bad_request(format!("targets: {e}")))?;
             }
+            "pretend" => pretend = pretend_on(text),
             _ => {} // Unknown fields are ignored, so the page can send more later.
         }
     }
+    refuse_pretend(st, pretend)?;
     c.captured_at_millis =
         captured_at.ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
     c.check(now_millis()).map_err(ApiError::bad_request)?;

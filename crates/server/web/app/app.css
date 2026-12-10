@@ -375,3 +375,12 @@ body.vf-open { overflow: hidden; }
 .pack-result .in-use { color: var(--error); }
 .pack-result label { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
 .pack-result .button.primary:disabled { opacity: .6; cursor: not-allowed; }
+
+/* "Pretend I'm at…" (pretend.js): hard to miss while it's on. */
+.pretend { margin: 4px 0 12px; }
+.pretend.on { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 12px; }
+.pretend.on p { margin: 0 0 8px; }
+.pretend input[type=search] { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); width: 100%; box-sizing: border-box; }
+.pretend-walls { list-style: none; padding: 0; margin: 6px 0; }
+.pretend-walls li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.pretend-walls button.link { color: var(--fg); text-align: left; }

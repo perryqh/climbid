@@ -64,7 +64,7 @@ const store = {
     const entry = {
       id: item.id, at: item.at, blob: item.blob, resp,
       lat: item.lat, lng: item.lng, accuracy_m: item.accuracy_m, heading_deg: item.heading_deg,
-      fromLibrary: !!item.fromLibrary,
+      fromLibrary: !!item.fromLibrary, pretend: !!item.pretend,
     };
     try {
       await this.put("history", entry);
@@ -415,6 +415,7 @@ function reportForm(entry) {
     if (resp.area_uuid) form.append("area_uuid", resp.area_uuid);
     form.append("climbs", resp.climbs.map((c) => c.climb_uuid).join(","));
     for (const k of ["lat", "lng", "accuracy_m"]) if (entry[k] != null) form.append(k, String(entry[k]));
+    if (entry.pretend) form.append("pretend", "1"); // the real server turns these away
     if (tick.checked && entry.blob) {
       form.append("share_photo", "true");
       form.append("photo", entry.blob, "photo.jpg");
