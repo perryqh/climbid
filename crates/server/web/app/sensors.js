@@ -77,3 +77,77 @@ document.addEventListener("visibilitychange", () => {
     sensors.hidden = { heading: sensors.heading, pitch: sensors.pitch, roll: sensors.roll, at: Date.now() };
   }
 });
+
+// ---- A library photo's own location (Identify and Field Mode) ----
+
+/**
+ * The GPS position in a JPEG's EXIF, as {lat, lng}, or null if it has none.
+ * A library photo was taken somewhere else, so it goes with its own location,
+ * read here (re-encoding to a smaller copy drops EXIF). Reads only the first 128 KB, where EXIF lives.
+ */
+async function exifGps(file) {
+  try {
+    return parseExifGps(new DataView(await file.slice(0, 128 * 1024).arrayBuffer()));
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseExifGps(v) {
+  if (v.getUint16(0) !== 0xffd8) return null;
+  let at = 2;
+  while (at + 4 <= v.byteLength) {
+    const marker = v.getUint16(at);
+    const len = v.getUint16(at + 2);
+    if (marker === 0xffda || (marker & 0xff00) !== 0xff00) return null; // image data: no EXIF before it
+    // APP1 holding "Exif\0\0", then a TIFF header.
+    if (marker === 0xffe1 && v.getUint32(at + 4) === 0x45786966 && v.getUint16(at + 8) === 0) {
+      return tiffGps(v, at + 10);
+    }
+    at += 2 + len;
+  }
+  return null;
+}
+
+function tiffGps(v, tiff) {
+  const order = v.getUint16(tiff);
+  if (order !== 0x4949 && order !== 0x4d4d) return null;
+  const le = order === 0x4949;
+  const u16 = (o) => v.getUint16(tiff + o, le);
+  const u32 = (o) => v.getUint32(tiff + o, le);
+  /** Entries of the IFD at `o`, by tag: the offset of each 12-byte entry. */
+  const ifd = (o) => {
+    const out = new Map();
+    const n = u16(o);
+    for (let i = 0; i < n; i++) out.set(u16(o + 2 + 12 * i), o + 2 + 12 * i);
+    return out;
+  };
+  const gpsAt = ifd(u32(4)).get(0x8825);
+  if (gpsAt == null) return null;
+  const gps = ifd(u32(gpsAt + 8));
+  /** Degrees from three RATIONALs (degrees, minutes, seconds). */
+  const dms = (tag) => {
+    const e = gps.get(tag);
+    if (e == null || u16(e + 2) !== 5 || u32(e + 4) !== 3) return null;
+    const data = u32(e + 8);
+    let deg = 0;
+    for (let i = 0; i < 3; i++) {
+      const den = u32(data + 8 * i + 4);
+      if (den === 0) return null;
+      deg += u32(data + 8 * i) / den / 60 ** i;
+    }
+    return deg;
+  };
+  /** The one-letter reference (N, S, E or W), stored in the entry itself. */
+  const ref = (tag) => {
+    const e = gps.get(tag);
+    return e == null ? null : String.fromCharCode(v.getUint8(tiff + e + 8));
+  };
+  let lat = dms(2);
+  let lng = dms(4);
+  if (lat == null || lng == null || (lat === 0 && lng === 0)) return null;
+  if (ref(1) === "S") lat = -lat;
+  if (ref(3) === "W") lng = -lng;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { lat, lng };
+}

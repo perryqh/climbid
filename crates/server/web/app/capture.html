@@ -46,8 +46,10 @@
   </fieldset>
 
   <label class="button primary" for="camera">Take a photo</label>
-  <!-- Camera only: a library photo was taken somewhere else, so this phone's fix would be wrong for it. -->
+  <label class="button" for="library">Choose a photo</label>
+  <!-- A library photo was taken somewhere else, so it goes with its own EXIF location, never this phone's fix. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <input id="library" type="file" accept="image/jpeg,image/*" hidden>
   <section id="starts" class="starts" hidden aria-labelledby="starts-ask">
     <p id="starts-ask" class="starts-ask" role="status"></p>
     <div class="starts-photo"><img id="starts-img" alt="The photo just taken: tap where the climb starts"><div id="starts-dots"></div></div>
