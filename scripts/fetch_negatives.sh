@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the public "negative" photos for `climbid-engine eval-identify`: scenes that
+# Downloads the public "negative" photos for `climbid-matcher eval-identify`: scenes that
 # show no reference rock (trees, walls, buildings, textures), so any answer on them
 # is a false match. The photos aren't committed; they come from these pinned
 # sources. Converted to JPEG because the identify API only takes JPEG.

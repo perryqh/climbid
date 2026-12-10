@@ -9,7 +9,7 @@
 #
 # Adds and updates photo files; never deletes local ones. The database is a
 # consistent copy taken while the server runs, and it replaces the local one
-# (kept as <local-db>.prev). Point check, eval-lines or identify at it with
+# (kept as <local-db>.prev). Point check (or climbid-matcher eval-lines or identify) at it with
 # --annotations, or a local server with --db.
 #
 # The server keeps everything in one database, so the copy also holds people's

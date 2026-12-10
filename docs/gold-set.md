@@ -21,7 +21,7 @@ The set only works if it's kept from the start. A photo that has had carried or 
 ## Scoring
 
 ```sh
-cargo run --release -- eval-lines <photos> --annotations annotations.db --gold --out eval-gold
+cargo run --release --bin climbid-matcher -- eval-lines <photos> --annotations annotations.db --gold --out eval-gold
 ```
 
 `--gold` projects reference photos' lines onto test photos only, and scores them against the test photos' gold lines. Without it, `eval-lines` is the older hold-one-out test across all photos.
