@@ -12,7 +12,6 @@
 //! Changes need our `Origin`, like every web write. The server refuses any change
 //! that would leave nobody a super admin.
 
-use crate::auth::{ALL_CRAGS, Crags, Role, User, UsersError};
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, page, web, web_super_admin};
 use axum::extract::rejection::JsonRejection;
@@ -21,6 +20,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use climbid_engine_store::accounts::{ALL_CRAGS, Crags, Role, User, UsersError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -40,7 +40,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/admin/areas", get(areas))
 }
 
-fn accounts(st: &Server) -> Result<&crate::auth::Accounts, ApiError> {
+fn accounts(st: &Server) -> Result<&climbid_engine_store::accounts::Accounts, ApiError> {
     st.sign_in
         .as_ref()
         .map(|(_, a)| a)

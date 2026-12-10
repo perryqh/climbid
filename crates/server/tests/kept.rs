@@ -252,7 +252,7 @@ async fn a_nearly_full_disk_keeps_nothing_and_the_answer_can_be_kept_later() {
     let dir = tempfile::tempdir().unwrap();
     let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let f2 = full.clone();
-    let storage = climbid_engine_server::storage::Storage::new(1 << 30).with_probe(move |_| {
+    let storage = climbid_engine_store::storage::Storage::new(1 << 30).with_probe(move |_| {
         Ok(if f2.load(std::sync::atomic::Ordering::SeqCst) {
             0
         } else {

@@ -5,7 +5,6 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::{Request, header};
 use climbid_engine_matcher::identify::Index;
-use climbid_engine_server::auth::Accounts;
 use climbid_engine_server::auth::testing::CLIENT_ID;
 use climbid_engine_server::auth::testing::verifier;
 use climbid_engine_server::email_link::*;
@@ -14,6 +13,8 @@ use climbid_engine_server::testing::http::{
     FRIEND, ORIGIN, PERRY, get, json, send, session_cookie,
 };
 use climbid_engine_server::web::WebConfig;
+use climbid_engine_store::accounts::Accounts;
+use climbid_engine_store::email_links::*;
 use std::path::Path;
 use std::sync::Arc;
 

@@ -6,10 +6,11 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use axum::http::{StatusCode, header};
-use climbid_engine_server::auth::Crags;
 use climbid_engine_server::desk::*;
+use climbid_engine_store::accounts::Crags;
 use climbid_engine_topo::folder;
 use climbid_engine_topo::format::Sidecar;
+use climbid_engine_topo::pack::testing as pk;
 use climbid_engine_topo::store::Store;
 use climbid_engine_topo::validate::Issue;
 use http_body_util::BodyExt;
@@ -17,8 +18,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
-
-use climbid_engine_topo::pack::testing as pk;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -1693,7 +1692,7 @@ async fn a_check_needs_a_real_day_a_saved_line_and_a_photo_in_your_crags() {
     draw(&c, "west_1", &[(pk::WEST_CLIMB, "Other Side")]).await;
     let east = as_crag_admin(&c, &[pk::PARK]);
     let uri = format!("/api/photos/flat_1/checks/{}", pk::BIG_FLAT_IRON);
-    let future = &folder::rfc3339(climbid_engine_server::clock::now_unix() + 3 * 86_400)[..10];
+    let future = &folder::rfc3339(climbid_engine_store::clock::now_unix() + 3 * 86_400)[..10];
     for (what, body) in [
         ("not json", "today".to_string()),
         ("no day", "{}".to_string()),
@@ -1763,7 +1762,7 @@ async fn a_check_needs_a_real_day_a_saved_line_and_a_photo_in_your_crags() {
         assert!(c.st.store().checks_of_photo(id).unwrap().is_empty(), "{id}");
     }
     // Leap day and a 29 February that exists are fine; so is tomorrow (UTC+).
-    let tomorrow = &folder::rfc3339(climbid_engine_server::clock::now_unix() + 86_400)[..10];
+    let tomorrow = &folder::rfc3339(climbid_engine_store::clock::now_unix() + 86_400)[..10];
     for day in ["2024-02-29", "2020-01-01", tomorrow] {
         let (s, out) = call(
             &east,

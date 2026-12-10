@@ -16,7 +16,7 @@ pub fn backup(src: &Path, dest: &Path) -> anyhow::Result<()> {
 pub fn db(action: DbAction) -> anyhow::Result<()> {
     match action {
         DbAction::Merge { from, to } => {
-            let merged = climbid_engine_server::merge::merge(&from, &to)?;
+            let merged = climbid_engine_store::merge::merge(&from, &to)?;
             print!("{}: {merged}", to.display());
         }
     }

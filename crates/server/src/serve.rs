@@ -9,7 +9,7 @@
 //! `keep_photo=true` (the climber opted in) and the server was started with
 //! `--keep-dir`. Request logs carry no GPS and no image data.
 
-use crate::auth::{Accounts, GoogleVerifier};
+use crate::auth::GoogleVerifier;
 use crate::limit::Limiter;
 use anyhow::{Context, Result};
 use axum::extract::multipart::{Multipart, MultipartError, MultipartRejection};
@@ -21,6 +21,7 @@ use axum::{Json, Router};
 use climbid_engine_matcher::identify::{Candidate, Identification, Index, identify};
 use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_matcher::transfer::{Params, Tier};
+use climbid_engine_store::accounts::Accounts;
 use climbid_engine_topo::pack::Pack;
 use climbid_engine_topo::photo::{PhotoFacts, check_pixels};
 use serde::Serialize;
@@ -82,13 +83,13 @@ pub struct Server {
     /// The desk at `/desk/`, for editors, when configured: needs the web pages.
     pub(crate) desk: Option<Arc<crate::desk::State>>,
     /// Where the capture page's photos go, when configured: needs the desk.
-    pub(crate) captures: Option<Arc<crate::capture::Store>>,
+    pub(crate) captures: Option<Arc<climbid_engine_store::capture::Store>>,
     /// "This is wrong" reports, when configured: needs the web pages.
-    pub(crate) reports: Option<Arc<crate::reports::Reports>>,
+    pub(crate) reports: Option<Arc<climbid_engine_store::reports::Reports>>,
     /// Where reference features are cached, when the desk is on.
     pub(crate) cache: Option<PathBuf>,
     /// Lines suggested from the identify page, when configured: needs captures.
-    pub(crate) suggestions: Option<Arc<crate::suggest::Suggestions>>,
+    pub(crate) suggestions: Option<Arc<climbid_engine_store::suggestions::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
     /// The hour (UTC) crag admins get their daily digest; None: no digest.
@@ -101,11 +102,11 @@ pub struct Server {
     /// [`guard_writes`]).
     anon_write_limit: Limiter<IpAddr>,
     /// The free-space floor uploads check before writing. Off unless set.
-    pub(crate) storage: crate::storage::Storage,
+    pub(crate) storage: climbid_engine_store::storage::Storage,
     /// How long kept identify photos and report photos stay (see [`Server::sweep`]).
-    pub(crate) retention: crate::storage::Retention,
+    pub(crate) retention: climbid_engine_store::storage::Retention,
     /// Identify counters for the health page: counts only, never photos.
-    pub(crate) metrics: Arc<crate::health::Metrics>,
+    pub(crate) metrics: Arc<climbid_engine_store::metrics::Metrics>,
     /// Web answers that found no wall, which the climber may still ask to keep
     /// the photo of (see `kept.rs`). Fingerprints only, never photos.
     pub(crate) misses: crate::kept::Misses,
@@ -161,8 +162,8 @@ impl Server {
                 .map(|r| Limiter::new(r, BURST)),
             sign_in_limit: Limiter::new(SIGN_IN_PER_HOUR, SIGN_IN_BURST),
             stranger_link_limit: Limiter::per_day(
-                crate::email_link::STRANGER_LINKS_PER_NETWORK_PER_DAY,
-                crate::email_link::STRANGER_LINKS_BURST,
+                climbid_engine_store::email_links::STRANGER_LINKS_PER_NETWORK_PER_DAY,
+                climbid_engine_store::email_links::STRANGER_LINKS_BURST,
             ),
             sign_in,
             web: None,
@@ -175,9 +176,9 @@ impl Server {
             digest_hour: None,
             uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
             anon_write_limit: Limiter::new(ANON_WRITES_PER_HOUR, ANON_WRITE_BURST),
-            storage: crate::storage::Storage::default(),
-            retention: crate::storage::Retention::default(),
-            metrics: Arc::new(crate::health::Metrics::memory()),
+            storage: climbid_engine_store::storage::Storage::default(),
+            retention: climbid_engine_store::storage::Retention::default(),
+            metrics: Arc::new(climbid_engine_store::metrics::Metrics::memory()),
             misses: crate::kept::Misses::default(),
         })
     }
@@ -228,12 +229,12 @@ impl Server {
     }
 
     /// The reports store, when reports are on.
-    pub fn reports(&self) -> Option<&Arc<crate::reports::Reports>> {
+    pub fn reports(&self) -> Option<&Arc<climbid_engine_store::reports::Reports>> {
         self.reports.as_ref()
     }
 
     /// The suggested-lines store, when suggestions are on.
-    pub fn suggestions(&self) -> Option<&Arc<crate::suggest::Suggestions>> {
+    pub fn suggestions(&self) -> Option<&Arc<climbid_engine_store::suggestions::Suggestions>> {
         self.suggestions.as_ref()
     }
 
@@ -242,7 +243,7 @@ impl Server {
         self.sign_in.as_ref().map(|(_, a)| a)
     }
 
-    pub fn with_reports(mut self, reports: crate::reports::Reports) -> Result<Self> {
+    pub fn with_reports(mut self, reports: climbid_engine_store::reports::Reports) -> Result<Self> {
         anyhow::ensure!(self.web.is_some(), "reports need the web pages");
         self.reports = Some(Arc::new(reports));
         Ok(self)
@@ -250,7 +251,7 @@ impl Server {
 
     /// Turns on the capture page's uploads (`POST /web/captures`). New photos show
     /// up on the desk straight away.
-    pub fn with_captures(mut self, store: crate::capture::Store) -> Result<Self> {
+    pub fn with_captures(mut self, store: climbid_engine_store::capture::Store) -> Result<Self> {
         anyhow::ensure!(self.desk.is_some(), "capture needs the desk");
         self.captures = Some(Arc::new(store));
         Ok(self)
@@ -258,7 +259,10 @@ impl Server {
 
     /// Turns on lines from everyone (`/suggest/`, `/web/suggestions`). Suggested
     /// photos become captures, so this needs the capture store.
-    pub fn with_suggestions(mut self, s: crate::suggest::Suggestions) -> Result<Self> {
+    pub fn with_suggestions(
+        mut self,
+        s: climbid_engine_store::suggestions::Suggestions,
+    ) -> Result<Self> {
         anyhow::ensure!(self.captures.is_some(), "suggestions need captures");
         self.suggestions = Some(Arc::new(s));
         Ok(self)
@@ -266,7 +270,7 @@ impl Server {
 
     /// Keeps the health page's identify counters in `metrics` (a database file)
     /// instead of in memory only.
-    pub fn with_metrics(mut self, metrics: crate::health::Metrics) -> Self {
+    pub fn with_metrics(mut self, metrics: climbid_engine_store::metrics::Metrics) -> Self {
         self.metrics = Arc::new(metrics);
         self
     }
@@ -282,8 +286,8 @@ impl Server {
     /// `storage` asks for, and sets how long kept photos stay.
     pub fn with_storage(
         mut self,
-        storage: crate::storage::Storage,
-        retention: crate::storage::Retention,
+        storage: climbid_engine_store::storage::Storage,
+        retention: climbid_engine_store::storage::Retention,
     ) -> Self {
         self.storage = storage;
         self.retention = retention;
@@ -292,8 +296,8 @@ impl Server {
 
     /// Deletes kept identify photos and report photos past their retention.
     /// Blocking: file and SQLite work. A failure is logged and the rest goes on.
-    pub fn sweep(&self) -> crate::storage::Swept {
-        let mut swept = crate::storage::Swept::default();
+    pub fn sweep(&self) -> climbid_engine_store::storage::Swept {
+        let mut swept = climbid_engine_store::storage::Swept::default();
         if let Some(dir) = &self.keep_dir {
             match self.retention.sweep_kept(dir, SystemTime::now()) {
                 Ok(n) => swept.kept_photos = n,
@@ -301,13 +305,13 @@ impl Server {
             }
         }
         if let Some(reports) = &self.reports {
-            let now = crate::clock::now_unix();
+            let now = climbid_engine_store::clock::now_unix();
             match reports.expire_photos(&self.retention, now) {
                 Ok(n) => swept.report_photos = n,
                 Err(e) => eprintln!("retention: report photos: {e:#}"),
             }
         }
-        if swept != crate::storage::Swept::default() {
+        if swept != climbid_engine_store::storage::Swept::default() {
             eprintln!(
                 "retention: deleted {} kept photo(s), {} report photo(s)",
                 swept.kept_photos, swept.report_photos
@@ -699,7 +703,7 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
     let server = Arc::new(server);
     crate::digest::start(&server);
     tokio::spawn(sweep_forever(Arc::downgrade(&server)));
-    tokio::spawn(server.metrics.clone().flush_forever());
+    tokio::spawn(crate::health::flush_forever(server.metrics.clone()));
     warm_up(server.slots.clone());
     // The peer address keys the sign-in limit (see `limit::client_ip`).
     axum::serve(
@@ -751,10 +755,10 @@ pub(crate) fn warm_up(slots: Slots) -> tokio::task::JoinHandle<bool> {
     })
 }
 
-/// Runs the retention sweep at startup and every [`crate::storage::SWEEP_EVERY`],
+/// Runs the retention sweep at startup and every [`climbid_engine_store::storage::SWEEP_EVERY`],
 /// off the request threads, until the server is dropped.
 async fn sweep_forever(server: std::sync::Weak<Server>) {
-    let mut every = tokio::time::interval(crate::storage::SWEEP_EVERY);
+    let mut every = tokio::time::interval(climbid_engine_store::storage::SWEEP_EVERY);
     loop {
         every.tick().await;
         let Some(st) = server.upgrade() else { return };
@@ -967,8 +971,8 @@ impl ApiError {
         }
     }
     /// How an identify that failed with this error is counted on the health page.
-    pub(crate) fn outcome(&self) -> crate::health::Outcome {
-        use crate::health::Outcome;
+    pub(crate) fn outcome(&self) -> climbid_engine_store::metrics::Outcome {
+        use climbid_engine_store::metrics::Outcome;
         if self.code == "busy" && self.message == BUSY_MESSAGE {
             Outcome::Busy
         } else if self.code == "busy" {
@@ -1348,7 +1352,10 @@ pub(crate) async fn identify_as(
     let metrics = st.metrics.clone();
     match identify_timed(st, key, mp, offer_keep).await {
         Ok((out, took)) => {
-            metrics.record(crate::health::Outcome::of_status(out.status), Some(took));
+            metrics.record(
+                climbid_engine_store::metrics::Outcome::of_status(out.status),
+                Some(took),
+            );
             Ok(out)
         }
         Err(e) => {
@@ -1520,7 +1527,6 @@ mod tests {
     use crate::testing::photos::{AT, assert_fits, fields, form, jpeg, near, reference};
     use axum::body::Body;
     use axum::http::Request;
-
     use climbid_engine_topo::format::Sidecar;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -1819,11 +1825,15 @@ mod tests {
                 .set_times(FileTimes::new().set_modified(old))
                 .unwrap();
         }
-        let accounts = crate::auth::Accounts::temp(&["friend@example.com".into()], &[]);
+        let accounts =
+            climbid_engine_store::accounts::Accounts::temp(&["friend@example.com".into()], &[]);
         let friend = accounts.uid("friend@example.com");
-        let reports =
-            crate::reports::Reports::open(accounts.path(), Some(keep.join("reports"))).unwrap();
-        let r = crate::reports::NewReport {
+        let reports = climbid_engine_store::reports::Reports::open(
+            accounts.path(),
+            Some(keep.join("reports")),
+        )
+        .unwrap();
+        let r = climbid_engine_store::reports::NewReport {
             reporter: Some(friend),
             request_id: "3f9c2a7e61b04d0c".into(),
             what: "wrong_wall".into(),
@@ -1849,8 +1859,8 @@ mod tests {
         .with_reports(reports)
         .unwrap()
         .with_storage(
-            crate::storage::Storage::default(),
-            crate::storage::Retention {
+            climbid_engine_store::storage::Storage::default(),
+            climbid_engine_store::storage::Retention {
                 keep_days: 90,
                 report_photo_days: 0,
             },
@@ -1858,7 +1868,7 @@ mod tests {
         // The old kept photo goes; the report is open and new, so its photo stays.
         assert_eq!(
             st.sweep(),
-            crate::storage::Swept {
+            climbid_engine_store::storage::Swept {
                 kept_photos: 1,
                 report_photos: 0
             }
@@ -1874,7 +1884,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         assert_eq!(
             st.sweep(),
-            crate::storage::Swept {
+            climbid_engine_store::storage::Swept {
                 kept_photos: 0,
                 report_photos: 1
             }

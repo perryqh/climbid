@@ -19,7 +19,6 @@
 //! reaches the server: the page reads it from the URL fragment and measures
 //! distances in the browser.
 
-use crate::auth::{Crags, Who};
 use crate::desk::Drawable;
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, not_found, page, web, web_user};
@@ -28,6 +27,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use climbid_engine_store::accounts::{Crags, Who};
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};

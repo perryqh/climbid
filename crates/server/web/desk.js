@@ -37,7 +37,7 @@ let drag = null;           // { kind: 'point'|'mask'|'pan'|'pinch', ... }
 const pointers = new Map();
 // /suggest/: one photo, the climber's own, from the phone's identify history.
 const SUGGEST = document.body.dataset.mode === 'suggest';
-// The licence text in index.html, by version (suggest.rs LICENCE_VERSION).
+// The licence text in index.html, by version (LICENCE_VERSION in crates/store/src/suggestions.rs).
 const LICENCE_VERSION = 'lines-v1';
 let hitScale = 1;          // fingers need bigger targets than a mouse
 let tool = null;           // 'hidden' or a marker kind: what the next tap does

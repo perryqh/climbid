@@ -12,7 +12,7 @@
 //! already marked "(deleted account)" point at one retired "deleted" row. Both
 //! read as a deleted account everywhere.
 
-use crate::auth::{Accounts, DELETED_ACCOUNT};
+use crate::accounts::{Accounts, DELETED_ACCOUNT};
 use anyhow::{Context, Result, bail, ensure};
 use climbid_engine_topo::db::RETIRED;
 use climbid_engine_topo::store::Store;
@@ -226,9 +226,9 @@ fn build(from: &Path, building: &Path) -> Result<Merged> {
     // Every part makes its own tables, exactly as the server will.
     drop(Accounts::open(building, &[], &[])?);
     drop(Store::open(building)?);
-    drop(crate::suggest::Suggestions::open(building, None)?);
+    drop(crate::suggestions::Suggestions::open(building, None)?);
     drop(crate::reports::Reports::open(building, None)?);
-    drop(crate::health::Metrics::open(building)?);
+    drop(crate::metrics::Metrics::open(building)?);
 
     let mut conn = climbid_engine_topo::db::open(building)?;
     let mut merged = Merged::default();
@@ -615,9 +615,9 @@ impl Merge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{GoogleClaims, Role, sha_hex};
+    use crate::accounts::{GoogleClaims, Role, sha_hex};
     use crate::reports::Reports;
-    use crate::suggest::Suggestions;
+    use crate::suggestions::Suggestions;
 
     /// The old files' tables, as the last version before the merge made them.
     const OLD_ACCOUNTS: &str = "

@@ -2,7 +2,7 @@
 
 use clap::{CommandFactory, Parser};
 use climbid_engine::cli::{Cli, Command, UsersAction};
-use climbid_engine_server::auth::Role;
+use climbid_engine_store::accounts::Role;
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("climbid-engine").chain(args.iter().copied()))

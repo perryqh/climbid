@@ -6,7 +6,6 @@ use axum::http::Request;
 use axum::http::{StatusCode, header};
 use climbid_engine_matcher::identify::Index;
 use climbid_engine_server::auth::testing::{CLIENT_ID, id_token, verifier};
-use climbid_engine_server::auth::{Accounts, Role};
 use climbid_engine_server::email_link::Outbox;
 use climbid_engine_server::serve::Server;
 use climbid_engine_server::testing::http::{
@@ -14,6 +13,7 @@ use climbid_engine_server::testing::http::{
 };
 use climbid_engine_server::waitlist::*;
 use climbid_engine_server::web::WebConfig;
+use climbid_engine_store::accounts::{Accounts, Role};
 use std::sync::Arc;
 
 const NEW: &str = "new@example.com";

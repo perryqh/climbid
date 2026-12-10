@@ -147,7 +147,7 @@ async fn reports_per_wall_reach_the_page() {
     let area = "0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10";
     for _ in 0..2 {
         r.add(
-            &climbid_engine_server::reports::NewReport {
+            &climbid_engine_store::reports::NewReport {
                 reporter: Some(r.uid(FRIEND)),
                 request_id: "3f9c2a7e61b04d0c".into(),
                 what: "wrong_wall".into(),

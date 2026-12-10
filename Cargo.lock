@@ -414,6 +414,7 @@ dependencies = [
  "clap",
  "climbid-engine-matcher",
  "climbid-engine-server",
+ "climbid-engine-store",
  "climbid-engine-topo",
  "serde_json",
  "tempfile",
@@ -444,15 +445,14 @@ dependencies = [
  "axum",
  "climbid-engine-matcher",
  "climbid-engine-server",
+ "climbid-engine-store",
  "climbid-engine-topo",
- "getrandom 0.4.3",
  "http-body-util",
  "image",
  "jsonschema",
  "jsonwebtoken",
  "reqwest",
  "rusqlite",
- "rustix",
  "serde",
  "serde_json",
  "serde_norway",
@@ -460,6 +460,22 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "climbid-engine-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "climbid-engine-topo",
+ "getrandom 0.4.3",
+ "jsonschema",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

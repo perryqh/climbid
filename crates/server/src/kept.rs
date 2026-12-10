@@ -235,7 +235,7 @@ async fn keep_after(
         "request_id": request_id,
         // The climber tapped "Keep this photo" on the answer.
         "consent": "keep_after_answer",
-        "received_unix": crate::clock::now_unix(),
+        "received_unix": climbid_engine_store::clock::now_unix(),
         "gps": gps,
         "accuracy_m": form.accuracy_m,
         "heading_deg": form.heading_deg,

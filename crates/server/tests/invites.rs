@@ -4,13 +4,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use axum::http::{StatusCode, header};
-use climbid_engine_server::auth::Accounts;
 use climbid_engine_server::auth::testing::id_token;
 use climbid_engine_server::serve::Server;
 use climbid_engine_server::testing::http::{
     CRAG, EVIL, FRIEND, ORIGIN, PERRY, admin_req, get, json, send, server, session_cookie,
     sign_in_body, sign_in_req, signed_in,
 };
+use climbid_engine_store::accounts::Accounts;
 use std::sync::Arc;
 
 const NEW: &str = "new@example.com";

@@ -4,7 +4,7 @@
 //!   also breaks SQLite writes, sign-in included, so uploads stop well before.
 //! - [`Retention`]: deletes opted-in identify photos (`--keep-dir`) and report
 //!   photos once they are old enough. Pending suggestions aren't swept: each
-//!   account has a cap instead (see `suggest.rs`), and a crag admin decides them.
+//!   account has a cap instead (see `suggestions.rs`), and a crag admin decides them.
 
 use std::io;
 use std::path::{Path, PathBuf};

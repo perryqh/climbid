@@ -139,7 +139,6 @@ pub async fn trace_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use image::{GrayImage, Luma};
 
     /// Crack centre x (upright pixels) at upright height y.
