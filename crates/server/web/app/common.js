@@ -29,8 +29,8 @@ const climbid = {
 
   /**
    * The header's menu (☰) for whoever is signed in: the same places on every
-   * page, plus Crag tools for crag admins and People and Health for super
-   * admins. The server still checks every page; this only hides links a role
+   * page, plus Crag tools for crag admins and People, Health and Kept photos for
+   * super admins. The server still checks every page; this only hides links a role
    * can't open. A dot on the button when Reports has something waiting.
    */
   menu(me) {
@@ -61,7 +61,8 @@ const climbid = {
         ${link("/reports", "reports", "Reports")}` : ""}
         ${super_ ? `<h2>Super admin</h2>
         ${link("/admin", "people", "People")}
-        ${link("/health", "health", "Health")}` : ""}
+        ${link("/health", "health", "Health")}
+        ${link("/kept", "kept", "Kept photos")}` : ""}
         <hr>
         ${link("/app#account", "account", "Account and sign out")}
       </nav>`;
@@ -227,6 +228,7 @@ const MENU_ICONS = {
   reports: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .7 3.5 2.9 3.5 6"/>',
   health: '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
+  kept: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/><circle cx="16" cy="9" r="1.5"/>',
   account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/>',
 };
 

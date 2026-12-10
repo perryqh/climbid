@@ -165,6 +165,8 @@ jobs:
         run: node crates/server/web/tests/identify_upload.cjs
       - name: New-view offer (consent before sending a reference photo)
         run: node crates/server/web/tests/new_view_offer.cjs
+      - name: Keep-photo offer after no match (consent before keeping)
+        run: node crates/server/web/tests/keep_offer.cjs
       - name: Identify auto-shoot, share image and sends
         run: node crates/server/web/tests/identify_extras.cjs
       - name: Coverage map and health page

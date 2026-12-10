@@ -97,6 +97,9 @@ pub struct Server {
     pub(crate) retention: crate::storage::Retention,
     /// Identify counters for the health page: counts only, never photos.
     pub(crate) metrics: Arc<crate::health::Metrics>,
+    /// Web answers that found no wall, which the climber may still ask to keep
+    /// the photo of (see `kept.rs`). Fingerprints only, never photos.
+    pub(crate) misses: crate::kept::Misses,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -151,6 +154,7 @@ impl Server {
             storage: crate::storage::Storage::default(),
             retention: crate::storage::Retention::default(),
             metrics: Arc::new(crate::health::Metrics::memory()),
+            misses: crate::kept::Misses::default(),
         })
     }
 
@@ -724,6 +728,15 @@ impl ApiError {
             retry_after: None,
         }
     }
+    /// What was asked for existed once but doesn't now (an answer too old to act on).
+    pub(crate) fn gone(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::GONE,
+            code: "gone",
+            message: m.into(),
+            retry_after: None,
+        }
+    }
     pub(crate) fn not_found(m: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
@@ -847,17 +860,20 @@ impl IntoResponse for ApiError {
 // ---- Request ----
 
 #[derive(Debug, Default)]
-struct Form {
-    photo: Option<Vec<u8>>,
-    lat: Option<f64>,
-    lng: Option<f64>,
-    accuracy_m: Option<f64>,
-    heading_deg: Option<f64>,
+pub(crate) struct Form {
+    pub(crate) photo: Option<Vec<u8>>,
+    pub(crate) lat: Option<f64>,
+    pub(crate) lng: Option<f64>,
+    pub(crate) accuracy_m: Option<f64>,
+    pub(crate) heading_deg: Option<f64>,
     keep_photo: bool,
+    /// The answer a photo sent again belongs to: only the web page's "keep this
+    /// photo" request reads it (`kept.rs`); identify ignores it.
+    pub(crate) request_id: Option<String>,
 }
 
 impl Form {
-    fn gps(&self) -> Result<Option<[f64; 2]>, ApiError> {
+    pub(crate) fn gps(&self) -> Result<Option<[f64; 2]>, ApiError> {
         match (self.lat, self.lng) {
             (Some(lat), Some(lng)) => Ok(Some([lat, lng])),
             (None, None) => Ok(None),
@@ -879,7 +895,7 @@ pub(crate) fn number(name: &str, text: &str, min: f64, max: f64) -> Result<f64, 
     Ok(v)
 }
 
-async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
+pub(crate) async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
     let mut f = Form::default();
     while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
         let name = field.name().unwrap_or_default().to_string();
@@ -893,7 +909,7 @@ async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
         }
         if !matches!(
             name.as_str(),
-            "lat" | "lng" | "accuracy_m" | "heading_deg" | "keep_photo"
+            "lat" | "lng" | "accuracy_m" | "heading_deg" | "keep_photo" | "request_id"
         ) {
             continue; // Unknown fields are ignored, so the app can send more later.
         }
@@ -911,6 +927,7 @@ async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
             }
             // Only an explicit "true" opts in.
             "keep_photo" => f.keep_photo = text.trim() == "true",
+            "request_id" => f.request_id = Some(text.trim().to_string()),
             _ => unreachable!(),
         }
     }
@@ -940,6 +957,11 @@ pub struct IdentifyResponse {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub new_view: bool,
     pub photo_kept: bool,
+    /// Web page only, never the API: no wall was found and the photo wasn't kept,
+    /// so the page may offer to keep it, for this many days, if the climber says
+    /// yes (`POST /web/identify/keep`). Left out when there's no offer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_later_days: Option<u64>,
 }
 
 /// A wall the photo might show, when identify isn't sure (contract 1.1).
@@ -1127,19 +1149,22 @@ async fn identify_handler(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let key = st.authorised(&headers).ok_or_else(ApiError::unauthorized)?;
-    identify_as(st, key, mp).await
+    identify_as(st, key, mp, false).await
 }
 
 /// Runs one identification for an already authorised caller (`key` is its
 /// rate-limit bucket). Shared by the API and the web page. Counts the outcome
-/// and, for an answer, the matching time, for the health page.
+/// and, for an answer, the matching time, for the health page. `offer_keep`:
+/// an answer that finds no wall offers to keep the photo afterwards (the web
+/// page; the key is then the account's).
 pub(crate) async fn identify_as(
     st: Arc<Server>,
     key: [u8; 32],
     mp: Result<Multipart, MultipartRejection>,
+    offer_keep: bool,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let metrics = st.metrics.clone();
-    match identify_timed(st, key, mp).await {
+    match identify_timed(st, key, mp, offer_keep).await {
         Ok((out, took)) => {
             metrics.record(crate::health::Outcome::of_status(out.status), Some(took));
             Ok(out)
@@ -1157,6 +1182,7 @@ async fn identify_timed(
     st: Arc<Server>,
     key: [u8; 32],
     mp: Result<Multipart, MultipartRejection>,
+    offer_keep: bool,
 ) -> Result<(Json<IdentifyResponse>, std::time::Duration), ApiError> {
     st.take(key, Instant::now())
         .map_err(ApiError::rate_limited)?;
@@ -1172,13 +1198,17 @@ async fn identify_timed(
     let rid = request_id();
     let st2 = st.clone();
     let rid2 = rid.clone();
-    let out = tokio::task::spawn_blocking(move || {
+    let (mut out, miss) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        run(&st2, form, rid2)
+        run(&st2, form, rid2, offer_keep)
     })
     .await
     .map_err(ApiError::internal)??;
     let took = started.elapsed();
+    if let Some(miss) = miss {
+        st.misses.note(&out.request_id, key, miss, Instant::now());
+        out.keep_later_days = Some(st.retention.keep_days);
+    }
     eprintln!(
         "identify {rid}: {} climbs={} kept={} {} ms",
         out.status,
@@ -1189,8 +1219,15 @@ async fn identify_timed(
     Ok((Json(out), took))
 }
 
-/// Does the work for one request. `form` (and with it the photo) is dropped on return.
-fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, ApiError> {
+/// Does the work for one request. `form` (and with it the photo) is dropped on
+/// return. With `offer_keep`, an answer that found no wall, and didn't keep the
+/// photo, also comes with the photo's fingerprint, for a "keep it" that follows.
+fn run(
+    st: &Server,
+    form: Form,
+    request_id: String,
+    offer_keep: bool,
+) -> Result<(IdentifyResponse, Option<crate::kept::Miss>), ApiError> {
     let gps = form.gps()?;
     let photo = form
         .photo
@@ -1245,6 +1282,7 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
         retake,
         new_view,
         photo_kept: false,
+        keep_later_days: None,
     };
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         enrich(&mut resp, pack);
@@ -1259,7 +1297,9 @@ fn run(st: &Server, form: Form, request_id: String) -> Result<IdentifyResponse, 
             Err(e) => eprintln!("identify {}: could not keep photo: {e:#}", resp.request_id),
         }
     }
-    Ok(resp)
+    let miss = (offer_keep && st.keep_dir.is_some() && !resp.photo_kept && resp.status != "match")
+        .then(|| crate::kept::Miss::of(photo, &resp));
+    Ok((resp, miss))
 }
 
 /// Writes an opted-in photo and its consent record: `<id>.jpg` and `<id>.json`.
@@ -1557,6 +1597,7 @@ pub(crate) mod tests {
             retake: None,
             new_view: false,
             photo_kept: false,
+            keep_later_days: None,
         })
         .unwrap();
         assert_fits("IdentifyResponse", &v);
@@ -1618,6 +1659,7 @@ pub(crate) mod tests {
                 retake: None,
                 new_view: s.new_view,
                 photo_kept: false,
+                keep_later_days: None,
             })
             .unwrap()
         };
@@ -1663,6 +1705,7 @@ pub(crate) mod tests {
             retake: None,
             new_view: false,
             photo_kept: false,
+            keep_later_days: None,
         };
         enrich(&mut resp, &pack);
         let v = serde_json::to_value(&resp).unwrap();

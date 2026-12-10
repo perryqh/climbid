@@ -112,7 +112,7 @@ async function cragAdminGetsToolsAndADot(browser) {
   await page.click('.menu-button');
   const hrefs = (await links(page)).map(([h]) => h);
   for (const h of ['/capture', '/desk/', '/reports']) assert.ok(hrefs.includes(h), h);
-  assert.ok(!hrefs.includes('/admin') && !hrefs.includes('/health'), 'People and Health are for super admins');
+  assert.ok(!hrefs.includes('/admin') && !hrefs.includes('/health') && !hrefs.includes('/kept'), 'People, Health and Kept photos are for super admins');
   assert.ok(!hrefs.includes('/help-out'), 'already a crag admin');
   assert.deepEqual(await page.$$eval('#menu h2', (hs) => hs.map((h) => h.textContent)), ['Crag tools']);
   assert.equal(await page.textContent('#menu a[href="/reports"] .badge'), '3');
@@ -134,7 +134,7 @@ async function superAdminGetsPeopleAndHealth(browser) {
   await page.click('.menu-button');
   assert.deepEqual(await page.$$eval('#menu h2', (hs) => hs.map((h) => h.textContent)), ['Crag tools', 'Super admin']);
   const hrefs = (await links(page)).map(([h]) => h);
-  assert.ok(hrefs.includes('/admin') && hrefs.includes('/health'));
+  assert.ok(hrefs.includes('/admin') && hrefs.includes('/health') && hrefs.includes('/kept'));
   assert.equal(await page.textContent('#menu .menu-who span'), 'Super admin');
   assert.equal(await page.locator('#menu a[href="/reports"] .badge').count(), 0);
   // The page you're on is marked, and only that one.
