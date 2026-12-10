@@ -366,3 +366,12 @@ body.vf-open { overflow: hidden; }
 .help-draw { margin: 14px 0; }
 .help-list { padding-left: 22px; }
 .help-list li { margin: 6px 0; }
+
+/* Health page: the climb data card. */
+.pack-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.pack-result { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--card); }
+.pack-result p { margin: 4px 0; }
+.pack-result ul { margin: 4px 0 8px; padding-left: 20px; }
+.pack-result .in-use { color: var(--error); }
+.pack-result label { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
+.pack-result .button.primary:disabled { opacity: .6; cursor: not-allowed; }

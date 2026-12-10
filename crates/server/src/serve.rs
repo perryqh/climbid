@@ -110,6 +110,9 @@ pub struct Server {
     /// Web answers that found no wall, which the climber may still ask to keep
     /// the photo of (see `kept.rs`). Fingerprints only, never photos.
     pub(crate) misses: crate::kept::Misses,
+    /// Fetching a newer climbid-data pack from the Health page, when configured:
+    /// needs the desk (see `pack_update.rs`).
+    pub(crate) pack_updates: Option<Arc<crate::pack_update::PackUpdates>>,
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -179,6 +182,7 @@ impl Server {
             storage: climbid_engine_store::storage::Storage::default(),
             retention: climbid_engine_store::storage::Retention::default(),
             metrics: Arc::new(climbid_engine_store::metrics::Metrics::memory()),
+            pack_updates: None,
             misses: crate::kept::Misses::default(),
         })
     }
@@ -327,6 +331,17 @@ impl Server {
     pub fn with_digest(mut self, hour: u32) -> Result<Self> {
         anyhow::ensure!(hour < 24, "--digest-hour must be 0 to 23");
         self.digest_hour = Some(hour);
+        Ok(self)
+    }
+
+    /// Lets super admins fetch and install a newer climbid-data pack from the
+    /// Health page while the server runs. Needs the desk, whose pack it swaps.
+    pub fn with_pack_updates(mut self, updates: crate::pack_update::PackUpdates) -> Result<Self> {
+        anyhow::ensure!(
+            self.desk.is_some(),
+            "pack updates need the desk (--web-origin)"
+        );
+        self.pack_updates = Some(Arc::new(updates));
         Ok(self)
     }
 
@@ -892,6 +907,15 @@ impl ApiError {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: "bad_request",
+            message: m.into(),
+            retry_after: None,
+        }
+    }
+    /// A server we fetch from (GitHub) failed or sent something unusable.
+    pub(crate) fn upstream(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "upstream",
             message: m.into(),
             retry_after: None,
         }
@@ -1499,7 +1523,7 @@ fn run(
         keep_later_days: None,
     };
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
-        enrich(&mut resp, pack);
+        enrich(&mut resp, &pack);
     }
     if form.keep_photo
         && let Some(dir) = &st.keep_dir

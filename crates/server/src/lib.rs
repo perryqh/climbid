@@ -31,6 +31,7 @@ pub mod health;
 pub mod invites;
 pub mod kept;
 pub mod limit;
+pub mod pack_update;
 pub mod pieces;
 pub mod prefill;
 pub mod reports;

@@ -181,6 +181,17 @@ pub struct ServeArgs {
     /// with a note if the file doesn't exist.
     #[arg(long)]
     pub pack: Option<PathBuf>,
+    /// Where climbid-data's pack releases are listed. Super admins check it and
+    /// install a newer pack in place of --pack from the Health page, without a
+    /// restart. Needs --pack and the web app.
+    #[arg(long, default_value = climbid_engine_server::pack_update::DEFAULT_RELEASES_URL)]
+    pub pack_releases_url: String,
+    /// Which pack's releases to install: tags start with "<pack id>-".
+    #[arg(long, default_value = climbid_engine_server::pack_update::DEFAULT_PACK_ID)]
+    pub pack_id: String,
+    /// Turns off installing packs from the Health page.
+    #[arg(long)]
+    pub no_pack_updates: bool,
     /// Folder for reference photos taken on the web capture page, laid out like
     /// a field export. Read alongside --photos. Ignored without the web app.
     #[arg(long)]

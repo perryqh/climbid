@@ -252,6 +252,7 @@ pub(crate) fn build(st: &Server, now: i64) -> Result<HealthOut> {
     let hours = m.hours_since((today - (DAYS_SHOWN - 1) * DAY).min(now - WEEK))?;
     let (last_hour, last_day, last_week, days, week_ms) = summarise(&hours, now);
     let pack = st.desk.as_ref().and_then(|d| d.pack());
+    let pack = pack.as_deref();
     let reports = match &st.reports {
         Some(r) => {
             // Weeks end now: the last one holds the past 7 days, this second included.

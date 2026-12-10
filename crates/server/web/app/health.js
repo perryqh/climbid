@@ -124,6 +124,143 @@ function reports(data) {
   document.getElementById("no-reports").hidden = walls.length > 0;
 }
 
+// ---- Climb data: installing a newer climbid-data pack ----
+
+const PACK_DATE = new Intl.DateTimeFormat([], { year: "numeric", month: "short", day: "numeric" });
+
+function packDate(v) {
+  if (v == null) return "";
+  const d = typeof v === "number" ? new Date(v * 1000) : new Date(v);
+  return Number.isNaN(d.getTime()) ? "" : PACK_DATE.format(d);
+}
+
+function plural(n, one, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "+3 added, 1 removed, 2 changed" for one kind, or "no change". */
+function packCounts(c, kind) {
+  const parts = [];
+  if (c.added) parts.push(`${c.added} added`);
+  if (c.removed) parts.push(`${c.removed} removed`);
+  if (c.changed) parts.push(`${c.changed} changed`);
+  return `${kind}: ${c.after}${parts.length ? ` (${parts.join(", ")})` : ", no change"}`;
+}
+
+function packError(e) {
+  const box = document.getElementById("pack-error");
+  box.textContent = e ? e.message : "";
+  box.hidden = !e;
+}
+
+async function packStatus() {
+  const s = await climbid.call("/web/admin/pack");
+  document.getElementById("pack-section").hidden = false;
+  const counts = `${plural(s.climbs, "climb")} in ${plural(s.areas, "area")}`;
+  let what;
+  if (s.installed) {
+    what = `Release ${s.installed.tag}, installed ${packDate(s.installed.installed_at)} by ${s.installed.installed_by}.`;
+  } else if (s.file) {
+    what = `A pack copied onto the server by hand (SHA-256 ${s.file.sha256.slice(0, 8)}).`;
+  } else {
+    what = "No pack yet: the desk only knows climbs tagged at capture.";
+  }
+  document.getElementById("pack-now").textContent = s.file ? `${what} ${counts}.` : what;
+  return s;
+}
+
+/** Shows a dry run's comparison, with Install (and the extra step a drop needs). */
+function packOffer(box, release, diff) {
+  const d = diff;
+  box.append(
+    el("p", { textContent: packCounts(d.climbs, "Climbs") }),
+    el("p", { textContent: packCounts(d.areas, "Areas") }),
+  );
+  const install = el("button", { type: "button", className: "button primary", textContent: `Install ${release.tag}` });
+  install.id = "pack-install";
+  if (d.in_use_total) {
+    box.append(el("p", {
+      className: "in-use",
+      textContent: `This pack drops ${plural(d.in_use_total, "climb or area", "climbs or areas")} that desk photos still use:`,
+    }));
+    box.append(el("ul", {}, ...d.in_use.map((u) => el("li", {
+      textContent: `${u.name} (${u.kind}) on ${plural(u.photo_count, "photo")}`,
+    }))));
+    if (d.in_use_total > d.in_use.length) box.append(el("p", { className: "muted", textContent: `and ${d.in_use_total - d.in_use.length} more.` }));
+    const tick = el("input", { type: "checkbox", id: "pack-force" });
+    box.append(el("label", {}, tick, el("span", { textContent: "Install anyway. Those photos keep their lines, but the desk marks those ids as not in the pack until they're fixed." })));
+    install.disabled = true;
+    tick.addEventListener("change", () => { install.disabled = !tick.checked; });
+  }
+  install.addEventListener("click", async () => {
+    packError(null);
+    install.disabled = true;
+    install.textContent = "Installing…";
+    try {
+      const out = await climbid.call("/web/admin/pack/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tag: release.tag, force: d.in_use_total > 0 }),
+      });
+      box.replaceChildren(el("p", { textContent: `Installed ${out.release.tag}. Every page uses it from now on.` }));
+      await packStatus();
+    } catch (e) {
+      packError(e);
+      install.disabled = false;
+      install.textContent = `Install ${release.tag}`;
+    }
+  });
+  box.append(el("div", { className: "pack-actions" }, install));
+}
+
+async function packCheck() {
+  const btn = document.getElementById("pack-check");
+  const box = document.getElementById("pack-result");
+  packError(null);
+  box.hidden = true;
+  box.replaceChildren();
+  btn.disabled = true;
+  btn.textContent = "Checking…";
+  try {
+    const c = await climbid.call("/web/admin/pack/check", { method: "POST" });
+    box.hidden = false;
+    if (!c.latest) {
+      box.append(el("p", { textContent: "No releases of this pack yet." }));
+      return;
+    }
+    const r = c.latest;
+    const when = packDate(r.published_at);
+    if (c.up_to_date) {
+      box.append(el("p", { textContent: `Up to date: ${r.tag}${when ? `, published ${when}` : ""}.` }));
+      return;
+    }
+    box.append(el("p", { textContent: `${r.tag} is available${when ? `, published ${when}` : ""}. Comparing it with the pack in use…` }));
+    btn.textContent = "Comparing…";
+    const dry = await climbid.call("/web/admin/pack/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag: r.tag, dry_run: true }),
+    });
+    box.firstChild.textContent = `${r.tag} is available${when ? `, published ${when}` : ""}.`;
+    packOffer(box, r, dry.diff);
+  } catch (e) {
+    packError(e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check for update";
+  }
+}
+
+async function packCard() {
+  try {
+    await packStatus();
+  } catch (_) {
+    // Not set up on this server (404): no card.
+    return;
+  }
+  document.getElementById("pack-check").addEventListener("click", packCheck);
+}
+
 async function main() {
   const me = await climbid.requireSignIn({ superAdmin: true });
   if (!me) return;
@@ -134,6 +271,7 @@ async function main() {
     times(data);
     days(data);
     reports(data);
+    packCard();
   } catch (e) {
     const box = document.getElementById("error");
     box.textContent = `Couldn't load health: ${e.message}`;

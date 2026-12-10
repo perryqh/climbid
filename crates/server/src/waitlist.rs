@@ -146,7 +146,7 @@ async fn crag_choices(
     }
     caller(&st, &headers)?;
     let out = match st.desk.as_ref().and_then(|d| d.pack()) {
-        Some(p) => crate::desk::area_choices(p, &climbid_engine_store::accounts::Crags::All),
+        Some(p) => crate::desk::area_choices(&p, &climbid_engine_store::accounts::Crags::All),
         None => vec![],
     };
     Ok(Json(out).into_response())
@@ -175,6 +175,7 @@ async fn request(
     let Json(req) =
         body.map_err(|_| ApiError::bad_request("send {\"crags\": [...], \"note\": \"...\"}"))?;
     let pack = st.desk.as_ref().and_then(|d| d.pack());
+    let pack = pack.as_deref();
     for a in &req.crags {
         let known = match pack {
             Some(p) => p.areas.contains_key(a.trim()),
@@ -221,7 +222,7 @@ async fn list(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Respo
     let waiting = accounts(&st)?.waitlist().map_err(ApiError::internal)?;
     let mut crag_names = std::collections::BTreeMap::new();
     if let Some(p) = st.desk.as_ref().and_then(|d| d.pack()) {
-        let choices = crate::desk::area_choices(p, &climbid_engine_store::accounts::Crags::All);
+        let choices = crate::desk::area_choices(&p, &climbid_engine_store::accounts::Crags::All);
         for w in &waiting {
             for c in w.request.iter().flat_map(|r| &r.crags) {
                 if let Some(a) = choices.iter().find(|a| &a.uuid == c) {
