@@ -1936,10 +1936,11 @@ pub(crate) mod tests {
                 .unwrap();
         }
         let accounts = crate::auth::Accounts::temp(&["friend@example.com".into()], &[]);
+        let friend = accounts.uid("friend@example.com");
         let reports =
             crate::reports::Reports::open(accounts.path(), Some(keep.join("reports"))).unwrap();
         let r = crate::reports::NewReport {
-            reporter: "friend@example.com".into(),
+            reporter: Some(friend),
             request_id: "3f9c2a7e61b04d0c".into(),
             what: "wrong_wall".into(),
             status: "match".into(),
@@ -1983,7 +1984,7 @@ pub(crate) mod tests {
         st.reports
             .as_ref()
             .unwrap()
-            .resolve(&fresh, "crag@example.com", true)
+            .resolve(&fresh, friend, true)
             .unwrap();
         // Resolved now, with zero days to keep: gone once a second has passed.
         std::thread::sleep(Duration::from_millis(1100));

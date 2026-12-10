@@ -24,6 +24,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use climbid_engine_topo::db::UserId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -228,7 +229,7 @@ async fn desk_guard(State(st): State<Arc<Server>>, mut req: Request, next: Next)
         Ok(w) if w.can_edit() => {
             let crags = w.crags().unwrap_or(crate::auth::Crags::Within(vec![]));
             req.extensions_mut().insert(crate::desk::Scope(crags));
-            req.extensions_mut().insert(crate::desk::Actor(w.email));
+            req.extensions_mut().insert(crate::desk::Actor(w.person()));
         }
         Ok(_) => return ApiError::not_allowed().into_response(),
         Err(_) if page => return Redirect::to(APP_HOME).into_response(),
@@ -616,25 +617,25 @@ pub struct Forgotten {
     pub sessions: usize,
 }
 
-/// Deletes what the server keeps for `email`: its waiting suggestions, report
+/// Deletes what the server keeps for `user`: its waiting suggestions, report
 /// photos, notes and places go; then its users row is retired, which takes its
 /// name off everything that stays (lines, checks, uploads, reports, approved
 /// suggestions) in one step, because those point at the row and not at the
 /// address. The account goes last, so a failure part way leaves the person
 /// signed in to try again. Blocking: SQLite and files.
-pub fn forget_account(st: &Server, email: &str) -> anyhow::Result<Forgotten> {
+pub fn forget_account(st: &Server, user: UserId) -> anyhow::Result<Forgotten> {
     let mut f = Forgotten::default();
     if let Some(s) = &st.suggestions {
-        f.suggestions = s.forget(email)?;
+        f.suggestions = s.forget(user)?;
     }
     if let Some(r) = &st.reports {
-        (f.reports, f.report_photos) = r.forget(email)?;
+        (f.reports, f.report_photos) = r.forget(user)?;
     }
     if let Some(d) = &st.desk {
-        (f.lines, f.checks, f.uploads) = d.store().named(email)?;
+        (f.lines, f.checks, f.uploads) = d.store().named(user)?;
     }
     if let Some((_, accounts)) = &st.sign_in {
-        f.sessions = accounts.forget(email)?;
+        f.sessions = accounts.forget(user)?;
     }
     Ok(f)
 }
@@ -650,7 +651,7 @@ async fn delete_me(
     };
     let who = web_user(&st, &headers, true)?;
     let st2 = st.clone();
-    let f = tokio::task::spawn_blocking(move || forget_account(&st2, &who.email))
+    let f = tokio::task::spawn_blocking(move || forget_account(&st2, who.id))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
@@ -802,7 +803,7 @@ async fn save_capture(
             eprintln!("capture: saved {id}");
             desk.add_photo(entry);
             // If this fails the page tries again, and the retry records it.
-            record_uploader(&desk, &id, &who.email).await?;
+            record_uploader(&desk, &id, who.id).await?;
             Ok((StatusCode::CREATED, CaptureOut { id, created: true }))
         }
         Ok(Saved::Again(entry)) => {
@@ -810,7 +811,7 @@ async fn save_capture(
             if !desk.has_photo(&id) {
                 desk.add_photo(entry);
             }
-            record_uploader(&desk, &id, &who.email).await?;
+            record_uploader(&desk, &id, who.id).await?;
             Ok((StatusCode::OK, CaptureOut { id, created: false }))
         }
         Err(SaveError::Conflict) => Err(ApiError::conflict(format!(
@@ -825,10 +826,10 @@ async fn save_capture(
 pub(crate) async fn record_uploader(
     desk: &Arc<crate::desk::State>,
     id: &str,
-    email: &str,
+    user: UserId,
 ) -> Result<(), ApiError> {
-    let (desk, id, email) = (desk.clone(), id.to_string(), email.to_string());
-    tokio::task::spawn_blocking(move || desk.store().set_uploader(&id, &email))
+    let (desk, id) = (desk.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || desk.store().set_uploader(&id, user))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
@@ -940,9 +941,9 @@ pub(crate) mod tests {
     }
 
     fn with_test_roles(a: Accounts) -> Accounts {
-        a.set_role(PERRY, CRAG, crate::auth::Role::CragAdmin)
+        a.set_role(a.by(PERRY), CRAG, crate::auth::Role::CragAdmin)
             .unwrap();
-        a.set_areas(PERRY, CRAG, &[crate::auth::ALL_CRAGS.into()])
+        a.set_areas(a.by(PERRY), CRAG, &[crate::auth::ALL_CRAGS.into()])
             .unwrap();
         a
     }
@@ -4745,7 +4746,11 @@ pub(crate) mod tests {
                 .origins_of_photo(&approved)
                 .unwrap()
         };
-        assert!(origins().iter().any(|o| o.by.as_deref() == Some(FRIEND)));
+        assert!(
+            origins()
+                .iter()
+                .any(|o| climbid_engine_topo::db::email_of(&o.by) == Some(FRIEND))
+        );
         // The approved photo names the climber who sent it, on the crag admin's desk.
         let uploader_of = |rows: Vec<(String, Option<String>)>| {
             rows.into_iter().find(|(id, _)| *id == approved).unwrap().1
@@ -4810,11 +4815,15 @@ pub(crate) mod tests {
         assert_eq!(list[0]["suggester"], crate::auth::DELETED_ACCOUNT);
         assert!(desk_photo_ids(&d, &crag).await.contains(&approved));
         assert_eq!(uploader_of(desk_uploaders(&d, &crag).await), None);
-        assert!(origins().iter().all(|o| o.by.is_none()));
         assert!(
             origins()
                 .iter()
-                .all(|o| o.approved_by.as_deref() == Some(CRAG))
+                .all(|o| climbid_engine_topo::db::unnamed(&o.by))
+        );
+        assert!(
+            origins()
+                .iter()
+                .all(|o| climbid_engine_topo::db::email_of(&o.approved_by) == Some(CRAG))
         );
         // Their report stays for the crag admin, without photo, name, note or place;
         // the crag admin's own report is untouched.
@@ -4933,9 +4942,12 @@ pub(crate) mod tests {
                 .origins_of_photo(&id)
                 .unwrap()
                 .iter()
-                .all(|o| o.approved_by.as_deref() == Some(CRAG))
+                .all(|o| climbid_engine_topo::db::email_of(&o.approved_by) == Some(CRAG))
         );
-        assert_eq!(store.trash().unwrap()[0].deleted_by.as_deref(), Some(CRAG));
+        assert_eq!(
+            climbid_engine_topo::db::email_of(&store.trash().unwrap()[0].deleted_by),
+            Some(CRAG)
+        );
         // However much they did, their address is in one place: the users table.
         assert_eq!(places_naming(&d.annotations, CRAG), ["users.email"]);
         assert_eq!(places_naming(&d.annotations, FRIEND), ["users.email"]);
@@ -4949,10 +4961,20 @@ pub(crate) mod tests {
         // What they approved and deleted stays, and names nobody.
         let origins = store.origins_of_photo(&id).unwrap();
         assert!(!origins.is_empty());
-        assert!(origins.iter().all(|o| o.approved_by.is_none()));
-        assert!(origins.iter().any(|o| o.by.as_deref() == Some(FRIEND)));
+        assert!(
+            origins
+                .iter()
+                .all(|o| climbid_engine_topo::db::unnamed(&o.approved_by))
+        );
+        assert!(
+            origins
+                .iter()
+                .any(|o| climbid_engine_topo::db::email_of(&o.by) == Some(FRIEND))
+        );
         let trash = store.trash().unwrap();
-        assert_eq!((trash.len(), trash[0].deleted_by.clone()), (1, None));
+        assert_eq!(trash.len(), 1);
+        let by = trash[0].deleted_by.as_ref().expect("still their old row");
+        assert_eq!(by.email, None);
         let (_, _, body) = send(&d.app, get("/web/suggestions?all=true", Some(&perry))).await;
         let row = &json(&body)["suggestions"][0];
         assert_eq!(row["suggester"], FRIEND);
@@ -5410,7 +5432,7 @@ pub(crate) mod tests {
 
         // Another admin's approval is under way: both decisions get a conflict,
         // and nothing is applied or deleted.
-        assert!(store.claim(&id, "other@example.com").unwrap());
+        assert!(store.claim(&id, store.uid("other@example.com")).unwrap());
         for path in [&approve, &reject] {
             let (s, _, body) = send(
                 &d.app,
@@ -5678,7 +5700,8 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::OK, "{body}");
         assert_eq!(json(&body)["checks"], 1);
         let checks = store().checks_of_photo("wall").unwrap();
-        assert_eq!(checks["local:left-crack"].by, None);
+        let by = checks["local:left-crack"].by.as_ref();
+        assert_eq!(by.map(|p| p.email.clone()), Some(None), "kept, unnamed");
         assert_eq!(checks["local:left-crack"].checked_on, "2026-12-01");
     }
 
@@ -5906,10 +5929,10 @@ pub(crate) mod tests {
     /// Invites `email` as a crag admin with these crags.
     fn crag_admin_of(server: &Server, email: &str, areas: &[&str]) {
         let (_, a) = server.sign_in.as_ref().unwrap();
-        a.set_role(PERRY, email, crate::auth::Role::CragAdmin)
+        a.set_role(a.by(PERRY), email, crate::auth::Role::CragAdmin)
             .unwrap();
         let areas: Vec<String> = areas.iter().map(|a| a.to_string()).collect();
-        a.set_areas(PERRY, email, &areas).unwrap();
+        a.set_areas(a.by(PERRY), email, &areas).unwrap();
     }
 
     /// A capture at `millis`, tagged with `area` and `climb`, taken at `at`.

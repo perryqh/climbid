@@ -913,12 +913,18 @@ mod tests {
         assert_eq!(s.rock_pieces("p").unwrap().unwrap().model, "m-v1");
         let trash = s.trash().unwrap();
         assert_eq!(trash.len(), 2);
-        assert_eq!(trash[0].deleted_by.as_deref(), Some(PERRY));
+        assert_eq!(
+            climbid_engine_topo::db::email_of(&trash[0].deleted_by),
+            Some(PERRY)
+        );
         assert_eq!(trash[1].sidecar.as_deref(), Some(r#"{"v":0}"#));
         let origins = s.origins_of_photo("p").unwrap();
         let o = |climb: &str| origins.iter().find(|o| o.climb_uuid == climb).unwrap();
-        assert_eq!(o("c1").by.as_deref(), Some(FRIEND));
-        assert_eq!(o("c1").approved_by.as_deref(), Some(CRAG));
+        assert_eq!(climbid_engine_topo::db::email_of(&o("c1").by), Some(FRIEND));
+        assert_eq!(
+            climbid_engine_topo::db::email_of(&o("c1").approved_by),
+            Some(CRAG)
+        );
         assert_eq!(o("c1").method.as_deref(), Some("hand"));
         assert_eq!(o("c2").by, None, "an email that is nobody's is left out");
         assert_eq!(
@@ -926,10 +932,13 @@ mod tests {
             (None, Some("q"))
         );
         assert_eq!(
-            s.checks_of_photo("p").unwrap()["c1"].by.as_deref(),
+            climbid_engine_topo::db::email_of(&s.checks_of_photo("p").unwrap()["c1"].by),
             Some(CRAG)
         );
-        assert_eq!(s.aliases().unwrap()["local:x"].by.as_deref(), Some(CRAG));
+        assert_eq!(
+            climbid_engine_topo::db::email_of(&s.aliases().unwrap()["local:x"].by),
+            Some(CRAG)
+        );
         // One uploader known; the deleted one and the unknown one read as nobody.
         let up = s.uploaders().unwrap();
         assert_eq!(up.len(), 1);
@@ -944,11 +953,11 @@ mod tests {
         let list = sug.list(true).unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, "s1");
-        assert_eq!(list[0].suggester, FRIEND);
+        assert_eq!(list[0].suggester.email.as_deref(), Some(FRIEND));
         assert_eq!(list[0].reason.as_deref(), Some("new_view"));
         assert_eq!(list[0].edited.as_deref(), Some(&["c1".to_string()][..]));
         assert_eq!(list[0].methods["c1"], "hand");
-        assert_eq!(list[1].suggester, DELETED_ACCOUNT);
+        assert_eq!(list[1].suggester.email, None);
         assert_eq!(list[1].decided_by.as_deref(), Some(CRAG));
         assert_eq!(sug.grants("s1").unwrap()[0].0, FRIEND);
         assert_eq!(sug.grants("s2").unwrap()[0].0, DELETED_ACCOUNT);

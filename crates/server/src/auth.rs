@@ -15,6 +15,7 @@
 //! become super admins: that is how the first one is made.
 
 use anyhow::Result;
+use climbid_engine_topo::db::{Person, UserId};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -269,6 +270,12 @@ pub(crate) const REMOVED: &str = "removed";
 /// stays (an approved suggestion, a report).
 pub const DELETED_ACCOUNT: &str = "(deleted account)";
 
+/// For `#[serde(serialize_with)]`: a person goes out as their address, or as
+/// [`DELETED_ACCOUNT`] when their row is retired.
+pub fn email_or_deleted<S: serde::Serializer>(p: &Person, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(p.email.as_deref().unwrap_or(DELETED_ACCOUNT))
+}
+
 /// Why a change to the people list was refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UsersError {
@@ -310,6 +317,9 @@ impl From<rusqlite::Error> for UsersError {
 /// One invited person, for the admin page and `climbid-engine users list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct User {
+    /// Their row in the users table. Not sent to the page.
+    #[serde(skip)]
+    pub id: UserId,
     pub email: String,
     pub role: Role,
     /// When the role was last set, and by whom: an email, `config` or `cli`.
@@ -357,6 +367,8 @@ pub struct SessionSummary {
 /// Who a session belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
+    /// Their row in the users table. What records and changes name them by.
+    pub id: UserId,
     pub sub: String,
     pub email: String,
     pub role: Role,
@@ -365,6 +377,14 @@ pub struct Who {
 }
 
 impl Who {
+    /// Them as a record names a person.
+    pub fn person(&self) -> Person {
+        Person {
+            id: self.id,
+            email: Some(self.email.clone()),
+        }
+    }
+
     /// May change the reference set (desk, capture).
     pub fn can_edit(&self) -> bool {
         self.role.can_edit()
@@ -563,13 +583,23 @@ impl Accounts {
         let key = sha_hex(token);
         let conn = self.conn();
         // A retired row has no email: its sessions (there should be none) are no one's.
-        let (sub, email, created, last_used, role): (String, String, i64, i64, Option<String>) =
-            conn.query_row(
-                "SELECT s.google_sub, u.email, s.created_unix, s.last_used_unix, u.role \
+        type Row = (String, String, i64, i64, Option<String>, UserId);
+        let (sub, email, created, last_used, role, id): Row = conn
+            .query_row(
+                "SELECT s.google_sub, u.email, s.created_unix, s.last_used_unix, u.role, u.id \
                  FROM sessions s JOIN users u ON u.id = s.user_id \
                  WHERE s.token_sha256 = ?1 AND u.email IS NOT NULL",
                 params![key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()
             .ok()
@@ -587,12 +617,13 @@ impl Accounts {
         }
         let role = role.and_then(|r| r.parse::<Role>().ok())?;
         let areas = if role == Role::CragAdmin {
-            areas_of(&conn, &email).ok()?
+            areas_of(&conn, id).ok()?
         } else {
             Vec::new()
         };
         drop(conn);
         Some(Who {
+            id,
             sub,
             email,
             role,
@@ -604,7 +635,7 @@ impl Accounts {
     pub fn users(&self) -> Result<Vec<User>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT u.email, u.role, u.updated_unix, \
+            "SELECT u.email, u.role, u.updated_unix, u.id, \
                CASE WHEN u.updated_by_user IS NULL THEN COALESCE(u.updated_via, '') \
                     ELSE COALESCE(b.email, ?3) END, \
                (SELECT MAX(last_used_unix) FROM sessions s \
@@ -625,17 +656,19 @@ impl Accounts {
                     r.get(2)?,
                     r.get(3)?,
                     r.get(4)?,
+                    r.get(5)?,
                 ))
             },
         )?;
         let mut out = Vec::new();
         for row in rows {
-            let (email, role, updated_unix, updated_by, last_used_unix) = row?;
+            let (email, role, updated_unix, id, updated_by, last_used_unix) = row?;
             let Ok(role) = role.parse::<Role>() else {
                 continue; // a role from a newer version: leave it alone
             };
             out.push(User {
-                areas: areas_of(&conn, &email)?,
+                id,
+                areas: areas_of(&conn, id)?,
                 email,
                 role,
                 updated_unix,
@@ -648,16 +681,21 @@ impl Accounts {
     }
 
     /// Invites `email` with `role`, or changes the role of someone invited.
-    /// `by` is who did it (an email, or `cli`). Refuses to leave no super admin.
+    /// `by` is who did it (a user, or a means such as [`By::CLI`]). Refuses to leave no super admin.
     /// Returns the email as stored.
-    pub fn set_role(&self, by: &str, email: &str, role: Role) -> Result<String, UsersError> {
+    pub fn set_role(
+        &self,
+        by: impl Into<By>,
+        email: &str,
+        role: Role,
+    ) -> Result<String, UsersError> {
         let email = normalize_email(email).ok_or(UsersError::BadEmail)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         if role != Role::SuperAdmin {
             refuse_last_super_admin(&tx, &email)?;
         }
-        let (by_user, via) = actor(&tx, by)?;
+        let (by_user, via) = by.into().columns();
         tx.execute(
             "INSERT INTO users (email, role, updated_unix, updated_by_user, updated_via) \
              VALUES (?1, ?2, ?3, ?4, ?5) \
@@ -674,7 +712,7 @@ impl Accounts {
     /// the email as stored and the crags, sorted.
     pub fn set_areas(
         &self,
-        by: &str,
+        by: impl Into<By>,
         email: &str,
         areas: &[String],
     ) -> Result<(String, Vec<String>), UsersError> {
@@ -698,7 +736,7 @@ impl Accounts {
             return Err(UsersError::NotFound);
         }
         let user = id_of(&tx, &email)?;
-        let (by_user, via) = actor(&tx, by)?;
+        let (by_user, via) = by.into().columns();
         tx.execute("DELETE FROM user_areas WHERE user_id = ?1", params![user])?;
         for a in &areas {
             tx.execute(
@@ -717,7 +755,7 @@ impl Accounts {
 
     /// Removes `email`: they can't sign in, and every session of theirs ends.
     /// Refuses to remove the last super admin.
-    pub fn remove_user(&self, by: &str, email: &str) -> Result<String, UsersError> {
+    pub fn remove_user(&self, by: impl Into<By>, email: &str) -> Result<String, UsersError> {
         let email = normalize_email(email).ok_or(UsersError::BadEmail)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -726,7 +764,7 @@ impl Accounts {
         }
         refuse_last_super_admin(&tx, &email)?;
         let user = id_of(&tx, &email)?;
-        let (by_user, via) = actor(&tx, by)?;
+        let (by_user, via) = by.into().columns();
         tx.execute(
             "UPDATE users SET role = ?2, updated_unix = ?3, updated_by_user = ?4, \
                updated_via = ?5 WHERE id = ?1",
@@ -755,29 +793,28 @@ impl Accounts {
         )?)
     }
 
-    /// "Delete my data" for `email`, the last step: ends all its sessions, drops
+    /// "Delete my data" for user `old`, the last step: ends all its sessions, drops
     /// the emailed sign-in links sent to it, and retires its users row. The
     /// retired row keeps its id, so every record that points at it (lines,
     /// checks, uploads, reports, approved suggestions, invites it made) stays
     /// valid and now reads as nobody's. A fresh row takes over the address with
     /// the same role, crags and digest choice, so the person can sign in again.
     /// Returns how many sessions ended.
-    pub fn forget(&self, email: &str) -> Result<usize> {
-        let email = email.trim().to_lowercase();
+    pub fn forget(&self, old: UserId) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM email_links WHERE email = ?1", params![email])?;
-        let Some((old, role)) = tx
+        // A row already retired (or no row) has nothing left to forget.
+        let Some((email, role)) = tx
             .query_row(
-                "SELECT id, role FROM users WHERE email = ?1",
-                params![email],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                "SELECT email, role FROM users WHERE id = ?1 AND email IS NOT NULL",
+                params![old],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
         else {
-            tx.commit()?;
             return Ok(0);
         };
+        tx.execute("DELETE FROM email_links WHERE email = ?1", params![email])?;
         let sessions = tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![old])?;
         let now = now_unix();
         tx.execute(
@@ -854,8 +891,30 @@ fn role_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<Role>> {
     Ok(r.and_then(|r| r.parse().ok()))
 }
 
+/// For tests: people by the address they sign in with.
+#[cfg(test)]
+impl Accounts {
+    /// The user signed in as `email`. Panics when there is none.
+    pub(crate) fn person(&self, email: &str) -> Person {
+        climbid_engine_topo::db::person(&self.conn(), email).unwrap()
+    }
+
+    pub(crate) fn uid(&self, email: &str) -> UserId {
+        self.person(email).id
+    }
+
+    /// Who made a change: the user with that address, or a means such as `cli`.
+    pub(crate) fn by(&self, who: &'static str) -> By {
+        if who.contains('@') {
+            By::User(self.uid(who))
+        } else {
+            By::Means(who)
+        }
+    }
+}
+
 /// The users row of `email` (lower-cased already). An error if there is none.
-pub(crate) fn id_of(conn: &Connection, email: &str) -> rusqlite::Result<i64> {
+pub(crate) fn id_of(conn: &Connection, email: &str) -> rusqlite::Result<UserId> {
     conn.query_row(
         "SELECT id FROM users WHERE email = ?1",
         params![email],
@@ -863,28 +922,45 @@ pub(crate) fn id_of(conn: &Connection, email: &str) -> rusqlite::Result<i64> {
     )
 }
 
-/// Who made a change, as the users table keeps it: a user's id when `by` is a
-/// user's email, else `by` itself as the means (`cli`, `config`, `invite`).
-/// Something that looks like an email but is nobody's is refused, so no
-/// address is ever kept outside the users table.
-pub(crate) fn actor(
-    conn: &Connection,
-    by: &str,
-) -> rusqlite::Result<(Option<i64>, Option<String>)> {
-    match id_of(conn, &by.trim().to_lowercase()).optional()? {
-        Some(id) => Ok((Some(id), None)),
-        None if by.contains('@') => Err(rusqlite::Error::QueryReturnedNoRows),
-        None => Ok((None, Some(by.to_string()))),
+/// Who made a change to a person or an invite: a signed-in user, or a means
+/// when no person did it (`cli`, `config`, an invite link). Never an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    User(UserId),
+    Means(&'static str),
+}
+
+impl By {
+    pub const CLI: By = By::Means("cli");
+    pub const CONFIG: By = By::Means("config");
+
+    /// The two columns the users table keeps it in: `updated_by_user` and
+    /// `updated_via`. Exactly one is set.
+    pub(crate) fn columns(self) -> (Option<UserId>, Option<&'static str>) {
+        match self {
+            By::User(id) => (Some(id), None),
+            By::Means(m) => (None, Some(m)),
+        }
+    }
+}
+
+impl From<UserId> for By {
+    fn from(id: UserId) -> Self {
+        By::User(id)
+    }
+}
+
+impl From<&Who> for By {
+    fn from(w: &Who) -> Self {
+        By::User(w.id)
     }
 }
 
 /// A person's crags as stored, sorted.
-fn areas_of(conn: &Connection, email: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT area_uuid FROM user_areas \
-         WHERE user_id = (SELECT id FROM users WHERE email = ?1) ORDER BY 1",
-    )?;
-    let rows = stmt.query_map(params![email], |r| r.get(0))?;
+fn areas_of(conn: &Connection, user: UserId) -> rusqlite::Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT area_uuid FROM user_areas WHERE user_id = ?1 ORDER BY 1")?;
+    let rows = stmt.query_map(params![user], |r| r.get(0))?;
     rows.collect()
 }
 
@@ -1059,9 +1135,10 @@ mod tests {
         let a = accounts();
         let perry = "perry@example.com";
         let friend = "friend@example.com";
-        a.set_role(perry, friend, Role::CragAdmin).unwrap();
-        a.set_areas(perry, friend, &["area-1".into()]).unwrap();
-        a.set_role(friend, "new@example.com", Role::Regular)
+        a.set_role(a.by(perry), friend, Role::CragAdmin).unwrap();
+        a.set_areas(a.by(perry), friend, &["area-1".into()])
+            .unwrap();
+        a.set_role(a.by(friend), "new@example.com", Role::Regular)
             .unwrap();
         let id = |email: &str| id_of(&a.conn(), email).unwrap();
         let before = id(friend);
@@ -1076,7 +1153,7 @@ mod tests {
             ))
             .unwrap();
 
-        assert_eq!(a.forget(" Friend@Example.com ").unwrap(), 2);
+        assert_eq!(a.forget(before).unwrap(), 2);
         assert!(a.who(&t1).is_none(), "signed out everywhere");
         assert!(a.who(&p).is_some(), "nobody else is");
         // The old row stays for what points at it, with no address and no way in.
@@ -1089,7 +1166,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!((email, role.as_str()), (None, "retired"));
-        let drawn: i64 = a
+        let drawn: UserId = a
             .conn()
             .query_row("SELECT by_user FROM drawn", [], |r| r.get(0))
             .unwrap();
@@ -1107,8 +1184,15 @@ mod tests {
         // They can sign in again, and forget again.
         let (t2, _) = a.sign_in(&claims("f", friend)).unwrap();
         assert_eq!(a.who(&t2).unwrap().areas, ["area-1"]);
-        assert_eq!(a.forget(friend).unwrap(), 1);
-        assert_eq!(a.forget("nobody@example.com").unwrap(), 0);
+        assert_eq!(
+            a.who(&t2).unwrap().id,
+            id(friend),
+            "signed in as the fresh row"
+        );
+        assert_eq!(a.forget(id(friend)).unwrap(), 1);
+        // A row already retired, and no row at all, have nothing to forget.
+        assert_eq!(a.forget(before).unwrap(), 0);
+        assert_eq!(a.forget(UserId(999_999)).unwrap(), 0);
         let retired: i64 = a
             .conn()
             .query_row(
@@ -1123,7 +1207,8 @@ mod tests {
     #[test]
     fn who_changed_a_role_is_a_user_or_a_means_never_a_loose_address() {
         let a = accounts();
-        a.set_role("cli", "new@example.com", Role::Regular).unwrap();
+        a.set_role(a.by("cli"), "new@example.com", Role::Regular)
+            .unwrap();
         let by = |email: &str| {
             let users = a.users().unwrap();
             users
@@ -1135,22 +1220,35 @@ mod tests {
         };
         assert_eq!(by("new@example.com"), "cli");
         assert_eq!(by("friend@example.com"), "config");
-        a.set_role("Perry@Example.com", "new@example.com", Role::CragAdmin)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "new@example.com",
+            Role::CragAdmin,
+        )
+        .unwrap();
         assert_eq!(by("new@example.com"), "perry@example.com");
-        // An address that is nobody's can't be recorded as having done it.
+        // A user id that is nobody's can't be recorded as having done it.
+        let stranger = UserId(999_999);
         assert!(
-            a.set_role("stranger@example.com", "new@example.com", Role::Regular)
+            a.set_role(stranger, "new@example.com", Role::Regular)
                 .is_err()
         );
-        assert!(
-            a.set_areas("stranger@example.com", "new@example.com", &[])
-                .is_err()
-        );
-        assert!(
-            a.remove_user("stranger@example.com", "new@example.com")
-                .is_err()
-        );
+        assert!(a.set_areas(stranger, "new@example.com", &[]).is_err());
+        assert!(a.remove_user(stranger, "new@example.com").is_err());
+        // A signed-in person changes things as themselves.
+        let (t, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        let who = a.who(&t).unwrap();
+        assert_eq!(who.id, a.uid("perry@example.com"));
+        assert_eq!(who.person().email.as_deref(), Some("perry@example.com"));
+        a.set_areas(&who, "new@example.com", &["area-9".into()])
+            .unwrap();
+        // Ids stay inside the server: the People page gets addresses only.
+        let users = a.users().unwrap();
+        let new = users.iter().find(|u| u.email == "new@example.com").unwrap();
+        assert_eq!(new.id, a.uid("new@example.com"));
+        let sent = serde_json::to_value(new).unwrap();
+        assert!(sent.get("id").is_none(), "{sent}");
+        assert_eq!(sent["updated_by"], "perry@example.com");
         assert_eq!(by("new@example.com"), "perry@example.com");
     }
 
@@ -1362,8 +1460,12 @@ mod tests {
         let a = accounts();
         let (t, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
         assert_eq!(a.who(&t).unwrap().role, Role::Regular);
-        a.set_role("perry@example.com", "Friend@Example.com", Role::CragAdmin)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "Friend@Example.com",
+            Role::CragAdmin,
+        )
+        .unwrap();
         assert_eq!(a.who(&t).unwrap().role, Role::CragAdmin);
         let u = a
             .users()
@@ -1383,7 +1485,11 @@ mod tests {
             Err(SignInError::NotAllowed)
         );
         assert_eq!(
-            a.set_role("perry@example.com", " New@Example.com ", Role::Regular),
+            a.set_role(
+                a.by("perry@example.com"),
+                " New@Example.com ",
+                Role::Regular
+            ),
             Ok("new@example.com".into())
         );
         let (t, _) = a.sign_in(&claims("n", "new@example.com")).unwrap();
@@ -1397,7 +1503,7 @@ mod tests {
             "a@.com",
         ] {
             assert_eq!(
-                a.set_role("perry@example.com", bad, Role::Regular),
+                a.set_role(a.by("perry@example.com"), bad, Role::Regular),
                 Err(UsersError::BadEmail),
                 "{bad:?}"
             );
@@ -1409,21 +1515,29 @@ mod tests {
         let a = accounts();
         for role in [Role::CragAdmin, Role::Regular] {
             assert_eq!(
-                a.set_role("perry@example.com", "perry@example.com", role),
+                a.set_role(a.by("perry@example.com"), "perry@example.com", role),
                 Err(UsersError::LastSuperAdmin)
             );
         }
         assert_eq!(
-            a.remove_user("perry@example.com", "perry@example.com"),
+            a.remove_user(a.by("perry@example.com"), "perry@example.com"),
             Err(UsersError::LastSuperAdmin)
         );
         // With a second super admin, either may step down.
-        a.set_role("perry@example.com", "friend@example.com", Role::SuperAdmin)
-            .unwrap();
-        a.set_role("friend@example.com", "perry@example.com", Role::CragAdmin)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            Role::SuperAdmin,
+        )
+        .unwrap();
+        a.set_role(
+            a.by("friend@example.com"),
+            "perry@example.com",
+            Role::CragAdmin,
+        )
+        .unwrap();
         assert_eq!(
-            a.remove_user("friend@example.com", "friend@example.com"),
+            a.remove_user(a.by("friend@example.com"), "friend@example.com"),
             Err(UsersError::LastSuperAdmin)
         );
     }
@@ -1438,7 +1552,7 @@ mod tests {
         let (t1, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
         let (t2, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
         assert_eq!(
-            a.remove_user("perry@example.com", "friend@example.com"),
+            a.remove_user(a.by("perry@example.com"), "friend@example.com"),
             Ok("friend@example.com".into())
         );
         assert!(a.who(&t1).is_none() && a.who(&t2).is_none());
@@ -1447,7 +1561,7 @@ mod tests {
             Err(SignInError::NotAllowed)
         );
         assert_eq!(
-            a.remove_user("perry@example.com", "friend@example.com"),
+            a.remove_user(a.by("perry@example.com"), "friend@example.com"),
             Err(UsersError::NotFound)
         );
         assert_eq!(a.users().unwrap().len(), 1, "removed people aren't listed");
@@ -1459,8 +1573,12 @@ mod tests {
             Err(SignInError::NotAllowed)
         );
         // A super admin can invite them again.
-        a.set_role("perry@example.com", "friend@example.com", Role::Regular)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            Role::Regular,
+        )
+        .unwrap();
         assert!(a.sign_in(&claims("f", "friend@example.com")).is_ok());
     }
 
@@ -1653,8 +1771,12 @@ mod tests {
     #[test]
     fn a_crag_admin_has_the_crags_they_are_given_and_only_they_are_limited() {
         let a = accounts();
-        a.set_role("perry@example.com", "friend@example.com", Role::CragAdmin)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            Role::CragAdmin,
+        )
+        .unwrap();
         let (friend, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
         let (perry, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
         // A new crag admin starts with no crags.
@@ -1662,7 +1784,7 @@ mod tests {
         // Trimmed, sorted and deduplicated; a change counts on the next request.
         let (email, areas) = a
             .set_areas(
-                "perry@example.com",
+                a.by("perry@example.com"),
                 " Friend@Example.com ",
                 &[" b ".into(), "a".into(), "b".into()],
             )
@@ -1676,7 +1798,7 @@ mod tests {
         // "*" anywhere means every crag, alone.
         let (_, areas) = a
             .set_areas(
-                "perry@example.com",
+                a.by("perry@example.com"),
                 "friend@example.com",
                 &["a".into(), ALL_CRAGS.into()],
             )
@@ -1684,15 +1806,27 @@ mod tests {
         assert_eq!(areas, [ALL_CRAGS]);
         assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::All));
         // Super admins are never limited, whatever is stored; regular users can't edit.
-        a.set_areas("perry@example.com", "perry@example.com", &["a".into()])
-            .unwrap();
+        a.set_areas(
+            a.by("perry@example.com"),
+            "perry@example.com",
+            &["a".into()],
+        )
+        .unwrap();
         assert_eq!(a.who(&perry).unwrap().crags(), Some(Crags::All));
-        a.set_role("perry@example.com", "friend@example.com", Role::Regular)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            Role::Regular,
+        )
+        .unwrap();
         assert_eq!(a.who(&friend).unwrap().crags(), None);
         // Kept across a role change, and listed.
-        a.set_role("perry@example.com", "friend@example.com", Role::CragAdmin)
-            .unwrap();
+        a.set_role(
+            a.by("perry@example.com"),
+            "friend@example.com",
+            Role::CragAdmin,
+        )
+        .unwrap();
         assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::All));
         let users = a.users().unwrap();
         let f = users
@@ -1702,7 +1836,7 @@ mod tests {
         assert_eq!(f.areas, [ALL_CRAGS]);
         assert_eq!(f.updated_by, "perry@example.com");
         // An empty list takes every crag away.
-        a.set_areas("perry@example.com", "friend@example.com", &[])
+        a.set_areas(a.by("perry@example.com"), "friend@example.com", &[])
             .unwrap();
         assert_eq!(a.who(&friend).unwrap().crags(), Some(Crags::Within(vec![])));
     }
@@ -1711,11 +1845,11 @@ mod tests {
     fn crags_are_refused_for_people_not_invited_and_for_bad_lists() {
         let a = accounts();
         assert_eq!(
-            a.set_areas("p", "nobody@example.com", &["a".into()]),
+            a.set_areas(a.by("p"), "nobody@example.com", &["a".into()]),
             Err(UsersError::NotFound)
         );
         assert_eq!(
-            a.set_areas("p", "not an email", &["a".into()]),
+            a.set_areas(a.by("p"), "not an email", &["a".into()]),
             Err(UsersError::BadEmail)
         );
         let many: Vec<String> = (0..=MAX_CRAGS).map(|i| format!("area-{i}")).collect();
@@ -1726,21 +1860,21 @@ mod tests {
             many,
         ] {
             assert_eq!(
-                a.set_areas("p", "friend@example.com", &bad),
+                a.set_areas(a.by("p"), "friend@example.com", &bad),
                 Err(UsersError::BadAreas),
                 "{bad:?}"
             );
         }
         // A removed person's crags go with them.
-        a.set_areas("p", "friend@example.com", &["a".into()])
+        a.set_areas(a.by("p"), "friend@example.com", &["a".into()])
             .unwrap();
-        a.remove_user("p", "friend@example.com").unwrap();
+        a.remove_user(a.by("p"), "friend@example.com").unwrap();
         let left: i64 = a
             .conn()
             .query_row("SELECT COUNT(*) FROM user_areas", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
-        a.set_role("p", "friend@example.com", Role::CragAdmin)
+        a.set_role(a.by("p"), "friend@example.com", Role::CragAdmin)
             .unwrap();
         let (t, _) = a.sign_in(&claims("f", "friend@example.com")).unwrap();
         assert_eq!(a.who(&t).unwrap().crags(), Some(Crags::Within(vec![])));

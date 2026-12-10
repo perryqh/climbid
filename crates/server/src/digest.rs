@@ -24,6 +24,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use climbid_engine_topo::db::UserId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -92,12 +93,12 @@ pub struct Pref {
 }
 
 /// `email`'s choice, made (daily, with a fresh token) on first use.
-fn pref(conn: &Connection, email: &str) -> Result<Pref> {
+fn pref(conn: &Connection, user: UserId) -> Result<Pref> {
     let read = |conn: &Connection| {
         conn.query_row(
             "SELECT daily, token, last_slot_unix, last_sent_unix FROM digest_prefs \
-             WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
-            [email],
+             WHERE user_id = ?1",
+            [user],
             |r| {
                 Ok(Pref {
                     daily: r.get(0)?,
@@ -114,18 +115,17 @@ fn pref(conn: &Connection, email: &str) -> Result<Pref> {
     }
     conn.execute(
         "INSERT OR IGNORE INTO digest_prefs (user_id, daily, token) \
-         VALUES ((SELECT id FROM users WHERE email = ?1), 1, ?2)",
-        params![email, new_token()?],
+         VALUES (?1, 1, ?2)",
+        params![user, new_token()?],
     )?;
-    read(conn)?.ok_or_else(|| anyhow::anyhow!("digest choice for {email} not kept"))
+    read(conn)?.ok_or_else(|| anyhow::anyhow!("digest choice for user {user} not kept"))
 }
 
-fn set_daily(conn: &Connection, email: &str, daily: bool) -> Result<()> {
-    pref(conn, email)?;
+fn set_daily(conn: &Connection, user: UserId, daily: bool) -> Result<()> {
+    pref(conn, user)?;
     conn.execute(
-        "UPDATE digest_prefs SET daily = ?2 \
-         WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
-        params![email, daily],
+        "UPDATE digest_prefs SET daily = ?2 WHERE user_id = ?1",
+        params![user, daily],
     )?;
     Ok(())
 }
@@ -149,12 +149,12 @@ fn opt_out(conn: &Connection, token: &str) -> Result<Option<String>> {
 
 /// Records that the digest for `slot` was handled for `email`, and when one was
 /// last actually sent.
-fn mark(conn: &Connection, email: &str, slot: i64, sent: Option<i64>) -> Result<()> {
+fn mark(conn: &Connection, user: UserId, slot: i64, sent: Option<i64>) -> Result<()> {
     conn.execute(
         "UPDATE digest_prefs SET last_slot_unix = ?2,
                 last_sent_unix = COALESCE(?3, last_sent_unix)
-         WHERE user_id = (SELECT id FROM users WHERE email = ?1)",
-        params![email, slot, sent],
+         WHERE user_id = ?1",
+        params![user, slot, sent],
     )?;
     Ok(())
 }
@@ -387,19 +387,20 @@ fn due(st: &Server, now: i64) -> Result<Vec<Email>> {
         if !u.role.can_edit() {
             continue;
         }
-        let p = pref(&accounts.conn(), &u.email)?;
+        let p = pref(&accounts.conn(), u.id)?;
         if !p.daily || p.last_slot.is_some_and(|s| s >= slot) {
             continue;
         }
         let since = p.last_sent.unwrap_or(slot - DAY);
         let who = Who {
+            id: u.id,
             sub: String::new(),
             email: u.email.clone(),
             role: u.role,
             areas: u.areas.clone(),
         };
         let d = gather(st, &who, since, now)?;
-        mark(&accounts.conn(), &u.email, slot, None)?;
+        mark(&accounts.conn(), u.id, slot, None)?;
         if !d.is_empty() {
             out.push(email(&u.email, &d, &w.origins[0], &p.token));
         }
@@ -446,7 +447,7 @@ async fn get_pref(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<R
     let available = enabled(&st).is_some();
     let st2 = st.clone();
     let daily = tokio::task::spawn_blocking(move || match st2.sign_in.as_ref() {
-        Some((_, accounts)) => pref(&accounts.conn(), &who.email).map(|p| p.daily),
+        Some((_, accounts)) => pref(&accounts.conn(), who.id).map(|p| p.daily),
         None => Ok(false),
     })
     .await
@@ -481,7 +482,7 @@ async fn put_pref(
             .sign_in
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("no accounts"))?;
-        set_daily(&accounts.conn(), &who.email, body.daily)
+        set_daily(&accounts.conn(), who.id, body.daily)
     })
     .await
     .map_err(ApiError::internal)?
@@ -612,6 +613,10 @@ mod tests {
         );
     }
 
+    fn id(c: &Connection, email: &str) -> UserId {
+        climbid_engine_topo::db::user_id(c, email).unwrap()
+    }
+
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         climbid_engine_topo::db::prepare(&c).unwrap();
@@ -626,35 +631,38 @@ mod tests {
     #[test]
     fn a_choice_is_made_on_first_use_with_its_own_token_and_kept() {
         let c = db();
-        let a = pref(&c, "a@example.com").unwrap();
+        let a = pref(&c, id(&c, "a@example.com")).unwrap();
         assert!(a.daily);
         assert_eq!(a.token.len(), 32);
         assert!(a.token.chars().all(|ch| ch.is_ascii_hexdigit()));
         assert_eq!((a.last_slot, a.last_sent), (None, None));
         assert_eq!(
-            pref(&c, "a@example.com").unwrap(),
+            pref(&c, id(&c, "a@example.com")).unwrap(),
             a,
             "the same on later reads"
         );
-        let b = pref(&c, "b@example.com").unwrap();
+        let b = pref(&c, id(&c, "b@example.com")).unwrap();
         assert_ne!(a.token, b.token);
 
-        set_daily(&c, "a@example.com", false).unwrap();
-        assert!(!pref(&c, "a@example.com").unwrap().daily);
-        assert!(pref(&c, "b@example.com").unwrap().daily, "only theirs");
-        set_daily(&c, "new@example.com", false).unwrap();
-        assert!(!pref(&c, "new@example.com").unwrap().daily);
-        set_daily(&c, "a@example.com", true).unwrap();
-        assert!(pref(&c, "a@example.com").unwrap().daily);
+        set_daily(&c, id(&c, "a@example.com"), false).unwrap();
+        assert!(!pref(&c, id(&c, "a@example.com")).unwrap().daily);
+        assert!(
+            pref(&c, id(&c, "b@example.com")).unwrap().daily,
+            "only theirs"
+        );
+        set_daily(&c, id(&c, "new@example.com"), false).unwrap();
+        assert!(!pref(&c, id(&c, "new@example.com")).unwrap().daily);
+        set_daily(&c, id(&c, "a@example.com"), true).unwrap();
+        assert!(pref(&c, id(&c, "a@example.com")).unwrap().daily);
         // A choice belongs to a user: there is none for an address that is nobody's.
-        assert!(pref(&c, "stranger@example.com").is_err());
+        assert!(pref(&c, UserId(999)).is_err());
     }
 
     #[test]
     fn the_token_turns_off_only_its_holder() {
         let c = db();
-        let a = pref(&c, "a@example.com").unwrap();
-        pref(&c, "b@example.com").unwrap();
+        let a = pref(&c, id(&c, "a@example.com")).unwrap();
+        pref(&c, id(&c, "b@example.com")).unwrap();
         assert_eq!(opt_out(&c, "nope").unwrap(), None);
         assert_eq!(opt_out(&c, "").unwrap(), None);
         assert_eq!(opt_out(&c, &"f".repeat(65)).unwrap(), None);
@@ -662,8 +670,8 @@ mod tests {
             opt_out(&c, &a.token).unwrap().as_deref(),
             Some("a@example.com")
         );
-        assert!(!pref(&c, "a@example.com").unwrap().daily);
-        assert!(pref(&c, "b@example.com").unwrap().daily);
+        assert!(!pref(&c, id(&c, "a@example.com")).unwrap().daily);
+        assert!(pref(&c, id(&c, "b@example.com")).unwrap().daily);
         assert_eq!(
             opt_out(&c, &a.token).unwrap().as_deref(),
             Some("a@example.com"),
@@ -674,10 +682,10 @@ mod tests {
     #[test]
     fn marking_a_day_handled_keeps_the_last_sent_time_unless_one_was_sent() {
         let c = db();
-        pref(&c, "a@example.com").unwrap();
-        mark(&c, "a@example.com", 100, Some(150)).unwrap();
-        mark(&c, "a@example.com", 200, None).unwrap();
-        let p = pref(&c, "a@example.com").unwrap();
+        pref(&c, id(&c, "a@example.com")).unwrap();
+        mark(&c, id(&c, "a@example.com"), 100, Some(150)).unwrap();
+        mark(&c, id(&c, "a@example.com"), 200, None).unwrap();
+        let p = pref(&c, id(&c, "a@example.com")).unwrap();
         assert_eq!((p.last_slot, p.last_sent), (Some(200), Some(150)));
     }
 

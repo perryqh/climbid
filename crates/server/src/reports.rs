@@ -25,6 +25,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use climbid_engine_topo::db::UserId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,7 +71,8 @@ pub struct Reports {
 /// One report as the climber sent it.
 #[derive(Debug, Default, Clone)]
 pub struct NewReport {
-    pub reporter: String,
+    /// Who filed it. None: ClimbID itself did, with no person behind it.
+    pub reporter: Option<UserId>,
     pub request_id: String,
     pub what: String,
     pub note: String,
@@ -217,12 +219,6 @@ impl Reports {
             kept = true;
         }
         let conn = self.conn();
-        // ClimbID's own reports have no person behind them.
-        let reporter = if r.reporter == CLIMBID {
-            None
-        } else {
-            Some(climbid_engine_topo::db::user_id(&conn, &r.reporter)?)
-        };
         conn.execute(
             "INSERT INTO reports (id, created_unix, reporter, request_id, what, note, status,
                                   area_uuid, climbs, lat, lng, accuracy_m, has_photo)
@@ -230,7 +226,7 @@ impl Reports {
             params![
                 id,
                 now_unix(),
-                reporter,
+                r.reporter,
                 r.request_id,
                 r.what,
                 r.note,
@@ -342,11 +338,10 @@ impl Reports {
     }
 
     /// Marks a report resolved (or open again). False when there's no such report.
-    pub fn resolve(&self, id: &str, by: &str, resolved: bool) -> Result<bool> {
+    pub fn resolve(&self, id: &str, by: UserId, resolved: bool) -> Result<bool> {
         let n = if resolved {
             self.conn().execute(
-                "UPDATE reports SET resolved_unix = ?2, \
-                   resolved_by = (SELECT id FROM users WHERE email = ?3) WHERE id = ?1",
+                "UPDATE reports SET resolved_unix = ?2, resolved_by = ?3 WHERE id = ?1",
                 params![id, now_unix(), by],
             )?
         } else {
@@ -389,10 +384,7 @@ impl Reports {
     /// and takes its notes and location off them. What the answer was and what
     /// was wrong stay, for the crag admins; they stop naming the person when the
     /// account's users row is retired. Returns (reports, photos).
-    pub fn forget(&self, email: &str) -> Result<(usize, usize)> {
-        let Some(user) = climbid_engine_topo::db::find_user(&self.conn(), email)? else {
-            return Ok((0, 0));
-        };
+    pub fn forget(&self, user: UserId) -> Result<(usize, usize)> {
         let with_photo: Vec<String> = self
             .conn()
             .prepare("SELECT id FROM reports WHERE reporter = ?1 AND has_photo = 1")?
@@ -482,7 +474,7 @@ async fn create(
         .map_err(ApiError::rate_limited)?;
     let mut mp = mp.map_err(|e| ApiError::bad_request(e.body_text()))?;
     let mut r = NewReport {
-        reporter: who.email.clone(),
+        reporter: Some(who.id),
         ..Default::default()
     };
     let mut share_photo = false;
@@ -655,7 +647,7 @@ async fn resolve(
         body.map_err(|_| ApiError::bad_request("send {\"resolved\": true | false}"))?;
     report_for(&st, reports, &who, &id)?;
     if !reports
-        .resolve(&id, &who.email, resolved)
+        .resolve(&id, who.id, resolved)
         .map_err(ApiError::internal)?
     {
         return Err(ApiError::not_found("no such report"));
@@ -687,6 +679,16 @@ async fn photo(
     Ok(r)
 }
 
+/// For tests: the id of the user signed in as `email`, added if they aren't one yet.
+#[cfg(test)]
+impl Reports {
+    pub(crate) fn uid(&self, email: &str) -> UserId {
+        climbid_engine_topo::db::add_test_user(&self.conn(), email)
+            .unwrap()
+            .id
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,12 +699,14 @@ mod tests {
         for e in ["crag@example.com", "friend@example.com"] {
             climbid_engine_topo::db::add_test_user(&s.conn(), e).unwrap();
         }
+        // `report` below counts on this order.
+        assert_eq!(s.uid("friend@example.com"), UserId(2));
         s
     }
 
     fn report() -> NewReport {
         NewReport {
-            reporter: "friend@example.com".into(),
+            reporter: Some(UserId(2)),
             request_id: "3f9c2a7e61b04d0c".into(),
             what: "wrong_wall".into(),
             note: "This is the Pedestal, not the Flatiron".into(),
@@ -755,7 +759,7 @@ mod tests {
         none.area_uuid = None;
         at(&none, since + 20); // no wall: left out
         let mut auto = report();
-        auto.reporter = CLIMBID.into();
+        auto.reporter = None;
         auto.what = LINE_KEPT.into();
         at(&auto, since + 30); // filed by ClimbID: left out
         let mut got = s.weekly_by_area(since).unwrap();
@@ -786,14 +790,14 @@ mod tests {
             Some(&b"\xFF\xD8\xFFjpeg"[..])
         );
 
-        assert!(s.resolve(&a, "crag@example.com", true).unwrap());
-        assert!(!s.resolve("nope", "crag@example.com", true).unwrap());
+        assert!(s.resolve(&a, s.uid("crag@example.com"), true).unwrap());
+        assert!(!s.resolve("nope", s.uid("crag@example.com"), true).unwrap());
         let open: Vec<_> = s.list(false).unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(open, std::slice::from_ref(&b));
         let all = s.list(true).unwrap();
         let done = all.iter().find(|r| r.id == a).unwrap();
         assert_eq!(done.resolved_by.as_deref(), Some("crag@example.com"));
-        assert!(s.resolve(&a, "crag@example.com", false).unwrap());
+        assert!(s.resolve(&a, s.uid("crag@example.com"), false).unwrap());
         assert_eq!(s.list(false).unwrap().len(), 2);
     }
 
