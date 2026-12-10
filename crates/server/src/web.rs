@@ -746,7 +746,8 @@ async fn capture(
         Ok((status, out)) => {
             // Another angle of a wall with lines opens on the desk with them guessed.
             if out.created {
-                tokio::spawn(crate::prefill::prefill(st.clone(), out.id.clone()));
+                st.background
+                    .spawn(crate::prefill::prefill(st.clone(), out.id.clone()));
             }
             (status, Json(out)).into_response()
         }
@@ -761,7 +762,8 @@ async fn save_capture(
     store: Arc<crate::capture::Store>,
     desk: Arc<crate::desk::State>,
 ) -> Result<(StatusCode, CaptureOut), ApiError> {
-    use crate::capture::{NewCapture, SaveError, Saved, now_millis};
+    use crate::capture::{NewCapture, SaveError, Saved};
+    use crate::clock::now_millis;
     let who = web_editor(st, headers)?;
     // Before reading the upload: the page keeps the photo and tries again later.
     if !st.storage.room(store.dir()) {
@@ -891,6 +893,7 @@ pub(crate) mod tests {
     use crate::auth::Accounts;
     use crate::auth::testing::{CLIENT_ID, id_token, verifier};
     use crate::serve::tests::{AT, assert_fits, fields, form, jpeg, near, reference};
+    use crate::testing::wait_until;
     use axum::body::Body;
     use axum::http::Request;
     use climbid_engine_matcher::identify::Index;
@@ -2697,21 +2700,13 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// How long a test waits for background work (index rebuilds, canonical
-    /// lines). Feature extraction and matching run unoptimized in test builds,
-    /// and CI runs the whole suite at once on two cores: one test there took over
-    /// 60 s just waiting its turn for the identify slot.
-    pub(crate) const BACKGROUND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
-
+    /// Waits for background work (index rebuilds, canonical lines) to leave the
+    /// index holding exactly `want`. Feature extraction and matching run
+    /// unoptimized in test builds, and CI runs the whole suite at once on two
+    /// cores: one test there took over 60 s just waiting its turn for the slot.
     async fn wait_for_index(server: &Server, want: &[&str]) {
-        let start = std::time::Instant::now();
-        while start.elapsed() < BACKGROUND_DEADLINE {
-            if index_lines(server) == want {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        panic!("index has {:?}, wanted {want:?}", index_lines(server));
+        let what = format!("the index to hold {want:?}");
+        wait_until(&what, || index_lines(server) == want).await;
     }
 
     /// The ids in the live index, for a failure message.
@@ -2975,7 +2970,7 @@ pub(crate) mod tests {
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), "{oops".into())).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(!crate::desk::testdb::has(&d.annotations, "wall"));
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::testing::settled(&d.server).await;
         assert!(index_lines(&d.server).is_empty());
     }
 
@@ -2988,7 +2983,7 @@ pub(crate) mod tests {
         let (s, _, _) = send(&d.app, desk_put(Some(&perry), Some(ORIGIN), sc.to_string())).await;
         assert_eq!(s, StatusCode::OK);
         assert!(crate::desk::testdb::has(&d.annotations, "wall"));
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::testing::settled(&d.server).await;
         assert!(
             index_lines(&d.server).is_empty(),
             "a start alone isn't matched"
@@ -3044,7 +3039,7 @@ pub(crate) mod tests {
             json(&out)["placed"],
             serde_json::json!(["local:left-crack"])
         );
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::testing::settled(&d.server).await;
         assert!(index_lines(&d.server).is_empty());
     }
 
@@ -3349,7 +3344,7 @@ pub(crate) mod tests {
             .acquire_many_owned(1)
             .await
             .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::testing::settled(&d.server).await;
         assert!(
             index_lines(&d.server).is_empty(),
             "{:?}",
@@ -3441,7 +3436,7 @@ pub(crate) mod tests {
     }
 
     fn now_ms() -> i64 {
-        crate::capture::now_millis()
+        crate::clock::now_millis()
     }
 
     fn captured(d: &Desk) -> Vec<String> {
@@ -3653,7 +3648,7 @@ pub(crate) mod tests {
             .unwrap();
         let (s, _, body) = send(&d.app, req).await;
         assert!(s.is_success(), "{s}: {body}");
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        crate::testing::settled(&d.server).await;
         let ids: Vec<String> = d
             .server
             .index
@@ -5362,9 +5357,9 @@ pub(crate) mod tests {
         .await;
         assert!(desk_photo_ids(&d, &crag).await.contains(&id));
         assert_eq!(files_in(&kept), 0, "the pending copy moved, not copied");
-        // Give a wrong spread every chance to land, then check it didn't: a guess
-        // never overwrites the wall's own line.
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // Let every background job finish, then check no wrong spread landed: a
+        // guess never overwrites the wall's own line.
+        crate::testing::settled(&d.server).await;
         assert_eq!(
             saved_lines(&d, "wall"),
             vec![(
@@ -5881,15 +5876,11 @@ pub(crate) mod tests {
         let fix = json(&body)["id"].as_str().unwrap().to_string();
 
         // "wall": Left Crack now follows the fix; Right Face is untouched.
-        let mut wall = vec![];
-        let start = std::time::Instant::now();
-        while start.elapsed() < BACKGROUND_DEADLINE {
-            wall = saved_lines(&d, "wall");
-            if wall[0].1[0][0] > 0.45 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        wait_until("wall's Left Crack to follow the fix", || {
+            saved_lines(&d, "wall")[0].1[0][0] > 0.45
+        })
+        .await;
+        let wall = saved_lines(&d, "wall");
         let left = &wall.iter().find(|l| l.0 == "Left Crack").unwrap().1;
         let (a, b) = (left[0], left[left.len() - 1]);
         assert!(
@@ -5959,32 +5950,26 @@ pub(crate) mod tests {
         );
 
         // The desk says where each photo's Left Crack came from.
-        let mut statuses = vec![];
-        for _ in 0..300 {
-            let (s, _, body) =
-                send(&d.app, get("/desk/api/lines/local:left-crack", Some(&crag))).await;
-            assert_eq!(s, StatusCode::OK, "{body}");
-            let v = json(&body);
-            statuses = v["photos"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| {
-                    (
-                        p["photo_id"].as_str().unwrap().to_string(),
-                        p["status"].as_str().unwrap().to_string(),
-                    )
-                })
-                .collect();
-            if statuses.len() == 4 {
-                let newest = &v["photos"][0];
-                assert_eq!(newest["kind"], "suggested");
-                assert_eq!(newest["by"], CRAG);
-                assert_eq!(v["photos"][1]["from_photo"], fix.as_str());
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        crate::testing::settled(&d.server).await;
+        let (s, _, body) = send(&d.app, get("/desk/api/lines/local:left-crack", Some(&crag))).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v = json(&body);
+        let statuses: Vec<(String, String)> = v["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["photo_id"].as_str().unwrap().to_string(),
+                    p["status"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(statuses.len(), 4, "{statuses:?}");
+        let newest = &v["photos"][0];
+        assert_eq!(newest["kind"], "suggested");
+        assert_eq!(newest["by"], CRAG);
+        assert_eq!(v["photos"][1]["from_photo"], fix.as_str());
         let want: Vec<(String, String)> = [
             (fix.as_str(), "newest"),
             ("wall", "in_sync"),
@@ -6478,17 +6463,6 @@ pub(crate) mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK);
-    }
-
-    async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
-        let start = std::time::Instant::now();
-        while start.elapsed() < BACKGROUND_DEADLINE {
-            if ok() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        panic!("timed out waiting for {what}");
     }
 
     /// Photo `id`'s saved lines (name, points), or None with no sidecar yet.
@@ -7416,8 +7390,8 @@ pub(crate) mod tests {
             saved_lines(&d, "wall")[0].1[0][0] > 0.45
         })
         .await;
-        // Give a wrong spread of Right Face every chance to land, then check it didn't.
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // Let every background job finish, then check no wrong spread of Right Face landed.
+        crate::testing::settled(&d.server).await;
         let wall = saved_lines(&d, "wall");
         assert_eq!(
             wall.iter().find(|l| l.0 == "Right Face").unwrap().1,

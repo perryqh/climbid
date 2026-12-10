@@ -151,7 +151,7 @@ impl Store {
             app_version: format!("climbid-engine web {}", env!("CARGO_PKG_VERSION")),
         };
         if !store.inventory_path().is_file() {
-            store.write_inventory(vec![], now_millis())?;
+            store.write_inventory(vec![], crate::clock::now_millis())?;
         }
         Ok(store)
     }
@@ -226,7 +226,7 @@ impl Store {
             "shotType": c.shot_type,
             "targets": c.targets,
         }));
-        self.write_inventory(photos, now_millis())?;
+        self.write_inventory(photos, crate::clock::now_millis())?;
         Ok(Saved::Created(self.entry(&id)?))
     }
 
@@ -237,13 +237,6 @@ impl Store {
             .remove(id)
             .with_context(|| format!("{id} is not in the captures inventory"))
     }
-}
-
-pub fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

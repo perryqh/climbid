@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 pub const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
@@ -458,7 +458,12 @@ impl Accounts {
         crate::email_link::create_tables(&conn)?;
         crate::waitlist::create_tables(&conn)?;
         crate::digest::create_tables(&conn)?;
-        let seeded = seed(&conn, allowed_emails, editor_emails, now_unix())?;
+        let seeded = seed(
+            &conn,
+            allowed_emails,
+            editor_emails,
+            crate::clock::now_unix(),
+        )?;
         Ok(Self {
             db: Mutex::new(conn),
             path: db.to_path_buf(),
@@ -524,7 +529,7 @@ impl Accounts {
     /// Opens a session for a verified Google account, if it's invited.
     /// Returns the new session token and the account's email.
     pub fn sign_in(&self, c: &GoogleClaims) -> Result<(String, String), SignInError> {
-        self.sign_in_at(c, now_unix())
+        self.sign_in_at(c, crate::clock::now_unix())
     }
 
     fn sign_in_at(&self, c: &GoogleClaims, now: i64) -> Result<(String, String), SignInError> {
@@ -571,7 +576,7 @@ impl Accounts {
     /// session has been used within the idle limit and is younger than the age
     /// limit. Using a session keeps it alive, up to the age limit.
     pub fn who(&self, token: &str) -> Option<Who> {
-        self.who_at(token, now_unix())
+        self.who_at(token, crate::clock::now_unix())
     }
 
     #[cfg(test)]
@@ -645,7 +650,7 @@ impl Accounts {
         )?;
         let rows = stmt.query_map(
             params![
-                now_unix().saturating_sub(self.max_idle_s),
+                crate::clock::now_unix().saturating_sub(self.max_idle_s),
                 REMOVED,
                 DELETED_ACCOUNT
             ],
@@ -701,7 +706,7 @@ impl Accounts {
              VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(email) DO UPDATE SET role = ?2, updated_unix = ?3, \
                updated_by_user = ?4, updated_via = ?5",
-            params![email, role.as_str(), now_unix(), by_user, via],
+            params![email, role.as_str(), crate::clock::now_unix(), by_user, via],
         )?;
         tx.commit()?;
         Ok(email)
@@ -747,7 +752,7 @@ impl Accounts {
         tx.execute(
             "UPDATE users SET updated_unix = ?2, updated_by_user = ?3, updated_via = ?4 \
              WHERE id = ?1",
-            params![user, now_unix(), by_user, via],
+            params![user, crate::clock::now_unix(), by_user, via],
         )?;
         tx.commit()?;
         Ok((email, areas))
@@ -768,7 +773,7 @@ impl Accounts {
         tx.execute(
             "UPDATE users SET role = ?2, updated_unix = ?3, updated_by_user = ?4, \
                updated_via = ?5 WHERE id = ?1",
-            params![user, REMOVED, now_unix(), by_user, via],
+            params![user, REMOVED, crate::clock::now_unix(), by_user, via],
         )?;
         tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user])?;
         tx.execute("DELETE FROM user_areas WHERE user_id = ?1", params![user])?;
@@ -816,7 +821,7 @@ impl Accounts {
         };
         tx.execute("DELETE FROM email_links WHERE email = ?1", params![email])?;
         let sessions = tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![old])?;
-        let now = now_unix();
+        let now = crate::clock::now_unix();
         tx.execute(
             "UPDATE users SET email = NULL, role = ?2, updated_unix = ?3, \
                updated_by_user = NULL, updated_via = 'deleted' WHERE id = ?1",
@@ -851,7 +856,7 @@ impl Accounts {
 
     /// Live sessions per email, most recently used first. Expired ones are left out.
     pub fn summaries(&self) -> Result<Vec<SessionSummary>> {
-        self.summaries_at(now_unix())
+        self.summaries_at(crate::clock::now_unix())
     }
 
     fn summaries_at(&self, now: i64) -> Result<Vec<SessionSummary>> {
@@ -1039,13 +1044,6 @@ fn seed(conn: &Connection, allowed: &[String], editors: &[String], now: i64) -> 
     Ok(out)
 }
 
-pub(crate) fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
-
 pub(crate) fn sha_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
@@ -1094,10 +1092,7 @@ pub mod testing {
     }
 
     fn sign(email: &str, kid: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = crate::clock::now_unix();
         let mut claims = serde_json::json!({
             "iss": "https://accounts.google.com",
             "aud": CLIENT_ID,

@@ -15,7 +15,8 @@
 //! keeps the role they have and doesn't use it up; someone removed can't come
 //! back through a link.
 
-use crate::auth::{Accounts, GoogleClaims, REMOVED, Role, now_unix, random_hex, sha_hex};
+use crate::auth::{Accounts, GoogleClaims, REMOVED, Role, random_hex, sha_hex};
+use crate::clock::now_unix;
 use crate::serve::{ApiError, Server};
 use crate::web::{asset, page, web, web_super_admin};
 use axum::extract::rejection::JsonRejection;

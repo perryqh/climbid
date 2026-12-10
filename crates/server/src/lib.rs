@@ -9,6 +9,7 @@
 //! - [`admin`]: the people page for super admins.
 //! - [`desk`]: drawing route lines on reference photos (`web/desk.*`).
 //! - [`capture`]: reference photos uploaded from the web capture page.
+//! - [`clock`]: the wall clock, in one place.
 //! - [`suggest`]: lines suggested by everyone, and canonical lines.
 //! - [`prefill`]: guessed lines on new reference photos, from matching ones.
 //! - [`reports`]: problem reports from climbers.
@@ -25,6 +26,7 @@
 pub mod admin;
 pub mod auth;
 pub mod capture;
+pub mod clock;
 pub mod coverage;
 pub mod desk;
 pub mod digest;
@@ -40,6 +42,8 @@ pub mod reports;
 pub mod serve;
 pub mod storage;
 pub mod suggest;
+#[cfg(test)]
+mod testing;
 pub mod trace;
 pub mod waitlist;
 pub mod web;

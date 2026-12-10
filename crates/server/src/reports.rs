@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 const REPORTS_HTML: &str = include_str!("../web/app/reports.html");
 const REPORTS_JS: &str = include_str!("../web/app/reports.js");
@@ -109,13 +109,6 @@ pub struct Report {
 pub struct ReportClimb {
     pub climb_uuid: String,
     pub name: Option<String>,
-}
-
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or_default()
 }
 
 fn new_id() -> Result<String> {
@@ -225,7 +218,7 @@ impl Reports {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
-                now_unix(),
+                crate::clock::now_unix(),
                 r.reporter,
                 r.request_id,
                 r.what,
@@ -342,7 +335,7 @@ impl Reports {
         let n = if resolved {
             self.conn().execute(
                 "UPDATE reports SET resolved_unix = ?2, resolved_by = ?3 WHERE id = ?1",
-                params![id, now_unix(), by],
+                params![id, crate::clock::now_unix(), by],
             )?
         } else {
             self.conn().execute(

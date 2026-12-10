@@ -30,7 +30,8 @@
 //! - `GET /web/suggestions/{id}/photo` (editors): a pending suggestion's photo.
 //! - `POST /web/suggestions/{id}/approve` and `/reject` (editors).
 
-use crate::capture::{NewCapture, SaveError, Saved, Target, now_millis};
+use crate::capture::{NewCapture, SaveError, Saved, Target};
+use crate::clock::now_millis;
 use crate::serve::{ApiError, MAX_PHOTO_BYTES, Server, number};
 use crate::web::{asset, not_found, web, web_editor, web_user};
 use anyhow::{Context, Result};
@@ -52,7 +53,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 /// The desk page, marked so its script runs the one-photo suggest mode.
 static SUGGEST_HTML: LazyLock<&'static str> = LazyLock::new(|| {
@@ -169,13 +170,6 @@ pub const LICENCE_TEXT: &str = "ClimbID may use, change and share the lines I dr
      I keep my own rights to my lines too.";
 /// Names [`LICENCE_TEXT`] in each grant. Earlier versions' texts stay in git.
 pub const LICENCE_VERSION: &str = "lines-v1";
-
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or_default()
-}
 
 impl Suggestions {
     pub fn open(db: &std::path::Path, photos: Option<PathBuf>) -> Result<Self> {
@@ -456,7 +450,7 @@ impl Suggestions {
         conn.execute(
             "INSERT OR IGNORE INTO licence_grants (photo_id, user_id, licence, at_unix)
              VALUES (?1, ?2, ?3, ?4)",
-            params![id, user, licence, now_unix()],
+            params![id, user, licence, crate::clock::now_unix()],
         )?;
         Ok(())
     }
@@ -522,7 +516,7 @@ impl Suggestions {
         let n = self.conn().execute(
             "UPDATE suggestions SET state = ?2, decided_unix = ?3, decided_by = ?4
              WHERE id = ?1 AND state = ?5",
-            params![id, state, now_unix(), by, from],
+            params![id, state, crate::clock::now_unix(), by, from],
         )?;
         if n == 1
             && let Some(path) = self.photo_path(id)
@@ -886,7 +880,7 @@ async fn create(
     }
     let s = Suggestion {
         id: id.clone(),
-        created_unix: now_unix(),
+        created_unix: crate::clock::now_unix(),
         suggester: who.person(),
         request_id: f.request_id,
         answer: f.answer,
@@ -1028,7 +1022,8 @@ fn spread_edited(st: &Arc<Server>, id: &str, edited: Option<Vec<String>>) {
     if edited.as_ref().is_some_and(Vec::is_empty) {
         return;
     }
-    tokio::spawn(spread(st.clone(), id.to_string(), edited, true));
+    st.background
+        .spawn(spread(st.clone(), id.to_string(), edited, true));
 }
 
 /// Makes the photo a reference photo with these lines: saved like a capture, then
@@ -1610,7 +1605,7 @@ mod tests {
     fn suggestion(id: &str) -> Suggestion {
         Suggestion {
             id: id.into(),
-            created_unix: now_unix(),
+            created_unix: crate::clock::now_unix(),
             suggester: person(2, "friend@example.com"),
             request_id: "3f9c2a7e61b04d0c".into(),
             answer: "no_match".into(),

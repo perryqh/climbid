@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const HEALTH_HTML: &str = include_str!("../web/app/health.html");
 const HEALTH_JS: &str = include_str!("../web/app/health.js");
@@ -199,7 +199,7 @@ impl Metrics {
             db: Mutex::new(conn),
             pending: Mutex::default(),
             started: Instant::now(),
-            started_unix: now_unix(),
+            started_unix: crate::clock::now_unix(),
         })
     }
 
@@ -211,7 +211,7 @@ impl Metrics {
     /// Counts one identify that ended now. `took`: how long matching took, for
     /// answered identifies.
     pub fn record(&self, outcome: Outcome, took: Option<Duration>) {
-        self.record_at(now_unix(), outcome, took);
+        self.record_at(crate::clock::now_unix(), outcome, took);
     }
 
     pub fn record_at(&self, unix: i64, outcome: Outcome, took: Option<Duration>) {
@@ -301,7 +301,7 @@ impl Metrics {
         loop {
             tick.tick().await;
             let m = self.clone();
-            let r = tokio::task::spawn_blocking(move || m.flush(now_unix())).await;
+            let r = tokio::task::spawn_blocking(move || m.flush(crate::clock::now_unix())).await;
             match r {
                 Ok(Ok(())) => failing = false,
                 Ok(Err(e)) if !failing => {
@@ -316,13 +316,6 @@ impl Metrics {
             }
         }
     }
-}
-
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
 }
 
 // ---- The page's numbers ----
@@ -530,7 +523,7 @@ async fn health(State(st): State<Arc<Server>>, headers: HeaderMap) -> Result<Res
         ));
     }
     let st2 = st.clone();
-    let out = tokio::task::spawn_blocking(move || build(&st2, now_unix()))
+    let out = tokio::task::spawn_blocking(move || build(&st2, crate::clock::now_unix()))
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
@@ -1029,7 +1022,10 @@ mod tests {
             send(&app, post(Some("k"))).await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        let h = st.metrics.hours_since(now_unix() - HOUR).unwrap();
+        let h = st
+            .metrics
+            .hours_since(crate::clock::now_unix() - HOUR)
+            .unwrap();
         let mut c = Counts::default();
         for x in h.values() {
             c.merge(x);
