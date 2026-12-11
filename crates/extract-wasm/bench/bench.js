@@ -47,8 +47,25 @@ async function draw(file) {
   return canvas;
 }
 
+// For a phone driven over USB (docs/xfeat-on-the-phone.md): ?photo=<url> times
+// that photo instead of a picked one, and &auto runs as soon as the module loads.
+// When done the page title becomes "done" and the results are in #out.
+const params = new URLSearchParams(location.search);
+
+async function chosenPhoto() {
+  if (params.has("photo")) {
+    const res = await fetch(params.get("photo"));
+    if (!res.ok) throw new Error(`fetching ${params.get("photo")}: ${res.status}`);
+    return await res.blob();
+  }
+  return $("photo").files[0];
+}
+
 async function run() {
-  const file = $("photo").files[0];
+  const file = await chosenPhoto().catch((e) => {
+    log(`Failed: ${e}`);
+    return null;
+  });
   if (!file) {
     log("Pick a photo first.");
     return;
@@ -94,6 +111,7 @@ async function run() {
     log(`Failed: ${e}`);
   } finally {
     $("run").disabled = false;
+    document.title = "done";
   }
 }
 
@@ -107,4 +125,9 @@ $("copy").addEventListener("click", async () => {
     getSelection().selectAllChildren($("out"));
   }
 });
-load().catch((e) => log(`Could not load the module: ${e}`));
+load()
+  .then(() => (params.has("auto") ? run() : null))
+  .catch((e) => {
+    log(`Could not load the module: ${e}`);
+    document.title = "done";
+  });

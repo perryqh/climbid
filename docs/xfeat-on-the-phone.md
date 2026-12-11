@@ -87,6 +87,11 @@ Open the printed `http://<Mac address>:8144/` on the phone, pick a rock photo, t
 text for you to copy by hand. Nothing is uploaded. Post the results in issue 144. The
 target is a p50 of at most about 1.5 s for "Extract from canvas pixels" on a mid-range phone.
 
+An Android phone on USB can run it hands-free: `adb reverse tcp:8144 tcp:8144`, copy a
+photo into `target/extract-wasm/web/`, then open
+`http://localhost:8144/?photo=<file>&auto` on the phone. The page title becomes `done`
+when the results are in.
+
 ## If phones are too slow
 
 Options, roughly cheapest first. Each needs the parity and eval checks again.
