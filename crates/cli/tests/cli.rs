@@ -253,7 +253,7 @@ fn the_production_unit_parses() {
         !unit.contains("--phone-features"),
         "the flag is gone (issue 161)"
     );
-    // Issue 167: super admins first; then every signed-in account (Perry's call).
-    assert_eq!(a.offline_identify, Rollout::SuperAdmins);
+    // Issue 167: past super admins, every signed-in account may download crags (Perry, 2026-12-11).
+    assert_eq!(a.offline_identify, Rollout::Everyone);
     assert_eq!(a.max_inflight, 1);
 }
