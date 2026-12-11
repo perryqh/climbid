@@ -6,7 +6,7 @@
 // uploads always go straight to the server.
 "use strict";
 
-const CACHE = "climbid-shell-v13";
+const CACHE = "climbid-shell-v14";
 
 // Pages and the files they load, fetched when the worker installs.
 const SHELL = [
@@ -40,9 +40,21 @@ const SHELL = [
   "/web/icon-512.png",
 ];
 
+// The page for adding or fixing lines after Identify, and its files: served
+// only to someone signed in (signed out, the page redirects to sign-in), so
+// they're fetched at install without following redirects and kept only when
+// they come back whole. Opened with no signal, the page still lets a climber
+// draw on the photo Identify kept.
+const SIGNED_IN = [
+  "/suggest/",
+  "/suggest/desk.js",
+  "/suggest/desk.css",
+];
+
 // Answers worth keeping for offline use, but only for the signed-in browser
-// that fetched them: who is signed in, and the climbs the capture page tags.
-const DATA = ["/web/me", "/desk/api/climbs/all"];
+// that fetched them: who is signed in, and the climb list the capture and
+// suggest pages search.
+const DATA = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];
 
 // The extraction module (/web/extract/<version>/...), kept in a cache of its own
 // named for its version: about 17 MB, so it's fetched once, used from here
@@ -57,7 +69,10 @@ const WAIT_MS = 4000;
 self.addEventListener("install", (e) => {
   e.waitUntil(
     caches.open(CACHE)
-      .then((c) => Promise.all(SHELL.map((p) => c.add(p).catch(() => {})))) // one miss must not stop the rest
+      .then((c) => Promise.all([
+        ...SHELL.map((p) => c.add(p).catch(() => {})), // one miss must not stop the rest
+        ...SIGNED_IN.map((p) => keepSignedIn(c, p)),
+      ]))
       .then(() => self.skipWaiting()),
   );
 });
@@ -80,15 +95,24 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(extractFile(req, url.pathname));
     return;
   }
-  if (!SHELL.includes(url.pathname) && !DATA.includes(url.pathname)) return;
+  if (!SHELL.includes(url.pathname) && !SIGNED_IN.includes(url.pathname) && !DATA.includes(url.pathname)) return;
   e.respondWith(networkFirst(req, url.pathname));
 });
+
+/** Keeps `path` if it comes back whole: a redirect (signed out) isn't kept. */
+async function keepSignedIn(cache, path) {
+  try {
+    const res = await fetch(path, { credentials: "same-origin", redirect: "manual" });
+    if (res.ok && !res.redirected) await cache.put(path, res);
+  } catch (_) { /* no signal: kept on the next visit instead */ }
+}
 
 async function networkFirst(req, path) {
   const cache = await caches.open(CACHE);
   const key = path; // ignore query strings: one copy per page
   const fresh = fetch(req).then(async (res) => {
-    if (res.ok) {
+    // A redirect followed to another page is never kept as this one.
+    if (res.ok && !res.redirected) {
       await cache.put(key, res.clone());
     } else if (res.status === 401 || res.status === 403) {
       await cache.delete(key); // signed out: don't pretend otherwise later

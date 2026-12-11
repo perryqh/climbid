@@ -2452,7 +2452,7 @@ function wire() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {
       const q = e.target.value.trim();
-      const res = q ? (await api('GET', `api/climbs?q=${encodeURIComponent(q)}`)).json || [] : [];
+      const res = !q ? [] : suggestCatalog ? suggestCatalog.search(q, 30) : (await api('GET', `api/climbs?q=${encodeURIComponent(q)}`)).json || [];
       $('search-results').replaceChildren(...res.map(climbItem));
     }, 150);
   };
@@ -2460,7 +2460,36 @@ function wire() {
 
 // ---------- suggest mode ----------
 
-let suggestEntry = null;
+let suggestEntry = null;   // the identify history entry: { id, at, blob, resp, lat, lng, ... }
+// The climb catalogue in the browser (lines.js, the server's own Rust code):
+// search and the climbs near the photo answer from it, with no signal once the
+// list has been fetched (the service worker keeps it). Null when it won't load
+// or the server has no climb data; then the page asks the server.
+let suggestCatalog = null;
+
+async function loadSuggestCatalog() {
+  if (typeof climbidLines === 'undefined') return null;
+  try {
+    const r = await api('GET', 'api/climbs/all');
+    if (r.status !== 200 || !r.json) return null;
+    const c = await climbidLines.catalog(r.json);
+    if (c.size) return c;
+    c.free();
+  } catch { /* no module or a bad list: ask the server */ }
+  return null;
+}
+
+/** The climbs to offer for the photo: from the catalogue here, else the server. */
+async function suggestClimbs(resp, entry) {
+  const area = resp.area_uuid || '';
+  const on = (resp.climbs || []).map((c) => c.climb_uuid);
+  const gps = entry.lat != null ? { lat: entry.lat, lng: entry.lng } : null;
+  if (suggestCatalog) return suggestCatalog.near(area, gps, on);
+  const q = new URLSearchParams({ area, on: on.join(',') });
+  if (gps) { q.set('lat', gps.lat); q.set('lng', gps.lng); }
+  const c = await api('GET', `api/near?${q}`);
+  return c.status === 200 && c.json ? c.json : { tagged: [], areas: [] };
+}
 let suggestStart = new Map(); // climb uuid -> shape of Identify's line when the page opened
 
 /** What makes a line's position: its points and hidden stretches. */
@@ -2471,7 +2500,7 @@ function editedClimbs() {
   return lines()
     .filter((l) => l.points.length >= 2 && !isUnnamed(l) && suggestStart.get(l.climb_uuid) !== lineShape(l))
     .map((l) => l.climb_uuid);
-}   // the identify history entry: { id, at, blob, resp, lat, lng, ... }
+}
 let suggestMe = null;      // { email, role, editor }
 
 /** The identify history entry `id`, from the identify pages' IndexedDB. */
@@ -2549,11 +2578,8 @@ async function startSuggest() {
     return;
   }
   const resp = suggestEntry.resp;
-  const area = resp.area_uuid || '';
-  const q = new URLSearchParams({ area, on: (resp.climbs || []).map((c) => c.climb_uuid).join(',') });
-  if (suggestEntry.lat != null) { q.set('lat', suggestEntry.lat); q.set('lng', suggestEntry.lng); }
-  const c = await api('GET', `api/near?${q}`);
-  climbs = c.status === 200 && c.json ? c.json : { tagged: [], areas: [] };
+  suggestCatalog = await loadSuggestCatalog();
+  climbs = await suggestClimbs(resp, suggestEntry);
   // Identify's lines as editable ones, by the same Rust code the server uses
   // (lines.js). If the module won't load, the climber can still draw from scratch.
   let start = [], noModule = false;
