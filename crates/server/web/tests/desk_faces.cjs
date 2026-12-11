@@ -189,6 +189,9 @@ const tests = {
     await page.click('#face-add-go');
     await page.waitForFunction(() => /Added to New key/.test(document.querySelector('#hint').textContent));
     assert.deepEqual(server.calls.at(-1), ['POST', '/api/faces/face-new/angles', { photo: 'loose', replace_drawn: true }]);
+    // The hint comes before the list is reloaded, so wait for the angle to be listed.
+    await page.waitForFunction(() => [...document.querySelectorAll('nav#photos .face-group')]
+      .some((g) => g.querySelector('.face-head').textContent === 'Face: New key' && g.querySelector('.face-angle')));
     const groups = await listed(page);
     assert.deepEqual(groups.find((g) => g.face === 'Face: New key').rows, ['New key | key photo · 0 lines', 'Loose shot | 2 to check']);
     assert.ok(!groups.includes('Loose shot'), 'listed under its face, not again below');
