@@ -2302,52 +2302,6 @@ function saveHistoryEntry(entry) {
   } catch { /* private mode */ }
 }
 
-/**
- * Fewer points, same shape: Ramer-Douglas-Peucker on [x, y] fractions, run
- * between the `fixed` indexes, which are always kept. Returns kept indexes.
- */
-function simplify(pts, eps, fixed) {
-  const keep = new Set(fixed);
-  const stack = [];
-  const f = [...keep].sort((x, y) => x - y);
-  for (let i = 0; i + 1 < f.length; i++) stack.push([f[i], f[i + 1]]);
-  while (stack.length) {
-    const [a, b] = stack.pop();
-    let best = -1, bestD = eps;
-    for (let i = a + 1; i < b; i++) {
-      const d = distToSegment(pts[i], pts[a], pts[b]);
-      if (d > bestD) { best = i; bestD = d; }
-    }
-    if (best >= 0) { keep.add(best); stack.push([a, best], [best, b]); }
-  }
-  return [...keep].sort((x, y) => x - y);
-}
-
-/** The answer's drawn lines as sidecar lines, to start from. */
-function linesFromAnswer(resp) {
-  const out = [];
-  for (const c of resp.climbs || []) {
-    if (!c.line || c.line.points.length < 2) continue;
-    const pts = c.line.points.map(([x, y]) => [round(x), round(y)]);
-    // Keep the points where the line goes from seen to hidden or back.
-    const dashed = c.line.dashed || [];
-    const fixed = [0, pts.length - 1];
-    for (let i = 1; i < pts.length - 1; i++) if (!!dashed[i] !== !!dashed[i - 1]) fixed.push(i);
-    const keep = simplify(pts, 0.004, fixed);
-    const line = { climb_uuid: c.climb_uuid, climb_name: c.name, points: keep.map((i) => pts[i]), start: 'ground', end: 'top' };
-    // A kept segment is hidden when most of what it stands for was dashed.
-    const hidden = new Set();
-    for (let k = 0; k + 1 < keep.length; k++) {
-      let n = 0;
-      for (let i = keep[k]; i < keep[k + 1]; i++) if (dashed[i]) n++;
-      if (n * 2 > keep[k + 1] - keep[k]) hidden.add(k);
-    }
-    setHidden(line, hidden);
-    out.push(line);
-  }
-  return out;
-}
-
 function suggestDone(text) {
   const p = $('suggest-done');
   p.textContent = text;
@@ -2403,6 +2357,10 @@ async function startSuggest() {
   if (suggestEntry.lat != null) { q.set('lat', suggestEntry.lat); q.set('lng', suggestEntry.lng); }
   const c = await api('GET', `api/near?${q}`);
   climbs = c.status === 200 && c.json ? c.json : { tagged: [], areas: [] };
+  // Identify's lines as editable ones, by the same Rust code the server uses
+  // (lines.js). If the module won't load, the climber can still draw from scratch.
+  let start = [], noModule = false;
+  try { start = await climbidLines.answerLines(resp); } catch { noModule = true; }
   const img = $('img');
   img.onload = () => {
     const W = img.naturalWidth, H = img.naturalHeight;
@@ -2416,7 +2374,7 @@ async function startSuggest() {
         updated_at: '',
       },
     };
-    cur.sidecar.lines = linesFromAnswer(resp);
+    cur.sidecar.lines = start;
     // Identify's guesses as they started, to tell which lines the climber changed.
     suggestStart = new Map(cur.sidecar.lines.map((l) => [l.climb_uuid, lineShape(l)]));
     sel = { line: -1, point: -1, mask: -1 };
@@ -2429,7 +2387,9 @@ async function startSuggest() {
     showIssues([]);
     hint(cur.sidecar.lines.length
       ? 'These are the lines Identify drew. Drag points to fix them, or pick a climb to add one.'
-      : 'Pick a climb on the right, then tap up its line from the start.');
+      : noModule
+        ? "Couldn't load Identify's lines (no signal?). Pick a climb on the right and tap up its line, or reload to try again."
+        : 'Pick a climb on the right, then tap up its line from the start.');
   };
   img.src = URL.createObjectURL(suggestEntry.blob);
 }

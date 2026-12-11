@@ -310,6 +310,9 @@ async fn assets_have_their_types() {
         ("/web/index.js", "text/javascript"),
         ("/web/identify.js", "text/javascript"),
         ("/web/reference.js", "text/javascript"),
+        ("/web/lines.js", "text/javascript"),
+        ("/web/lines-glue.js", "text/javascript"),
+        ("/web/lines.wasm", "application/wasm"),
         ("/web/extract-worker.js", "text/javascript"),
         ("/web/phone.js", "text/javascript"),
         ("/web/photo-check.js", "text/javascript"),
@@ -327,6 +330,27 @@ async fn assets_have_their_types() {
         }
         assert!(!body.is_empty(), "empty body");
     }
+}
+
+#[tokio::test]
+async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
+    // The module and its glue are checked in (scripts/build_lines_wasm.sh; CI
+    // rebuilds them and fails on a difference). Small, so pages that only handle
+    // lines never pay for the extraction model.
+    assert_eq!(&LINES_WASM[..4], b"\0asm");
+    assert!(LINES_WASM.len() < 100_000, "{} bytes", LINES_WASM.len());
+    assert!(LINES_GLUE_JS.starts_with("let climbidLinesWasm = (function(exports) {"));
+    assert!(LINES_GLUE_JS.contains("exports.editable = editable;"));
+    // The loader fetches the glue and the module from where the server serves them.
+    assert!(LINES_JS.contains(r#"const GLUE = "/web/lines-glue.js";"#));
+    assert!(LINES_JS.contains(r#"const MODULE = "/web/lines.wasm";"#));
+    let (s, _, body) = send(&server(), get("/web/lines.wasm", None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body.starts_with("\0asm"));
+    // Pages may compile it.
+    let (_, h, _) = send(&server(), get("/identify", None)).await;
+    let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(csp.contains("'wasm-unsafe-eval'"), "{csp}");
 }
 
 #[tokio::test]
@@ -3155,10 +3179,16 @@ async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
             .unwrap()
             .contains("blob:")
     );
-    for asset in ["/suggest/desk.js", "/suggest/desk.css"] {
+    for asset in ["/suggest/desk.js", "/suggest/desk.css", "/web/lines.js"] {
         let (s, _, _) = send(&d.app, get(asset, Some(&friend))).await;
         assert_eq!(s, StatusCode::OK, "{asset}");
     }
+    // The route-line module turns Identify's lines into editable ones; it loads
+    // before the desk script that uses it.
+    let lines = body
+        .find(r#"<script src="/web/lines.js"></script>"#)
+        .expect("loads lines.js");
+    assert!(lines < body.find(r#"<script src="desk.js"></script>"#).unwrap());
     // The climb lists the editor needs, for a regular climber too.
     let (s, _, body) = send(&d.app, get("/suggest/api/climbs?q=crack", Some(&friend))).await;
     assert_eq!(s, StatusCode::OK, "{body}");
@@ -4048,9 +4078,13 @@ fn the_new_view_offer_sends_nothing_until_the_climber_ticks_the_box() {
     // Every page that can show an answer loads it before using it.
     for html in [IDENTIFY_HTML, HISTORY_HTML, INDEX_HTML] {
         let store = html.find("/web/store.js").unwrap();
+        let lines = html.find("/web/lines.js").expect("loads lines.js");
         let reference = html.find("/web/reference.js").expect("loads reference.js");
-        assert!(store < reference);
+        assert!(store < reference && lines < reference);
     }
+    // Identify's lines become editable ones in the shared Rust module, not a JS copy.
+    assert!(js.contains("await climbidLines.answerLines(entry.resp)"));
+    assert!(!js.contains("function refSimplify"));
     assert!(IDENTIFY_JS.contains("referenceOffer(entry) : null"));
     assert!(HISTORY_JS.contains("referenceOffer(e) : null"));
 }

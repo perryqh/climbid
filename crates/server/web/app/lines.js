@@ -1,0 +1,85 @@
+// Route-line geometry from Rust (issue 166).
+//
+// The browser runs the same code the server does, compiled to a small
+// WebAssembly module (crates/lines-wasm, built into lines.wasm and
+// lines-glue.js by scripts/build_lines_wasm.sh), instead of a JavaScript copy
+// that could drift from it. The module is a few kilobytes and loads only when
+// a page first needs it: pages that never touch lines don't fetch it, and it
+// never loads the extraction model.
+//
+// Used by the reference-photo offer (reference.js) and the /suggest/ editor
+// (desk.js) to turn an identify answer's drawn lines into editable ones.
+"use strict";
+
+const climbidLines = (() => {
+  // Absolute, so the /suggest/ editor (at /suggest/) finds them too.
+  const GLUE = "/web/lines-glue.js";
+  const MODULE = "/web/lines.wasm";
+  let ready = null;
+
+  function addScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error(`couldn't load ${src}`));
+      document.head.append(s);
+    });
+  }
+
+  /** Loads the module once; a failed load is tried again next time. */
+  function load() {
+    if (!ready) {
+      ready = (async () => {
+        if (typeof climbidLinesWasm === "undefined") await addScript(GLUE);
+        await climbidLinesWasm({ module_or_path: MODULE });
+      })();
+      ready.catch(() => { ready = null; });
+    }
+    return ready;
+  }
+
+  /**
+   * The editable line for a dense one, as Rust's `climbid_engine_lines::editable`
+   * makes it: `{ points, hidden }` (hidden point ranges, maybe empty), or null
+   * when fewer than two points lie inside the photo. `dashed[i]` says whether
+   * the segment after point i is hidden. Call after load().
+   */
+  function editable(points, dashed) {
+    const flat = new Float64Array(points.length * 2);
+    points.forEach(([x, y], i) => { flat[2 * i] = x; flat[2 * i + 1] = y; });
+    const flags = Uint8Array.from(dashed || [], (d) => (d ? 1 : 0));
+    const out = climbidLinesWasm.editable(flat, flags);
+    if (!out.length) return null;
+    const n = out[0], pts = [], hidden = [];
+    for (let i = 0; i < n; i++) pts.push([out[1 + 2 * i], out[2 + 2 * i]]);
+    for (let k = 1 + 2 * n; k + 1 < out.length; k += 2) hidden.push([out[k], out[k + 1]]);
+    return { points: pts, hidden };
+  }
+
+  /**
+   * An identify answer's drawn lines as sidecar lines a person can edit or
+   * send: the part inside the photo, simplified, with the dashed stretches as
+   * hidden ranges. Climbs listed without a line (legend only) are left out.
+   */
+  async function answerLines(resp) {
+    await load();
+    const out = [];
+    for (const c of resp.climbs || []) {
+      if (!c.line || c.line.points.length < 2) continue;
+      const e = editable(c.line.points, c.line.dashed);
+      if (!e) continue;
+      const line = { climb_uuid: c.climb_uuid, climb_name: c.name, points: e.points, start: "ground", end: "top" };
+      if (e.hidden.length) line.hidden = e.hidden;
+      out.push(line);
+    }
+    return out;
+  }
+
+  /** Whether an answer has any drawn line to offer (without loading the module). */
+  function hasDrawnLines(resp) {
+    return (resp.climbs || []).some((c) => c.line && c.line.points.length >= 2);
+  }
+
+  return { load, editable, answerLines, hasDrawnLines };
+})();

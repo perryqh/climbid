@@ -454,12 +454,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "climbid-engine-lines"
+version = "0.1.0"
+
+[[package]]
+name = "climbid-engine-lines-wasm"
+version = "0.1.0"
+dependencies = [
+ "climbid-engine-lines",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "climbid-engine-matcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "climbid-engine-extract",
+ "climbid-engine-lines",
  "climbid-engine-topo",
  "image",
  "imageproc",

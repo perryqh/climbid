@@ -39,10 +39,20 @@ async function fakeServer(page, editor) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (p === '/blank') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>blank</title>' });
     if (p === '/suggest/') {
-      const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('<body>', '<body data-mode="suggest">');
+      // As the server marks it (suggest.rs SUGGEST_HTML): suggest mode, with the route-line module.
+      const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('<body>', '<body data-mode="suggest">')
+        .replace('<script src="desk.js"></script>', '<script src="/web/lines.js"></script>\n<script src="desk.js"></script>');
       return route.fulfill({ contentType: 'text/html', body: html });
     }
     if (p === '/suggest/desk.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
+    if (p === '/web/lines.js' || p === '/web/lines-glue.js') {
+      return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'app', p.slice(5))) });
+    }
+    if (p === '/web/lines.wasm') {
+      s.wasm = (s.wasm || 0) + 1;
+      if (s.wasmDown) return route.abort('internetdisconnected');
+      return route.fulfill({ contentType: 'application/wasm', body: fs.readFileSync(path.join(WEB, 'app', 'lines.wasm')) });
+    }
     if (p === '/suggest/desk.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
     if (p === '/web/me') return json({ email: 'friend@example.com', role: editor ? 'crag_admin' : 'regular', editor });
     if (p === '/suggest/api/near') {
@@ -174,11 +184,29 @@ async function run(browser, editor) {
   await page.close();
 }
 
+/** With no signal for the route-line module, the editor still opens, to draw from scratch. */
+async function runWithoutModule(browser) {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const s = await fakeServer(page, false);
+  s.wasmDown = true;
+  await seedHistory(page);
+  await page.goto(`${ORIGIN}/suggest/?h=e1`);
+  await page.waitForFunction(() => typeof cur !== 'undefined' && cur && cur.id === 'e1');
+  assert.ok(s.wasm >= 1, 'the module was asked for');
+  assert.deepEqual(await page.evaluate(() => cur.sidecar.lines), []);
+  await page.waitForFunction(() => /Couldn't load Identify's lines/.test(document.body.textContent));
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     await run(browser, false);
     await run(browser, true);
+    await runWithoutModule(browser);
     console.log('suggest page: ok');
   } finally {
     await browser.close();

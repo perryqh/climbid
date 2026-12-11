@@ -1,17 +1,25 @@
 //! Identify a wall from one photo: match it against the annotated reference photos
 //! taken nearby, and draw their route lines onto it.
 
+#[cfg(feature = "native")]
 use crate::eval::draw_overlay;
 use crate::matcher::{Extracted, prescreen};
 use crate::transfer::{PairGeometry, Params, Projected, Tier, project_line};
+#[cfg(feature = "native")]
 use anyhow::{Context, Result};
+#[cfg(feature = "native")]
 use climbid_engine_topo::folder::Folder;
-use climbid_engine_topo::format::{Line, Role, Sidecar};
-use climbid_engine_topo::pack::metres;
+#[cfg(feature = "native")]
+use climbid_engine_topo::format::Role;
+use climbid_engine_topo::format::{Line, Sidecar};
+use climbid_engine_topo::geo::metres;
+#[cfg(feature = "native")]
 use climbid_engine_topo::photo::PhotoFacts;
+#[cfg(feature = "native")]
 use climbid_engine_topo::store::Store;
 use serde::Serialize;
 use std::fmt::Write as _;
+#[cfg(feature = "native")]
 use std::path::Path;
 
 /// Reference photos farther than this from the query's GPS are skipped. Phone GPS
@@ -37,6 +45,7 @@ pub struct Index {
 }
 
 impl Index {
+    #[cfg(feature = "native")]
     /// Loads references from a photo folder and its sidecars (an annotations
     /// database, or a folder of them). Features are read from (or written to)
     /// `cache`, keyed by each photo's hash.
@@ -48,6 +57,7 @@ impl Index {
         )
     }
 
+    #[cfg(feature = "native")]
     /// Like [`Index::build`], over an already opened (possibly merged) folder.
     pub fn build_from(folder: &Folder, store: &Store, cache: &Path) -> Result<Self> {
         let mut references = Vec::new();
@@ -94,6 +104,7 @@ impl Index {
 }
 
 impl Reference {
+    #[cfg(feature = "native")]
     /// The reference for one photo and its sidecar, or None when the sidecar
     /// doesn't make it one (not a reference, or no line yet). Features are read
     /// from (or written to) `cache`, keyed by the photo's hash.
@@ -446,6 +457,7 @@ fn fallback_shortlist<'a>(
     ranked.into_iter().map(|r| r.1).collect()
 }
 
+#[cfg(feature = "native")]
 /// Identifies the photo at `path` and writes `identify.json` and `overlay.jpg` to `out`.
 pub fn run(
     index: &Index,
