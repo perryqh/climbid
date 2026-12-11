@@ -5,6 +5,82 @@ let climbidLinesWasm = (function(exports) {
     }
 
     /**
+     * Carry by picks (`climbid_engine_lines::carry::by_picks`, issue 184), so the
+     * desk can show where lines will land while the spots are tapped:
+     * `new CarryPicks(fromW, fromH, toW, toH)`, `line(points, hidden)` for each
+     * line on the source photo, then `run(picks)` as often as the spots change.
+     */
+    class CarryPicks {
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            CarryPicksFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_carrypicks_free(ptr, 0);
+        }
+        /**
+         * The next line on the source photo: `[x0, y0, ...]` in photo fractions and
+         * its hidden point ranges `[a0, b0, ...]`.
+         * @param {Float64Array | number[]} points
+         * @param {Uint32Array | number[]} hidden
+         */
+        line(points, hidden) {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passArrayF64ToWasm0(points, wasm.__wbindgen_malloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passArray32ToWasm0(hidden, wasm.__wbindgen_malloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+                throw e;
+            }
+            wasm.carrypicks_line(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        }
+        /**
+         * Between a `from_w` x `from_h` photo and a `to_w` x `to_h` one (upright pixels).
+         * @param {number} from_w
+         * @param {number} from_h
+         * @param {number} to_w
+         * @param {number} to_h
+         */
+        constructor(from_w, from_h, to_w, to_h) {
+            const ret = wasm.carrypicks_new(from_w, from_h, to_w, to_h);
+            this.__wbg_ptr = ret;
+            CarryPicksFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        }
+        /**
+         * The lines carried by `picks` (`[fromX, fromY, toX, toY, ...]`, photo
+         * fractions): `{"lines": [{"points", "hidden"} or null per line]}`, null
+         * where a line lands off the target; or `{"refused": why}` in words, as the
+         * server says it.
+         * @param {Float64Array | number[]} picks
+         * @returns {string}
+         */
+        run(picks) {
+            let deferred2_0;
+            let deferred2_1;
+            try {
+                const ptr0 = passArrayF64ToWasm0(picks, wasm.__wbindgen_malloc);
+                const len0 = WASM_VECTOR_LEN;
+                const ret = wasm.carrypicks_run(this.__wbg_ptr, ptr0, len0);
+                deferred2_0 = ret[0];
+                deferred2_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+            }
+        }
+    }
+    if (Symbol.dispose) CarryPicks.prototype[Symbol.dispose] = CarryPicks.prototype.free;
+    exports.CarryPicks = CarryPicks;
+
+    /**
      * The climb catalogue (`climbid_engine_topo::pack`, issue 181), built from the
      * listing `/desk/api/climbs/all` sends: the same searches and lists the server
      * gives, for a phone with no signal. Answers are JSON.
@@ -399,6 +475,26 @@ let climbidLinesWasm = (function(exports) {
     exports.ShareScene = ShareScene;
 
     /**
+     * Most matching spots Carry by picks takes.
+     * @returns {number}
+     */
+    function carry_max_picks() {
+        const ret = wasm.carry_max_picks();
+        return ret >>> 0;
+    }
+    exports.carry_max_picks = carry_max_picks;
+
+    /**
+     * Fewest matching spots Carry by picks needs (`climbid_engine_lines::carry`).
+     * @returns {number}
+     */
+    function carry_min_picks() {
+        const ret = wasm.carry_min_picks();
+        return ret >>> 0;
+    }
+    exports.carry_min_picks = carry_min_picks;
+
+    /**
      * The editable line for a dense one (`climbid_engine_lines::editable`).
      *
      * `points` is `[x0, y0, x1, y1, ...]` in photo fractions; `hidden[i]` is 1
@@ -466,6 +562,9 @@ let climbidLinesWasm = (function(exports) {
         };
     }
 
+    const CarryPicksFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_carrypicks_free(ptr, 1));
     const CatalogFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_catalog_free(ptr, 1));

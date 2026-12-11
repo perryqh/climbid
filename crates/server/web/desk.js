@@ -258,6 +258,8 @@ async function confirmGuesses(uuids) {
 
 // ---- Carrying lines by matching spots, when the matcher can't pair two photos ----
 
+// The server's limits (lines::carry::MIN_PICKS and MAX_PICKS; desk_carry.cjs
+// checks they match the module's).
 const MIN_PICKS = 4, MAX_PICKS = 12;
 let carry = null;  // { from, picks: [{from, to}], waiting: [x, y] | null }
 
@@ -280,13 +282,57 @@ function openCarry() {
 }
 
 function setCarrySource(id) {
-  carry = { from: id, picks: [], waiting: null };
+  if (carry && carry.rust) carry.rust.free();
+  carry = { from: id, picks: [], waiting: null, rust: null, srcLines: [] };
   $('carry-from').value = id;
   $('carry-src').querySelector('img').src = `api/photos/${encodeURIComponent(id)}/image`;
   renderCarry();
+  loadCarryPreview(id);
 }
 
-function closeCarry() { $('carry').hidden = true; carry = null; }
+/**
+ * Loads the source photo's lines and the server's carry code (lines.js, issue
+ * 184), so the dialog shows the lines on the left and, once the spots are
+ * enough, where they'll land on the right, or why the spots won't do.
+ */
+async function loadCarryPreview(id) {
+  if (typeof climbidLines === 'undefined' || !cur) return;
+  const a = await api('GET', `api/photos/${encodeURIComponent(id)}/annotation`);
+  if (!carry || carry.from !== id || a.status !== 200 || !a.json?.sidecar) return;
+  const src = a.json.sidecar;
+  const lines = (src.lines || []).filter((l) => l.points.length >= 2);
+  let rust;
+  try {
+    rust = await climbidLines.carryPicks([src.photo.width, src.photo.height], [cur.sidecar.photo.width, cur.sidecar.photo.height], lines);
+  } catch (_) {
+    return;
+  }
+  if (!carry || carry.from !== id) { rust.free(); return; }
+  carry.rust = rust;
+  carry.srcLines = lines;
+  renderCarry();
+}
+
+function closeCarry() {
+  $('carry').hidden = true;
+  if (carry && carry.rust) carry.rust.free();
+  carry = null;
+}
+
+/** Draws `lines` (photo fractions) over a pick-wrap, dashed where `dashed`. */
+function carryOverlay(wrap, lines, cls) {
+  let svg = wrap.querySelector('svg.' + cls);
+  if (!svg) {
+    svg = el('svg', { class: cls, viewBox: '0 0 1 1', preserveAspectRatio: 'none' });
+    wrap.appendChild(svg);
+  }
+  svg.replaceChildren();
+  lines.forEach((l, i) => {
+    if (!l) return;
+    el('polyline', { points: l.points.map((q) => q.join(',')).join(' '), stroke: COLORS[i % COLORS.length],
+      'vector-effect': 'non-scaling-stroke' }, svg);
+  });
+}
 
 /** Where a tap landed on a picture, as fractions of it. */
 function pickAt(e, img) {
@@ -339,9 +385,19 @@ function renderCarry() {
   const n = carry.picks.length;
   $('carry-go').disabled = n < MIN_PICKS || !!carry.waiting;
   $('carry-undo').disabled = !n && !carry.waiting;
+  // Where the lines will land, worked out here by the server's own code.
+  const preview = carry.rust && n >= MIN_PICKS && !carry.waiting ? carry.rust.run(carry.picks) : null;
+  carryOverlay($('carry-src'), carry.srcLines, 'carry-lines');
+  carryOverlay($('carry-dst'), preview && preview.lines ? preview.lines : [], 'carry-preview');
   if (carry.waiting) carryStatus(`Now tap spot ${n + 1} on this photo.`);
   else if (n < MIN_PICKS) carryStatus(`${n} of ${MIN_PICKS} spots. Tap spot ${n + 1} on the left photo.`);
-  else carryStatus(`${n} spots. Add more for a better fit, or carry the lines.`);
+  else if (preview && preview.refused) {
+    $('carry-go').disabled = true;
+    carryStatus(`These spots won't carry: ${preview.refused}. Undo a spot and try again.`, true);
+  } else if (preview) {
+    const placed = preview.lines.filter(Boolean).length, all = preview.lines.length;
+    carryStatus(`${n} spots. ${placed} of ${all} line${all === 1 ? '' : 's'} land on this photo (shown on the right). Add more for a better fit, or carry the lines.`);
+  } else carryStatus(`${n} spots. Add more for a better fit, or carry the lines.`);
 }
 
 async function goCarry() {

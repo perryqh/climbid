@@ -459,6 +459,10 @@ dependencies = [
 [[package]]
 name = "climbid-engine-lines"
 version = "0.1.0"
+dependencies = [
+ "nalgebra",
+ "serde",
+]
 
 [[package]]
 name = "climbid-engine-lines-wasm"

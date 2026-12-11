@@ -356,6 +356,11 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     assert!(LINES_GLUE_JS.contains("exports.metres = metres;"));
     // And the desk's save checks (issue 182).
     assert!(LINES_GLUE_JS.contains("exports.Checker = Checker;"));
+    // And Carry by picks, which the desk runs to show where lines will land
+    // before sending the spots (issue 184), with the server's spot limits.
+    assert!(LINES_GLUE_JS.contains("exports.CarryPicks = CarryPicks;"));
+    assert!(LINES_GLUE_JS.contains("exports.carry_min_picks = carry_min_picks;"));
+    assert!(LINES_GLUE_JS.contains("exports.carry_max_picks = carry_max_picks;"));
     for html in [CAPTURE_HTML, COVERAGE_HTML] {
         let lines = html.find("/web/lines.js").expect("loads lines.js");
         assert!(

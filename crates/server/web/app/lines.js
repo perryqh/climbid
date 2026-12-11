@@ -12,7 +12,8 @@
 // the share image (share.js) for its layout, by the desk (desk.js) to pick
 // rock pieces and outline them as a rock mask (issue 183), and by Field Mode
 // and Coverage for the climb catalogue and distances (issue 181), and by the
-// desk to run the server's save checks while drawing (issue 182).
+// desk to run the server's save checks while drawing (issue 182) and to show
+// where Carry by picks will put lines (issue 184).
 "use strict";
 
 const climbidLines = (() => {
@@ -188,5 +189,25 @@ const climbidLines = (() => {
     };
   }
 
-  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog, checker };
+  /**
+   * Carry by picks in Rust (`climbid_engine_lines::carry`, issue 184), the code
+   * the server's carry route runs: lines from a `fromSize` [w, h] photo onto a
+   * `toSize` one by matching spots. `lines` are sidecar lines (`points`,
+   * `hidden`). Gives `{ minPicks, maxPicks, run(picks), free() }`; `run` takes
+   * the desk's `[{ from: [x, y], to: [x, y] }]` and gives `{ lines: [{ points,
+   * hidden } or null per line] }` or `{ refused: why }`. Loads the module first.
+   */
+  async function carryPicks(fromSize, toSize, lines) {
+    await load();
+    const c = new climbidLinesWasm.CarryPicks(fromSize[0], fromSize[1], toSize[0], toSize[1]);
+    for (const l of lines) c.line(Float64Array.from(l.points.flat()), Uint32Array.from((l.hidden || []).flat()));
+    return {
+      minPicks: climbidLinesWasm.carry_min_picks(),
+      maxPicks: climbidLinesWasm.carry_max_picks(),
+      run: (picks) => JSON.parse(c.run(Float64Array.from(picks.flatMap((p) => [...p.from, ...p.to])))),
+      free: () => c.free(),
+    };
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog, checker, carryPicks };
 })();

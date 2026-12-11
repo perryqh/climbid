@@ -12,7 +12,11 @@
 //! browser paints (issue 145).
 //!
 //! [`mask`] turns the rock pieces a person picked into a rock mask (issue 183).
+//! [`carry`] carries lines between two photos by spots a person tapped on
+//! both, with [`homography`]'s fit (issue 184).
 
+pub mod carry;
+pub mod homography;
 pub mod mask;
 pub mod share;
 
