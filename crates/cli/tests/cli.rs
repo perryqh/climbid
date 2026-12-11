@@ -278,5 +278,7 @@ fn the_production_unit_parses_and_extracts_on_the_phone_for_super_admins() {
     };
     // Issue 151: super admins first, then everyone once timed on other phones.
     assert_eq!(a.phone_features, PhoneFeatures::SuperAdmins);
+    // Issue 167: super admins first; then every signed-in account (Perry's call).
+    assert_eq!(a.offline_identify, PhoneFeatures::SuperAdmins);
     assert_eq!(a.max_inflight, 1);
 }

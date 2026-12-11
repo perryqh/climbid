@@ -277,6 +277,8 @@ async function main() {
   const me = await climbid.requireSignIn();
   if (!me) return;
   const near = nearFromHash(location.hash);
+  // Crags to download for offline identify (offline.js); works with no signal too.
+  if (typeof renderOfflineCrags === "function") renderOfflineCrags(document.getElementById("offline"));
   try {
     const data = await climbid.call("/web/coverage");
     if (!data.has_pack) {

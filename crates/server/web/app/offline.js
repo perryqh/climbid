@@ -1,0 +1,261 @@
+"use strict";
+
+// ---- Offline identify (issue 167) ----
+//
+// For whoever /web/me says (offline_identify), the Coverage page offers each
+// crag ClimbID has reference photos for as a download: its bundle, from
+// /web/offline/crags/{uuid}, holds what identify reads from each reference photo
+// (features, wall, GPS, lines) and no photos. Bundles are kept here in IndexedDB
+// ("climbid-offline"). Identify then loads them into the extraction module's
+// worker (phone.js) and, when a downloaded crag covers where the photo was taken,
+// answers on the phone with the same matcher the server runs: a match uploads
+// nothing. Short of a match it asks the server as before, which also tries
+// walls far from the fix. With no signal it answers from whatever crags it
+// holds, and anything short of a match also waits for the server.
+
+/** An answer from crags this many days old says so. */
+const OFFLINE_STALE_DAYS = 14;
+
+const offline = {
+  db: null,
+  /** Whether the worker holds every stored bundle (this visit). */
+  loaded: null,
+
+  /** Whether this account may download crags, in this browser. */
+  allowed() {
+    const w = climbid.who;
+    return !!(w && w.offline_identify && typeof indexedDB !== "undefined");
+  },
+
+  async open() {
+    if (this.db) return this.db;
+    try {
+      this.db = await new Promise((ok, fail) => {
+        const r = indexedDB.open("climbid-offline", 1);
+        r.onupgradeneeded = () => r.result.createObjectStore("crags", { keyPath: "crag_uuid" });
+        r.onsuccess = () => {
+          r.result.onversionchange = () => { r.result.close(); this.db = null; };
+          ok(r.result);
+        };
+        r.onerror = () => fail(r.error);
+        r.onblocked = () => fail(new Error("blocked"));
+      });
+    } catch (_) {
+      this.db = null; // private mode: nothing can be downloaded
+    }
+    return this.db;
+  },
+
+  tx(mode, fn) {
+    return new Promise((ok, fail) => {
+      const t = this.db.transaction("crags", mode);
+      const r = fn(t.objectStore("crags"));
+      t.oncomplete = () => ok(r && r.result);
+      t.onerror = () => fail(t.error);
+      t.onabort = () => fail(t.error);
+    });
+  },
+
+  /** The crags downloaded, without their bytes: [{crag_uuid, name, version, built_at, references, bytes_len, at}]. */
+  async list() {
+    if (!(await this.open())) return [];
+    const all = await this.tx("readonly", (s) => s.getAll());
+    return all.map(({ bytes, ...rest }) => rest).sort((a, b) => a.name.localeCompare(b.name));
+  },
+
+  /**
+   * Downloads crag `c` (an entry from /web/offline/crags) and keeps it,
+   * replacing an older copy. Resolves the kept entry.
+   */
+  async download(c) {
+    if (!(await this.open())) throw new Error("This browser can't keep downloads (private mode?).");
+    const r = await fetch(`/web/offline/crags/${encodeURIComponent(c.crag_uuid)}`, { credentials: "same-origin" });
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`;
+      try { msg = (await r.json()).error.message; } catch (_) { /* not JSON */ }
+      const e = new Error(msg);
+      e.status = r.status;
+      throw e;
+    }
+    const bytes = await r.arrayBuffer();
+    const version = (r.headers.get("ETag") || "").replace(/"/g, "") || c.version;
+    const entry = {
+      crag_uuid: c.crag_uuid, name: c.name, version, references: c.references,
+      bytes_len: bytes.byteLength, at: Date.now(), bytes,
+    };
+    await this.tx("readwrite", (s) => s.put(entry));
+    // A worker already holding crags takes the new copy now.
+    if (this.loaded && typeof phone !== "undefined" && phone.ready) {
+      try { await phone.call("offline_add", { bytes: bytes.slice(0) }); } catch (_) { this.loaded = null; }
+    }
+    const { bytes: _, ...rest } = entry;
+    return rest;
+  },
+
+  async remove(uuid) {
+    if (!(await this.open())) return;
+    await this.tx("readwrite", (s) => s.delete(uuid));
+    if (this.loaded && typeof phone !== "undefined" && phone.ready) {
+      try { await phone.call("offline_remove", { crag: uuid }); } catch (_) { this.loaded = null; }
+    }
+  },
+
+  /** Forgets every download (sign-out: the next person may not be allowed them). */
+  async clear() {
+    if (this.db) { this.db.close(); this.db = null; }
+    this.loaded = null;
+    try {
+      await new Promise((ok) => {
+        const r = indexedDB.deleteDatabase("climbid-offline");
+        r.onsuccess = r.onerror = r.onblocked = () => ok();
+      });
+    } catch (_) { /* nothing was kept */ }
+  },
+
+  /**
+   * Loads the module (phone.js) and every downloaded crag into it, once per
+   * visit. Resolves how many crags it holds (0: identify goes to the server).
+   */
+  load() {
+    if (!this.allowed() || typeof phone === "undefined") return Promise.resolve(0);
+    if (!this.loaded) {
+      this.loaded = (async () => {
+        if (!(await this.open())) return 0;
+        const all = await this.tx("readonly", (s) => s.getAll());
+        if (!all.length || !(await phone.load())) return 0;
+        let n = 0;
+        for (const c of all) {
+          try {
+            await phone.call("offline_add", { bytes: c.bytes });
+            n++;
+          } catch (_) {
+            // From an older format, or damaged: drop it; Coverage offers it again.
+            await this.tx("readwrite", (s) => s.delete(c.crag_uuid));
+          }
+        }
+        return n;
+      })().catch(() => 0);
+    }
+    return this.loaded;
+  },
+
+  /**
+   * Identifies `features` (XFD1 bytes from phone.extract) on the phone, when
+   * that's the thing to do: a downloaded crag covers `item`'s location, or
+   * `noSignal` and some crag is held. Resolves the answer, shaped like the
+   * server's (with on_phone), or null to ask the server.
+   */
+  async answer(features, item, noSignal) {
+    if (!features || !(await this.load())) return null;
+    const at = { lat: item.lat, lng: item.lng, accuracy_m: item.accuracy_m };
+    try {
+      if (!noSignal) {
+        if (at.lat == null || at.lng == null) return null;
+        const { covers } = await phone.call("offline_covers", at);
+        if (!covers) return null;
+      }
+      const r = await phone.call("offline_identify", { features: features.slice(0).buffer, ...at });
+      return JSON.parse(r.answer);
+    } catch (_) {
+      return null; // the server, then, as before
+    }
+  },
+};
+
+/** Days since the oldest crag an on-phone answer used was built, or 0. */
+function offlineAge(resp) {
+  const times = (resp.crags || []).map((c) => Date.parse(c.built_at)).filter((t) => !Number.isNaN(t));
+  if (!times.length) return 0;
+  return Math.floor((Date.now() - Math.min(...times)) / 86400000);
+}
+
+/** What an on-phone answer adds to the status line. */
+function offlineNote(resp) {
+  if (!resp || !resp.on_phone) return "";
+  const age = offlineAge(resp);
+  return age >= OFFLINE_STALE_DAYS
+    ? ` Answered on your phone from a download ${age} days old: update it on Coverage when you have signal.`
+    : " Answered on your phone.";
+}
+
+// ---- The Coverage page's "Offline crags" section ----
+
+function offlineSize(bytes) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/**
+ * Fills `box` (a section) with every crag this account may download: its size,
+ * whether it's downloaded and current, and Download / Update / Remove. Crags
+ * downloaded before still show, and can be removed, with no signal.
+ */
+async function renderOfflineCrags(box) {
+  if (!offline.allowed()) { box.hidden = true; return; }
+  box.hidden = false;
+  box.replaceChildren();
+  const h = document.createElement("h2");
+  h.textContent = "Offline crags";
+  const intro = document.createElement("p");
+  intro.className = "muted";
+  intro.textContent = "Download a crag on Wi-Fi and Identify works there with no signal. Your photo then stays on your phone. Downloads hold no photos.";
+  const status = document.createElement("p");
+  status.className = "muted offline-status";
+  status.setAttribute("role", "status");
+  const list = document.createElement("ul");
+  list.className = "offline-crags";
+  box.append(h, intro, list, status);
+
+  const have = new Map((await offline.list()).map((c) => [c.crag_uuid, c]));
+  let server = null;
+  try {
+    server = (await climbid.call("/web/offline/crags")).crags;
+  } catch (e) {
+    status.textContent = e.status ? `Couldn't list crags: ${e.message}` : "No signal: showing what's on this phone.";
+  }
+  const rows = server ? server.slice() : [];
+  for (const c of have.values()) if (!rows.some((r) => r.crag_uuid === c.crag_uuid)) rows.push({ ...c, gone: !!server });
+  if (!rows.length) { status.textContent = status.textContent || "No crags to download yet."; return; }
+
+  for (const c of rows) {
+    const mine = have.get(c.crag_uuid);
+    const li = document.createElement("li");
+    li.className = "offline-crag";
+    li.dataset.crag = c.crag_uuid;
+    const name = document.createElement("strong");
+    name.textContent = c.name;
+    const what = document.createElement("span");
+    what.className = "muted offline-what";
+    const parts = [`${c.references} reference photo${c.references === 1 ? "" : "s"}`, offlineSize(c.bytes || c.bytes_len || 0)];
+    if (mine && c.gone) parts.push("no longer offered");
+    else if (mine && server && mine.version !== c.version) parts.push("update available");
+    else if (mine) parts.push(`downloaded ${new Date(mine.at).toLocaleDateString()}`);
+    what.textContent = ` · ${parts.join(" · ")}`;
+    li.append(name, what, " ");
+    const button = (label, cls, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `link ${cls}`;
+      b.textContent = label;
+      b.addEventListener("click", async () => {
+        for (const x of li.querySelectorAll("button")) x.disabled = true;
+        try {
+          await fn();
+          await renderOfflineCrags(box);
+        } catch (e) {
+          status.textContent = e.status ? `Couldn't download ${c.name}: ${e.message}` : `Couldn't download ${c.name}: no signal.`;
+          for (const x of li.querySelectorAll("button")) x.disabled = false;
+        }
+      });
+      li.append(b, " ");
+    };
+    if (!c.gone && (!mine || (server && mine.version !== c.version))) {
+      button(mine ? "Update" : "Download", mine ? "offline-update" : "offline-download", async () => {
+        status.textContent = `Downloading ${c.name}…`;
+        await offline.download(c);
+        status.textContent = `${c.name} is on your phone.`;
+      });
+    }
+    if (mine) button("Remove", "offline-remove", () => offline.remove(c.crag_uuid));
+    list.append(li);
+  }
+}

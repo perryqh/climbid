@@ -65,6 +65,7 @@ pub(crate) const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
 pub(crate) const PRETEND_JS: &str = include_str!("../web/app/pretend.js");
 pub(crate) const EXTRACT_WORKER_JS: &str = include_str!("../web/app/extract-worker.js");
 pub(crate) const PHONE_JS: &str = include_str!("../web/app/phone.js");
+pub(crate) const OFFLINE_JS: &str = include_str!("../web/app/offline.js");
 pub(crate) const PHOTO_CHECK_JS: &str = include_str!("../web/app/photo-check.js");
 pub(crate) const SW_JS: &str = include_str!("../web/app/sw.js");
 pub(crate) const MANIFEST: &str = include_str!("../web/app/manifest.webmanifest");
@@ -202,6 +203,10 @@ pub fn routes() -> Router<Arc<Server>> {
         .route(
             "/web/phone.js",
             get(|s| asset(s, "text/javascript", PHONE_JS)),
+        )
+        .route(
+            "/web/offline.js",
+            get(|s| asset(s, "text/javascript", OFFLINE_JS)),
         )
         .route(
             "/web/photo-check.js",
@@ -599,11 +604,14 @@ impl MeOut {
             ),
             _ => None,
         };
-        let module = st.extract.filter(|_| st.phone_features_for(w.role));
+        let phone_features = st.phone_features_for(w.role);
+        let offline_identify = st.offline_identify_for(w.role);
+        // The module reads features for both.
+        let module = st.extract.filter(|_| phone_features || offline_identify);
         Self {
             editor: w.can_edit(),
-            phone_features: module.is_some(),
-            offline_identify: st.offline_identify_for(w.role),
+            phone_features,
+            offline_identify,
             extract_js: module.map(|m| m.js_path()),
             extract_wasm: module.map(|m| m.wasm_path()),
             role: w.role,
