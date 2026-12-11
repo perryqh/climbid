@@ -25,6 +25,7 @@ testing = []
 
 [dev-dependencies]
 climbid-engine-topo = { path = "../topo", features = ["testing"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

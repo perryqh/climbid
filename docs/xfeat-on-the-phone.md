@@ -91,6 +91,27 @@ either way. The Pixel was faster than this machine. A mid-range Android phone wi
 cores could be 2 to 3 times slower than the Pixel, which would put it at about 1.2 to 1.7 s,
 right at the target. That is the number still needed.
 
+## Checking accuracy with features read on the phone
+
+`eval-identify --phone-features DIR` runs every query twice: with the server's own
+extraction from the photo, and with the features the identify page would have uploaded.
+The report's **Features read on the phone** section says how many answers stayed the
+same and lists each one that didn't. The features come from headless Chromium running
+identify.js's own `shrink()` and the browser build, so they are read from the same
+canvas pixels a phone reads them from:
+
+```sh
+scripts/build_extract_wasm.sh
+node crates/extract-wasm/bench/browser_extract.cjs target/extract-wasm/web/pkg \
+  target/phone-features <every query photo: the references, labelled and negative photos>
+cargo run --release -p climbid-engine-matcher --bin climbid-matcher -- eval-identify \
+  <photos> --annotations climbid.db --labels labels.json --negatives <negatives> \
+  --phone-features target/phone-features --out eval-phone
+```
+
+The eval photos are private, so this runs where they are, not in CI. CI runs the
+feature reader on synthetic photos so it keeps working.
+
 ## Measuring on a phone
 
 On the Mac, with the phone on the same Wi-Fi:

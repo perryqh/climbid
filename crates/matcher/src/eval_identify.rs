@@ -15,6 +15,12 @@
 //!
 //! Every query runs the real `identify`, GPS prior and fall-back to every reference
 //! included, so a negative is compared with each reference before it can be turned down.
+//!
+//! With `phone_features` (issue 151), each query also runs a second time with the
+//! features a phone would have uploaded instead of the photo: `<sha256>.xfd` files
+//! (`climbid_engine_extract::wire` bytes) that `crates/extract-wasm/bench/browser_extract.cjs`
+//! writes by running the browser build as the identify page does. The report then
+//! lists every query whose answer changed.
 
 use crate::identify::{Identification, Index, Verdict, identify};
 use crate::matcher::Extracted;
@@ -75,9 +81,43 @@ pub struct QueryResult {
     pub verdict: Verdict,
     pub outcome: Outcome,
     pub identification: Identification,
+    /// The same query with features read on the phone, when asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<PhoneResult>,
+}
+
+/// One query identified from the features a phone extracted.
+#[derive(Debug, Clone, Serialize)]
+pub struct PhoneResult {
+    pub verdict: Verdict,
+    pub outcome: Outcome,
+    /// The best candidate's photo-wide inliers (0 for none), beside the server's.
+    pub inliers: usize,
+}
+
+/// The features a phone extracted from the photo whose SHA-256 is `sha256`, from
+/// `dir/<sha256>.xfd`.
+pub fn phone_features(dir: &Path, sha256: &str) -> Result<Extracted> {
+    let file = dir.join(format!("{sha256}.xfd"));
+    let bytes = std::fs::read(&file).with_context(|| {
+        format!(
+            "reading {} (run crates/extract-wasm/bench/browser_extract.cjs on every query photo)",
+            file.display()
+        )
+    })?;
+    let f = climbid_engine_extract::wire::decode(&bytes)
+        .with_context(|| format!("decoding {}", file.display()))?;
+    Ok(Extracted::from_wire(f))
 }
 
 impl QueryResult {
+    /// Whether features read on the phone gave another answer than the server's own.
+    pub fn phone_differs(&self) -> bool {
+        self.phone
+            .as_ref()
+            .is_some_and(|p| p.verdict != self.verdict)
+    }
+
     pub fn positive(&self) -> bool {
         !self.expect.is_empty()
     }
@@ -90,6 +130,8 @@ pub struct Report {
 }
 
 /// Runs every query. `negatives` is a folder of JPEGs that show no reference rock.
+/// `phone`: a folder of features read on the phone, to run each query with too.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     index: &Index,
     photos: &Path,
@@ -98,6 +140,7 @@ pub fn run(
     cache: &Path,
     radius_m: f64,
     p: &Params,
+    phone: Option<&Path>,
 ) -> Result<Report> {
     let folder = Folder::open(photos)?;
     let climbs: BTreeMap<&str, BTreeSet<&str>> = index
@@ -127,7 +170,24 @@ pub fn run(
         let identification = identify(index, &query, facts.gps, &exclude, radius_m, p);
         let verdict = identification.verdict.clone();
         let outcome = outcome(&verdict, &expect);
-        eprintln!("  {id} ({source:?}): {outcome:?}");
+        let phone = match phone {
+            Some(dir) => {
+                let q = phone_features(dir, &facts.sha256)?;
+                let i = identify(index, &q, facts.gps, &exclude, radius_m, p);
+                Some(PhoneResult {
+                    outcome: self::outcome(&i.verdict, &expect),
+                    inliers: i.candidates.first().map_or(0, |c| c.inliers),
+                    verdict: i.verdict,
+                })
+            }
+            None => None,
+        };
+        let same = match &phone {
+            Some(ph) if ph.verdict == verdict => ", same on the phone",
+            Some(_) => ", DIFFERENT on the phone",
+            None => "",
+        };
+        eprintln!("  {id} ({source:?}): {outcome:?}{same}");
         results.push(QueryResult {
             query: id.to_string(),
             source,
@@ -135,6 +195,7 @@ pub fn run(
             verdict,
             outcome,
             identification,
+            phone,
         });
         Ok(())
     };
@@ -358,6 +419,7 @@ pub fn markdown(report: &Report) -> String {
         Params::default().min_spread,
         Params::default().min_ratio,
     );
+    s += &phone_section(report);
     s += "\n## Inliers alone\n\n";
     s += "What answering on the best reference's photo-wide inlier count alone would do (the rule before this report: 40).\n\n";
     s += "| Min inliers | Positives answered | Precision on positives | Negatives answered |\n";
@@ -417,6 +479,49 @@ pub fn markdown(report: &Report) -> String {
     s
 }
 
+/// "Features read on the phone": how many answers stayed the same, and each one
+/// that didn't. Empty when the run had no phone features.
+pub fn phone_section(report: &Report) -> String {
+    let checked: Vec<&QueryResult> = report
+        .results
+        .iter()
+        .filter(|r| r.phone.is_some())
+        .collect();
+    if checked.is_empty() {
+        return String::new();
+    }
+    let differ: Vec<&QueryResult> = checked
+        .iter()
+        .copied()
+        .filter(|r| r.phone_differs())
+        .collect();
+    let mut s = String::from("\n## Features read on the phone\n\n");
+    let _ = writeln!(
+        s,
+        "Each query again with the features the identify page reads in the browser and uploads instead of the photo. **{} of {}** gave the same answer as the server's own extraction.",
+        checked.len() - differ.len(),
+        checked.len()
+    );
+    if differ.is_empty() {
+        return s;
+    }
+    s += "\n| Query | Source | Server | Inliers | Phone | Inliers |\n| --- | --- | --- | --- | --- | --- |\n";
+    for r in differ {
+        let ph = r.phone.as_ref().expect("checked");
+        let _ = writeln!(
+            s,
+            "| {} | {} | {:?} | {} | {:?} | {} |",
+            short(&r.query),
+            source_name(r.source),
+            r.outcome,
+            r.identification.candidates.first().map_or(0, |c| c.inliers),
+            ph.outcome,
+            ph.inliers,
+        );
+    }
+    s
+}
+
 /// Pairs (query, reference) where the reference doesn't show the query's rock: how
 /// many, and the most inliers, spread and inlier ratio any of them reached. Ratios
 /// only count from 50 tentative matches up, where they mean something.
@@ -452,5 +557,99 @@ fn short(id: &str) -> String {
     match (id.split('-').next(), id.rsplit('_').next()) {
         (Some(a), Some(b)) if id.contains('_') && a.len() == 8 => format!("{a}_{b}"),
         _ => id.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(query: &str, verdict: Verdict, phone: Option<Verdict>) -> QueryResult {
+        let expect = vec!["wall".to_string()];
+        QueryResult {
+            query: query.into(),
+            source: Source::HeldOut,
+            outcome: outcome(&verdict, &expect),
+            phone: phone.map(|v| PhoneResult {
+                outcome: outcome(&v, &expect),
+                inliers: 7,
+                verdict: v,
+            }),
+            identification: Identification {
+                gps: None,
+                candidates: vec![],
+                out_of_range: 0,
+                fell_back: false,
+                verdict: verdict.clone(),
+                lines: vec![],
+            },
+            expect,
+            verdict,
+        }
+    }
+
+    fn matched() -> Verdict {
+        Verdict::Match {
+            reference: "wall".into(),
+        }
+    }
+
+    #[test]
+    fn no_phone_features_means_no_section() {
+        let report = Report {
+            references: 1,
+            results: vec![result("a", matched(), None)],
+        };
+        assert_eq!(phone_section(&report), "");
+        assert!(!report.results[0].phone_differs());
+        assert!(!markdown(&report).contains("read on the phone"));
+    }
+
+    #[test]
+    fn the_section_counts_the_same_answers_and_lists_the_rest() {
+        let report = Report {
+            references: 1,
+            results: vec![
+                result("same-match", matched(), Some(matched())),
+                result("same-none", Verdict::NoMatch, Some(Verdict::NoMatch)),
+                result("changed", matched(), Some(Verdict::NoMatch)),
+            ],
+        };
+        let s = phone_section(&report);
+        assert!(s.contains("**2 of 3** gave the same answer"), "{s}");
+        assert!(
+            s.contains("| changed | reference, held out | Right | 0 | Declined | 7 |"),
+            "{s}"
+        );
+        assert!(!s.contains("same-match"), "{s}");
+        assert!(markdown(&report).contains("## Features read on the phone"));
+    }
+
+    #[test]
+    fn all_the_same_lists_nothing() {
+        let report = Report {
+            references: 1,
+            results: vec![result("a", matched(), Some(matched()))],
+        };
+        let s = phone_section(&report);
+        assert!(s.contains("**1 of 1**"), "{s}");
+        assert!(!s.contains("| Query |"), "{s}");
+    }
+
+    #[test]
+    fn phone_features_are_read_by_the_photos_hash_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = |sha: &str| format!("{:#}", phone_features(dir.path(), sha).err().unwrap());
+        let missing = err("abc");
+        assert!(
+            missing.contains("abc.xfd") && missing.contains("browser_extract.cjs"),
+            "{missing}"
+        );
+        std::fs::write(dir.path().join("bad.xfd"), b"nope").unwrap();
+        assert!(err("bad").contains("decoding"));
+        let empty = climbid_engine_extract::wire::encode(320, 240, 320, 240, &[]).unwrap();
+        std::fs::write(dir.path().join("ok.xfd"), empty).unwrap();
+        let x = phone_features(dir.path(), "ok").unwrap();
+        assert_eq!(x.len(), 0);
     }
 }

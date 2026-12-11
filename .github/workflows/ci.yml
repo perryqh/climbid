@@ -93,6 +93,13 @@ jobs:
           npx playwright install --with-deps chromium
       - name: The identify page reads features with the real module
         run: node crates/server/web/tests/extract_real.cjs target/extract-wasm/web/pkg
+      # The tool eval-identify --phone-features reads its features from.
+      - name: Features read as the identify page reads them, for the eval
+        run: |
+          dir=$(mktemp -d)
+          target/release/examples/wasm_parity write "$dir"
+          node crates/extract-wasm/bench/browser_extract.cjs target/extract-wasm/web/pkg "$dir/phone" "$dir"/*.jpg
+          test "$(ls "$dir/phone"/*.xfd | wc -l)" = "$(ls "$dir"/*.jpg | wc -l)"
 
   # Known vulnerabilities (RustSec), licenses, and crate sources (deny.toml).
   dependencies:
