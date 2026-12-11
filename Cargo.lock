@@ -463,6 +463,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "climbid-engine-extract",
  "climbid-engine-matcher",
  "climbid-engine-server",
  "climbid-engine-store",

@@ -217,6 +217,10 @@ pub struct ServeArgs {
     /// server refuses so test photos can't join the real reference set.
     #[arg(long)]
     pub staging: bool,
+    /// Who the identify page extracts photo features for on the phone, sending
+    /// those instead of the photo: off, super-admins or everyone.
+    #[arg(long, value_enum, default_value_t = PhoneFeatures::Off)]
+    pub phone_features: PhoneFeatures,
     /// Days a sign-in session may go unused before it ends.
     #[arg(long, default_value_t = accounts::SESSION_MAX_IDLE.as_secs() / 86_400,
           value_parser = clap::value_parser!(u64).range(1..=3650))]
@@ -263,4 +267,22 @@ pub struct DeskArgs {
     pub host: String,
     #[arg(long, default_value_t = 8787)]
     pub port: u16,
+}
+
+/// `--phone-features`: [`climbid_engine_server::serve::PhoneFeatures`] on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum PhoneFeatures {
+    Off,
+    SuperAdmins,
+    Everyone,
+}
+
+impl From<PhoneFeatures> for climbid_engine_server::serve::PhoneFeatures {
+    fn from(p: PhoneFeatures) -> Self {
+        match p {
+            PhoneFeatures::Off => Self::Off,
+            PhoneFeatures::SuperAdmins => Self::SuperAdmins,
+            PhoneFeatures::Everyone => Self::Everyone,
+        }
+    }
 }

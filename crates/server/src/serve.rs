@@ -18,6 +18,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use climbid_engine_extract::wire;
 use climbid_engine_matcher::identify::{Candidate, Identification, Index, identify};
 use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_matcher::transfer::{Params, Tier};
@@ -116,6 +117,34 @@ pub struct Server {
     /// A staging copy (`--staging`): the web app says so, and Field Mode may
     /// send photos taken at a pretend location, which the real server refuses.
     pub(crate) staging: bool,
+    /// Who the web page lets extract features on the phone and send those
+    /// instead of the photo (issue 151). The API takes features from any key.
+    pub(crate) phone_features: PhoneFeatures,
+}
+
+/// Who the web identify page extracts features for on the phone, instead of
+/// uploading the photo: a flag, so it can go to super admins first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PhoneFeatures {
+    /// Everyone uploads the photo, as before.
+    #[default]
+    Off,
+    /// Super admins only, to try it out.
+    SuperAdmins,
+    /// Every climber.
+    Everyone,
+}
+
+impl PhoneFeatures {
+    /// Whether someone with `role` extracts on the phone.
+    #[must_use]
+    pub fn allows(self, role: climbid_engine_store::accounts::Role) -> bool {
+        match self {
+            Self::Off => false,
+            Self::SuperAdmins => role == climbid_engine_store::accounts::Role::SuperAdmin,
+            Self::Everyone => true,
+        }
+    }
 }
 
 /// Burst a key may spend at once before the hourly rate applies.
@@ -187,6 +216,7 @@ impl Server {
             metrics: Arc::new(climbid_engine_store::metrics::Metrics::memory()),
             pack_updates: None,
             staging: false,
+            phone_features: PhoneFeatures::Off,
             misses: crate::kept::Misses::default(),
         })
     }
@@ -358,6 +388,12 @@ impl Server {
     }
 
     /// Marks this server as a staging copy (see [`Server::staging`]).
+    #[must_use]
+    pub fn with_phone_features(mut self, who: PhoneFeatures) -> Self {
+        self.phone_features = who;
+        self
+    }
+
     #[must_use]
     pub fn with_staging(mut self, staging: bool) -> Self {
         self.staging = staging;
@@ -1013,6 +1049,18 @@ impl ApiError {
             retry_after: None,
         }
     }
+    pub(crate) fn features_too_large() -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "too_large",
+            message: format!(
+                "features must be at most {} bytes ({} features)",
+                wire::MAX_LEN,
+                climbid_engine_extract::xfeat::TOP_K
+            ),
+            retry_after: None,
+        }
+    }
     pub(crate) fn busy() -> Self {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
@@ -1101,6 +1149,13 @@ impl IntoResponse for ApiError {
 #[derive(Debug, Default)]
 pub(crate) struct Form {
     pub(crate) photo: Option<Vec<u8>>,
+    /// Features the phone extracted itself (`XFD1` wire bytes), sent instead
+    /// of the photo (contract 2.3).
+    pub(crate) features: Option<Vec<u8>>,
+    /// With `features`: the SHA-256 of the JPEG the phone would send if the
+    /// climber later asks to keep the photo, so the keep can be checked
+    /// against this answer the way a photo upload's is.
+    pub(crate) photo_sha256: Option<[u8; 32]>,
     pub(crate) lat: Option<f64>,
     pub(crate) lng: Option<f64>,
     pub(crate) accuracy_m: Option<f64>,
@@ -1146,9 +1201,23 @@ pub(crate) async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
             f.photo = Some(bytes.to_vec());
             continue;
         }
+        if name == "features" {
+            let bytes = field.bytes().await.map_err(ApiError::multipart)?;
+            if bytes.len() > wire::MAX_LEN {
+                return Err(ApiError::features_too_large());
+            }
+            f.features = Some(bytes.to_vec());
+            continue;
+        }
         if !matches!(
             name.as_str(),
-            "lat" | "lng" | "accuracy_m" | "heading_deg" | "keep_photo" | "request_id"
+            "lat"
+                | "lng"
+                | "accuracy_m"
+                | "heading_deg"
+                | "keep_photo"
+                | "request_id"
+                | "photo_sha256"
         ) {
             continue; // Unknown fields are ignored, so the app can send more later.
         }
@@ -1167,10 +1236,25 @@ pub(crate) async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
             // Only an explicit "true" opts in.
             "keep_photo" => f.keep_photo = text.trim() == "true",
             "request_id" => f.request_id = Some(text.trim().to_string()),
+            "photo_sha256" => f.photo_sha256 = Some(sha256_hex(&text)?),
             _ => unreachable!(),
         }
     }
     Ok(f)
+}
+
+/// 64 hex digits as the 32 bytes of a SHA-256.
+fn sha256_hex(text: &str) -> Result<[u8; 32], ApiError> {
+    let text = text.trim();
+    let bad = || ApiError::bad_request("photo_sha256 must be 64 hex digits");
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(bad());
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| bad())?;
+    }
+    Ok(out)
 }
 
 // ---- Response ----
@@ -1388,22 +1472,24 @@ async fn identify_handler(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let key = st.authorised(&headers).ok_or_else(ApiError::unauthorized)?;
-    identify_as(st, key, mp, false).await
+    identify_as(st, key, mp, false, true).await
 }
 
 /// Runs one identification for an already authorised caller (`key` is its
 /// rate-limit bucket). Shared by the API and the web page. Counts the outcome
 /// and, for an answer, the matching time, for the health page. `offer_keep`:
 /// an answer that finds no wall offers to keep the photo afterwards (the web
-/// page; the key is then the account's).
+/// page; the key is then the account's). `features_ok`: the caller may send
+/// features instead of the photo (see [`PhoneFeatures`]).
 pub(crate) async fn identify_as(
     st: Arc<Server>,
     key: [u8; 32],
     mp: Result<Multipart, MultipartRejection>,
     offer_keep: bool,
+    features_ok: bool,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let metrics = st.metrics.clone();
-    match identify_timed(st, key, mp, offer_keep).await {
+    match identify_timed(st, key, mp, offer_keep, features_ok).await {
         Ok((out, took)) => {
             metrics.record(
                 climbid_engine_store::metrics::Outcome::of_status(out.status),
@@ -1425,6 +1511,7 @@ async fn identify_timed(
     key: [u8; 32],
     mp: Result<Multipart, MultipartRejection>,
     offer_keep: bool,
+    features_ok: bool,
 ) -> Result<(Json<IdentifyResponse>, std::time::Duration), ApiError> {
     st.take(key, Instant::now())
         .map_err(ApiError::rate_limited)?;
@@ -1433,6 +1520,16 @@ async fn identify_timed(
     let _upload = st.upload_permit().await?;
     // Read the upload before taking a slot: a slow phone connection shouldn't hold one.
     let form = read_form(mp).await?;
+    if form.features.is_some() && !features_ok {
+        return Err(ApiError::forbidden(
+            "sending features instead of the photo isn't turned on for this account",
+        ));
+    }
+    let sent = if form.features.is_some() {
+        "features"
+    } else {
+        "photo"
+    };
     let permit = st
         .slots
         .identify(st.slot_wait)
@@ -1454,7 +1551,7 @@ async fn identify_timed(
         out.keep_later_days = Some(st.retention.keep_days);
     }
     eprintln!(
-        "identify {rid}: {} climbs={} kept={} {} ms",
+        "identify {rid}: {} from={sent} climbs={} kept={} {} ms",
         out.status,
         out.climbs.len(),
         out.photo_kept,
@@ -1475,19 +1572,13 @@ fn run(
     offer_keep: bool,
 ) -> Result<(IdentifyResponse, Option<crate::kept::Miss>), ApiError> {
     let gps = form.gps()?;
-    let photo = form
-        .photo
-        .as_deref()
-        .ok_or_else(|| ApiError::bad_request("no photo part"))?;
-    if !photo.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Err(ApiError::bad_request("the photo must be a JPEG"));
-    }
-    let facts = PhotoFacts::from_bytes(photo)
-        .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
-    check_pixels(facts.raw_width, facts.raw_height)
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let query = Extracted::from_bytes(photo)
-        .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+    let Sent {
+        query,
+        image,
+        exif_gps,
+        photo,
+        fingerprint,
+    } = Sent::of(&form)?;
     let features = query.len();
     let deleted = st.changes.deleted();
     let skip: Vec<&str> = deleted.iter().map(String::as_str).collect();
@@ -1498,7 +1589,7 @@ fn run(
     let id = identify(
         &index,
         &query,
-        gps.or(facts.gps),
+        gps.or(exif_gps),
         &skip,
         st.radius_m,
         &st.params,
@@ -1514,16 +1605,13 @@ fn run(
         status,
         !suggestions.is_empty(),
         features,
-        gps.or(facts.gps),
+        gps.or(exif_gps),
         form.accuracy_m,
     );
     let mut resp = IdentifyResponse {
         request_id,
         status,
-        image: ImageSize {
-            width: facts.width,
-            height: facts.height,
-        },
+        image,
         area_uuid,
         area_name: None,
         climbs,
@@ -1537,6 +1625,7 @@ fn run(
         enrich(&mut resp, &pack);
     }
     if form.keep_photo
+        && let Some(photo) = photo
         && let Some(dir) = &st.keep_dir
         // Nearly out of disk: answer as usual, but don't keep the photo.
         && st.storage.room(dir)
@@ -1547,8 +1636,75 @@ fn run(
         }
     }
     let miss = (offer_keep && st.keep_dir.is_some() && !resp.photo_kept && resp.status != "match")
-        .then(|| crate::kept::Miss::of(photo, &resp));
+        .then_some(fingerprint)
+        .flatten()
+        .map(|sha| crate::kept::Miss::of(sha, &resp));
     Ok((resp, miss))
+}
+
+/// What one request is matched with, from its photo or from the features the
+/// phone extracted (exactly one of the two).
+struct Sent<'a> {
+    query: Extracted,
+    /// The upright size lines are fractions of: the photo's, or the working
+    /// image's the features came from (the same shape, so the same fractions).
+    image: ImageSize,
+    /// The photo's own location, when it has one. Features carry none.
+    exif_gps: Option<[f64; 2]>,
+    /// The photo, which is kept only on opt-in. None for features.
+    photo: Option<&'a [u8]>,
+    /// What a later "keep this photo" must send: the photo's SHA-256, or the one
+    /// the phone sent with its features. None: no keep can follow.
+    fingerprint: Option<[u8; 32]>,
+}
+
+impl<'a> Sent<'a> {
+    fn of(form: &'a Form) -> Result<Self, ApiError> {
+        match (form.photo.as_deref(), form.features.as_deref()) {
+            (Some(_), Some(_)) => Err(ApiError::bad_request(
+                "send a photo or its features, not both",
+            )),
+            (None, None) => Err(ApiError::bad_request("no photo part")),
+            (Some(photo), None) => Self::photo(photo),
+            (None, Some(bytes)) => {
+                let f = wire::decode(bytes).map_err(|e| {
+                    ApiError::bad_request(format!("the features are malformed: {e:#}"))
+                })?;
+                Ok(Self {
+                    image: ImageSize {
+                        width: f.width,
+                        height: f.height,
+                    },
+                    query: Extracted::from_wire(f),
+                    exif_gps: None,
+                    photo: None,
+                    fingerprint: form.photo_sha256,
+                })
+            }
+        }
+    }
+
+    fn photo(photo: &'a [u8]) -> Result<Self, ApiError> {
+        if !photo.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            return Err(ApiError::bad_request("the photo must be a JPEG"));
+        }
+        let facts = PhotoFacts::from_bytes(photo)
+            .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+        check_pixels(facts.raw_width, facts.raw_height)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let query = Extracted::from_bytes(photo)
+            .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
+        Ok(Self {
+            query,
+            image: ImageSize {
+                width: facts.width,
+                height: facts.height,
+            },
+            exif_gps: facts.gps,
+            photo: Some(photo),
+            fingerprint: Some(Sha256::digest(photo).into()),
+        })
+    }
 }
 
 /// Writes an opted-in photo and its consent record: `<id>.jpg` and `<id>.json`.

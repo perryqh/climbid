@@ -49,6 +49,38 @@ pub fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
 
 /// A multipart body with the given text fields and, if any, the photo.
 pub fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
+    let parts: Vec<Part> = photo.map(Part::photo).into_iter().collect();
+    form_with(&parts, fields)
+}
+
+/// A file part of a multipart body.
+pub struct Part<'a> {
+    pub name: &'a str,
+    pub content_type: &'a str,
+    pub bytes: &'a [u8],
+}
+
+impl<'a> Part<'a> {
+    pub fn photo(bytes: &'a [u8]) -> Self {
+        Self {
+            name: "photo",
+            content_type: "image/jpeg",
+            bytes,
+        }
+    }
+
+    /// Features the phone extracted (`XFD1` bytes), sent instead of the photo.
+    pub fn features(bytes: &'a [u8]) -> Self {
+        Self {
+            name: "features",
+            content_type: "application/octet-stream",
+            bytes,
+        }
+    }
+}
+
+/// A multipart body with the given text fields, then the file parts.
+pub fn form_with(parts: &[Part], fields: &[(&str, &str)]) -> (String, Vec<u8>) {
     let b = "XBOUNDARYX";
     let mut body = Vec::new();
     for (k, v) in fields {
@@ -57,13 +89,37 @@ pub fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) 
                 .as_bytes(),
         );
     }
-    if let Some(p) = photo {
-        body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"p.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
-        body.extend(p);
+    for p in parts {
+        body.extend(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"p\"\r\nContent-Type: {}\r\n\r\n",
+                p.name, p.content_type
+            )
+            .as_bytes(),
+        );
+        body.extend(p.bytes);
         body.extend(b"\r\n");
     }
     body.extend(format!("--{b}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={b}"), body)
+}
+
+/// The features a phone would extract from [`jpeg`]`(seed)`, as `XFD1` bytes:
+/// the same extraction the browser build runs.
+pub fn features(seed: u64) -> Vec<u8> {
+    climbid_engine_extract::extract_photo(&jpeg(seed), 100_000_000).unwrap()
+}
+
+/// SHA-256 of `bytes`, as the 64 hex digits a `photo_sha256` field carries.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 /// The pinned contract, with `$ref` pointing at one of its schemas.

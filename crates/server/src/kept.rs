@@ -67,9 +67,10 @@ pub struct Miss {
 }
 
 impl Miss {
-    pub(crate) fn of(photo: &[u8], resp: &IdentifyResponse) -> Self {
+    /// `photo_sha`: the SHA-256 of the photo a keep must send (see `serve::Sent`).
+    pub(crate) fn of(photo_sha: [u8; 32], resp: &IdentifyResponse) -> Self {
         Self {
-            photo_sha: Sha256::digest(photo).into(),
+            photo_sha,
             status: resp.status,
             suggestions: resp
                 .suggestions

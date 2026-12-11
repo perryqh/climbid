@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 2.2.0
+  version: 2.3.0
   description: |
     Authentication: a static API key, sent as `Authorization: Bearer <key>`.
     The API serves scripts and the accuracy eval; climbers identify through the
@@ -12,6 +12,11 @@ info:
     A client uploads a photo of a wall or boulder with its GPS fix. The service
     answers with the climbs it recognises on the photo and a line for each one,
     in coordinates of the photo it sent.
+
+    Since 2.3.0 a client may instead extract the photo's features itself (the
+    same XFeat extraction the service runs, built for the browser) and send
+    those in a `features` part, so the photo never leaves the phone unless the
+    climber opts in to sharing it.
 
     Coordinates: every point is `[x, y]` as fractions (0 to 1) of the photo as
     shown upright, that is after its EXIF orientation is applied, origin top left.
@@ -35,7 +40,10 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [photo]
+              description: Send exactly one of `photo` and `features`.
+              oneOf:
+                - required: [photo]
+                - required: [features]
               properties:
                 photo:
                   type: string
@@ -44,6 +52,28 @@ paths:
                     The photo as a JPEG, at most 15 MB. Send the camera's file as is,
                     or downscaled to no less than 1600 px on the long side. Keep the
                     EXIF orientation tag (or rotate the pixels upright before sending).
+                features:
+                  type: string
+                  format: binary
+                  maxLength: 311312
+                  description: |
+                    Added in 2.3.0. The photo's features instead of the photo, as
+                    `XFD1` bytes (`crates/extract/src/wire.rs`): a 16-byte header
+                    (magic `XFD1`, working width and height, input width and height,
+                    feature count), then 76 bytes a feature (`u16` x and y, `f32` score,
+                    `f32` descriptor scale, 64 `i8` values), best score first, at most
+                    4,096 features. Extract from the photo upright at the working size
+                    (1600 px on the long side). Malformed bytes are refused with 400.
+                    Features carry no location, so send `lat`/`lng` when known. A
+                    request with features keeps nothing: `keep_photo` is ignored.
+                photo_sha256:
+                  type: string
+                  pattern: "^[0-9a-fA-F]{64}$"
+                  description: |
+                    Added in 2.3.0, with `features` only. SHA-256 of the JPEG the
+                    client would send if the climber later chooses to share the
+                    photo. The web app uses it to offer keeping the photo after a
+                    miss; the API ignores it otherwise.
                 lat:
                   type: number
                   minimum: -90
@@ -72,6 +102,8 @@ paths:
             encoding:
               photo:
                 contentType: image/jpeg
+              features:
+                contentType: application/octet-stream
       responses:
         "200":
           description: |
@@ -129,7 +161,7 @@ paths:
                     retake: step_back
                     photo_kept: false
         "400":
-          description: "Malformed request: no `photo` part, a photo that is not a readable JPEG, `lat` without `lng`, or a value out of range."
+          description: "Malformed request: neither a `photo` nor a `features` part or both, a photo that is not a readable JPEG, malformed features, `lat` without `lng`, or a value out of range."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -139,7 +171,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "413":
-          description: The request is larger than 16 MB.
+          description: The request is larger than 16 MB, or `features` is longer than 4,096 features (311,312 bytes).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -196,7 +228,7 @@ components:
             walls the photo might show (the "not sure" case). No lines are drawn for them.
         image:
           type: object
-          description: Upright size in pixels of the photo as received. Points are fractions of this.
+          description: Upright size in pixels of the photo as received, or for `features` the working size they were extracted at (the same shape). Points are fractions of this.
           required: [width, height]
           properties:
             width: { type: integer }
