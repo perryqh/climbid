@@ -12,8 +12,12 @@ const MAX_ORIGINAL = 15 * 1024 * 1024;
 // Mean brightness (0 to 255) below which a photo is too dark to match.
 const TOO_DARK = 35;
 
-/** The photo upright (browsers apply EXIF orientation), at most MAX_EDGE on its long side. */
-async function shrink(file) {
+/**
+ * The photo upright (browsers apply EXIF orientation), at most MAX_EDGE on its
+ * long side: {blob}, a JPEG, and with `pixels`, also {image}, its ImageData,
+ * for reading features on the phone.
+ */
+async function shrink(file, pixels) {
   const bmp = await createImageBitmap(file);
   const scale = Math.min(1, MAX_EDGE / Math.max(bmp.width, bmp.height));
   const canvas = document.createElement("canvas");
@@ -24,7 +28,120 @@ async function shrink(file) {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
   bmp.close();
-  return new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error("toBlob"))), "image/jpeg", QUALITY));
+  const image = pixels ? ctx.getImageData(0, 0, canvas.width, canvas.height) : null;
+  const blob = await new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error("toBlob"))), "image/jpeg", QUALITY));
+  return { blob, image };
+}
+
+// ---- Features read on the phone (issue 151) ----
+//
+// For whoever /web/me says (phone_features), the page reads the photo's
+// features itself with the same extraction the server runs, built for the
+// browser, and uploads those (about 300 KB) instead of the photo. The photo
+// stays on the phone unless the climber chooses to keep it, report it or
+// share it. Anything that goes wrong sends the photo, as before: no module
+// (it didn't load, or this browser has no WebAssembly SIMD), a photo taken
+// before the module is ready, a slow phone, or the server refusing features.
+
+// Longest a photo's features may take. Past this the photo goes instead, and
+// this visit stops trying: a phone that slow is better off sending photos.
+const EXTRACT_BUDGET_MS = 3000;
+// A tiny module that only validates where WebAssembly SIMD is supported
+// (tract needs it), from wasm-feature-detect.
+const SIMD_TEST = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
+
+const phone = {
+  worker: null,
+  loading: null,
+  ready: false,
+  /** Why it's off for the rest of this visit, once it is, and the error if any: shown nowhere, read by tests. */
+  off: null,
+  error: null,
+  calls: new Map(),
+  seq: 0,
+
+  /** Whether this account, in this browser, reads features on the phone. */
+  wanted() {
+    const w = climbid.who;
+    if (!w || !w.phone_features || !w.extract_js || !w.extract_wasm || this.off) return false;
+    let simd = false;
+    try { simd = typeof Worker !== "undefined" && typeof WebAssembly === "object" && WebAssembly.validate(SIMD_TEST); } catch (_) { /* no WebAssembly */ }
+    if (!simd) { this.off = "no_simd"; return false; }
+    return true;
+  },
+
+  call(op, data, transfer) {
+    return new Promise((ok, fail) => {
+      const id = ++this.seq;
+      this.calls.set(id, { ok, fail });
+      this.worker.postMessage({ id, op, ...data }, transfer || []);
+    });
+  },
+
+  /** Starts the worker and loads the module, once. Resolves whether it's ready. */
+  load() {
+    if (!this.wanted()) return Promise.resolve(false);
+    if (!this.loading) {
+      this.worker = new Worker("/web/extract-worker.js");
+      this.worker.onmessage = (e) => {
+        const c = this.calls.get(e.data.id);
+        if (!c) return;
+        this.calls.delete(e.data.id);
+        if (e.data.ok) c.ok(e.data); else c.fail(new Error(e.data.error));
+      };
+      this.worker.onerror = () => this.stop("worker_failed");
+      const w = climbid.who;
+      this.loading = this.call("load", { js: w.extract_js, wasm: w.extract_wasm })
+        .then(() => { this.ready = true; return true; }, (e) => { this.error = e.message; this.stop("load_failed"); return false; });
+    }
+    return this.loading;
+  },
+
+  /** Loads the module and readies the network for upright and sideways photos. */
+  warm() {
+    this.load().then((ok) => {
+      if (!ok) return;
+      for (const [width, height] of [[1200, 1600], [1600, 1200]]) this.call("warm", { width, height }).catch(() => {});
+    });
+  },
+
+  /** Turns it off for this visit, ending the worker and anything it was doing. */
+  stop(reason) {
+    this.off = this.off || reason;
+    if (this.worker) this.worker.terminate();
+    this.worker = null;
+    this.ready = false;
+    for (const c of this.calls.values()) c.fail(new Error(reason));
+    this.calls.clear();
+  },
+
+  /**
+   * The features of `image` (ImageData) as XFD1 bytes, with how long they took:
+   * {bytes, ms}. Null to send the photo instead.
+   */
+  async extract(image) {
+    if (!this.wanted()) return null;
+    if (!this.ready) { this.load(); return null; } // not this photo: it would wait for the download
+    const started = performance.now();
+    let timer;
+    const late = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error("slow")), EXTRACT_BUDGET_MS); });
+    try {
+      const msg = { width: image.width, height: image.height, pixels: image.data.buffer };
+      const r = await Promise.race([this.call("extract", msg, [image.data.buffer]), late]);
+      return { bytes: new Uint8Array(r.features), ms: Math.round(performance.now() - started) };
+    } catch (e) {
+      if (e.message === "slow" || !this.worker) this.stop("slow");
+      return null; // one photo it couldn't read: the photo goes, and the next one tries again
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+};
+
+/** SHA-256 of `blob` as hex: what a later "keep this photo" will be checked against. */
+async function sha256Hex(blob) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
+  return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** Mean brightness of the photo, from a 32 x 32 copy. Null if it can't be read. */
@@ -67,13 +184,14 @@ const MESSAGES = {
 async function prepare(file) {
   let small = null;
   try {
-    small = await shrink(file);
+    small = await shrink(file, phone.wanted());
   } catch (_) {
     // An image the browser can't decode; the server will say what's wrong with it.
   }
+  const image = small ? small.image : null;
   const original = file.type === "image/jpeg" && file.size <= MAX_ORIGINAL;
-  if (small && !(original && file.size <= small.size)) return small;
-  return file;
+  if (small && !(original && file.size <= small.blob.size)) return { blob: small.blob, image };
+  return { blob: file, image };
 }
 
 /**
@@ -84,9 +202,11 @@ async function prepare(file) {
  * here because the smaller copy loses its EXIF, and none of ours.
  */
 async function request(file, fromLibrary) {
-  const [blob, own] = await Promise.all([prepare(file), fromLibrary ? exifGps(file) : null]);
+  const [{ blob, image }, own] = await Promise.all([prepare(file), fromLibrary ? exifGps(file) : null]);
   const { fix, heading } = sensors;
   const item = { id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), blob, fromLibrary };
+  // Read on the phone in send(), then dropped: never stored.
+  if (image) item.image = image;
   if (fromLibrary && own) Object.assign(item, { lat: own.lat, lng: own.lng });
   if (!fromLibrary && fix) Object.assign(item, { lat: fix.lat, lng: fix.lng, accuracy_m: fix.accuracy_m });
   // Kept with the answer, so a suggestion or report from it says so (pretend.js).
@@ -311,9 +431,22 @@ const scan = {
 async function send(item) {
   const status = document.getElementById("status");
   const where = item.fromLibrary && item.lat != null ? ", with the photo's own location" : "";
-  status.textContent = `Identifying (${Math.round(item.blob.size / 1024)} KB${where})…`;
   const started = performance.now();
   scan.start(item.blob);
+  if (item.image) {
+    status.textContent = "Reading the rock on your phone…";
+    const image = item.image;
+    delete item.image;
+    const f = await phone.extract(image);
+    if (f) {
+      item.features = new Blob([f.bytes], { type: "application/octet-stream" });
+      item.photo_sha256 = await sha256Hex(item.blob);
+      item.extract_ms = f.ms;
+    }
+  }
+  status.textContent = item.features
+    ? `Identifying (${Math.round(item.features.size / 1024)} KB of features, read on your phone in ${(item.extract_ms / 1000).toFixed(1)} s${where})…`
+    : `Identifying (${Math.round(item.blob.size / 1024)} KB${where})…`;
   let r, light;
   try {
     [r, light] = await Promise.all([sendIdentify(item), brightness(item.blob)]);
@@ -361,13 +494,16 @@ async function startIdentify({ onWaiting } = {}) {
   const fixLine = document.getElementById("fix");
   const pretendAt = typeof pretend === "undefined" ? null : await pretend.setup(climbid.who, "identify");
   sensors.watch((text) => { fixLine.textContent = text; }, pretendAt);
-  document.querySelector("label[for=camera]").addEventListener("click", () => sensors.askCompass());
+  document.querySelector("label[for=camera]").addEventListener("click", () => { sensors.askCompass(); phone.warm(); });
+  // Ready by the time the first photo is taken, usually: cached after the first visit.
+  phone.warm();
   // Auto-shoot: a live view that takes the photo once the phone is steady on rock.
   const auto = document.getElementById("autoshoot");
   if (auto && autoshoot.available()) {
     auto.hidden = false;
     auto.addEventListener("click", () => {
       sensors.askCompass();
+      phone.warm();
       clearAnswer();
       autoshoot.open({
         onShot: (file) => identify(file, false),

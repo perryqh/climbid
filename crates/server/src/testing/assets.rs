@@ -16,6 +16,7 @@ pub const SHARE_JS: &str = crate::web::SHARE_JS;
 pub const AUTOSHOOT_JS: &str = crate::web::AUTOSHOOT_JS;
 pub const CAPTURE_HTML: &str = crate::web::CAPTURE_HTML;
 pub const SW_JS: &str = crate::web::SW_JS;
+pub const EXTRACT_WORKER_JS: &str = crate::web::EXTRACT_WORKER_JS;
 pub const ICON_192: &[u8] = crate::web::ICON_192;
 pub const ICON_512: &[u8] = crate::web::ICON_512;
 pub const SIGN_IN_LINK: &str = crate::web::SIGN_IN_LINK;
