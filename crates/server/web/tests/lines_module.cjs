@@ -1,6 +1,7 @@
 // Browser test for the route-line module (lines.js + lines-glue.js +
 // lines.wasm, issue 166): the Rust code that turns an identify answer's dense
-// lines into editable ones, run in Chromium exactly as the pages run it. The
+// lines into editable ones, run in the browser exactly as the pages run it, under
+// the server's Content-Security-Policies (the app's and the desk's). The
 // expected values are the ones crates/lines' unit tests check natively, so the
 // browser and the server give the same lines. The server is faked with
 // Playwright routes, so this needs only crates/server/web.
@@ -11,12 +12,19 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const APP = path.join(__dirname, '..', 'app');
 const ORIGIN = 'http://climbid.test';
 
-async function page(browser, { failFirst = false } = {}) {
+// The pages' Content-Security-Policies, read from the server's source: the
+// module only compiles where they allow it ('wasm-unsafe-eval').
+const WEB_RS = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'web.rs'), 'utf8');
+const policy = (name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(WEB_RS)[1].replace(/\\\n\s*/g, '');
+const CSP = policy('CSP');
+const DESK_CSP = policy('DESK_CSP');
+
+async function page(browser, { failFirst = false, csp = CSP } = {}) {
   const p = await browser.newPage();
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
@@ -24,7 +32,7 @@ async function page(browser, { failFirst = false } = {}) {
   await p.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url()).pathname;
     if (u === '/blank') {
-      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>t</title><script src="/web/lines.js"></script>' });
+      return route.fulfill({ contentType: 'text/html', headers: { 'content-security-policy': csp }, body: '<!doctype html><title>t</title><script src="/web/lines.js"></script>' });
     }
     if (u === '/web/lines.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(APP, 'lines.js')) });
     if (u === '/web/lines-glue.js') {
@@ -96,7 +104,8 @@ async function conversions(browser) {
 async function catalogue(browser) {
   // The climb catalogue (issue 181): the server's search, walls near a point,
   // left to right and distances, from the listing /desk/api/climbs/all sends.
-  const { p, s } = await page(browser);
+  // Under the desk's policy, where the desk runs it.
+  const { p, s } = await page(browser, { csp: DESK_CSP });
   const out = await p.evaluate(async () => {
     const all = {
       climbs: [
@@ -153,7 +162,8 @@ async function retriesAfterNoSignal(browser) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  for (const c of [CSP, DESK_CSP]) assert.ok(c.includes("'wasm-unsafe-eval'"), c);
+  const browser = await browserEngine.launch();
   try {
     await conversions(browser);
     await catalogue(browser);

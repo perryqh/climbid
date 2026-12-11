@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const APP = path.join(__dirname, '..', 'app');
 const ORIGIN = 'https://climbid.test';
@@ -313,7 +313,7 @@ async function featuresReadWithNoSignalWaitForIt(browser) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   try {
     for (const t of [
       featuresGoInsteadOfThePhoto,

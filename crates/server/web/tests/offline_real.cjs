@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const APP = path.join(__dirname, '..', 'app');
@@ -77,7 +77,7 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
     })),
   });
   const wasm = fs.readFileSync(path.join(PKG, 'climbid_engine_extract_wasm_bg.wasm'));
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   const context = await browser.newContext({
     ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 },
     permissions: ['geolocation'], geolocation: AT,

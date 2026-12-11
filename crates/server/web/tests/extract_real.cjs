@@ -12,7 +12,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const APP = path.join(__dirname, '..', 'app');
@@ -69,7 +69,7 @@ function parseMultipart(body, type) {
 
 (async () => {
   assert.ok(CSP.includes("'wasm-unsafe-eval'"), CSP);
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   const uploads = [];
   // Sent as is: Playwright hands a fulfilled body to the page without decoding

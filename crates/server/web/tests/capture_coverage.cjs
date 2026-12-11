@@ -16,7 +16,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const APP = path.join(__dirname, '..', 'app');
 const ORIGIN = 'https://climbid.test';
@@ -214,7 +214,7 @@ const tests = {
 };
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   for (const [name, t] of Object.entries(tests)) {
     await t(browser);
     console.log(`ok - ${name}`);
