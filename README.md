@@ -35,6 +35,7 @@ Accuracy is measured, not guessed: `eval-identify` reports precision when answer
 | [docs/field-export.md](docs/field-export.md) | The reference photo inventory format |
 | [docs/xfeat-on-the-phone.md](docs/xfeat-on-the-phone.md) | Spike: running feature extraction in the phone's browser (wasm), with results |
 | [docs/gold-set.md](docs/gold-set.md) | The hand-drawn gold test set for line accuracy |
+| [docs/faces.md](docs/faces.md) | Faces: draw the key photo once, carry its lines to other angles |
 | [docs/rock-pieces.md](docs/rock-pieces.md) | Nightly rock segmentation for the desk's rock mask |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and sending a pull request |
 

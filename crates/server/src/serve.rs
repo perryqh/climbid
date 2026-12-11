@@ -993,7 +993,22 @@ pub fn app_with(server: Arc<Server>, extra: Router<Arc<Server>>) -> Router {
         let weak = Arc::downgrade(&server);
         desk.set_on_edit(Arc::new(move |id, climbs| {
             if let Some(st) = weak.upgrade() {
+                // A face's key saved: its angles follow (docs/faces.md).
+                if let Some(desk) = &st.desk {
+                    for face in crate::faces::faces_keyed_by(desk, &id) {
+                        let job =
+                            crate::faces::recarry(st.clone(), face, Some(climbs.clone()), false);
+                        st.background.spawn(job);
+                    }
+                }
                 let job = crate::suggest::spread(st.clone(), id, Some(climbs), false);
+                st.background.spawn(job);
+            }
+        }));
+        let weak = Arc::downgrade(&server);
+        desk.set_on_face(Arc::new(move |face, only, replace_drawn| {
+            if let Some(st) = weak.upgrade() {
+                let job = crate::faces::recarry(st.clone(), face, only, replace_drawn);
                 st.background.spawn(job);
             }
         }));

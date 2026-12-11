@@ -75,6 +75,17 @@
       <button id="carry-open" type="button" title="When lines don't carry over by themselves: tap the same spots on both photos">Carry lines from another photo…</button>
       <button id="delete-photo" class="danger" title="Take it off the desk and out of Identify. It can be restored.">Delete photo</button>
     </div>
+    <div id="face-props" class="desk-only" hidden>
+      <h2>Face</h2>
+      <p class="muted">Draw one head-on key photo per face; its lines are carried to the face's other photos (angles).</p>
+      <div id="face-roles"></div>
+      <button id="face-make-key" type="button" title="Draw this photo's lines by hand and carry them to other photos of the same face">Make this the key photo of a face</button>
+      <div id="face-add-row" hidden>
+        <label>Add as an angle of <select id="face-add"></select></label>
+        <label id="face-replace-label"><input id="face-replace" type="checkbox"> Replace the lines drawn here with the key's</label>
+        <button id="face-add-go" type="button">Add to face</button>
+      </div>
+    </div>
     <p id="suggest-done" role="status" hidden></p>
     <div id="order" hidden>
       <h2>Name lines by order</h2>

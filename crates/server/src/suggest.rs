@@ -737,6 +737,12 @@ fn spread_now(
     let (Some(desk), Some(cache)) = (st.desk.as_ref(), st.cache.as_ref()) else {
         return Ok(vec![]);
     };
+    // A face's angle takes its lines from the key: a fix there stays there.
+    if crate::faces::angle_only_photos(desk).contains(id) {
+        return Ok(vec![]);
+    }
+    // ... and lines spreading from elsewhere leave angles to their keys.
+    let angles = crate::faces::angle_photos(desk);
     let (Some(sidecar), Some(path)) = (desk.sidecar(id), desk.photo_path(id)) else {
         return Ok(vec![]);
     };
@@ -757,7 +763,11 @@ fn spread_now(
             .index
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for r in ix.references.iter().filter(|r| r.id != id) {
+        for r in ix
+            .references
+            .iter()
+            .filter(|r| r.id != id && !angles.contains(&r.id))
+        {
             let shared: Vec<&Line> = approved
                 .iter()
                 .copied()
@@ -854,6 +864,17 @@ fn spread_now(
             Err(e) => {
                 eprintln!("canonical lines: {photo}: {e}");
                 continue;
+            }
+        }
+        // A face's key that moved takes its angles along (docs/faces.md).
+        let moved: Vec<String> = mine
+            .iter()
+            .filter(|s| s.what == "redrawn")
+            .map(|s| s.climb.clone())
+            .collect();
+        if !moved.is_empty() {
+            for face in crate::faces::faces_keyed_by(desk, &photo) {
+                desk.face_changed(&face, Some(moved.clone()), false);
             }
         }
         out.append(&mut mine);
