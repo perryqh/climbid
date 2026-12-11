@@ -105,7 +105,8 @@ async function open(browser) {
   return { ctx, page, server, errors };
 }
 
-const listed = (page) => page.$$eval('nav#photos > *', (els) => els.map((e) => e.classList.contains('face-group')
+// Inside its sectors, the list as faces (with their rows) and photos (by name).
+const listed = (page) => page.$$eval('nav#photos .sector-group > :is(.face-group, .photo)', (els) => els.map((e) => e.classList.contains('face-group')
   ? { face: e.querySelector('.face-head').textContent,
       rows: [...e.querySelectorAll('.photo')].map((b) => `${b.firstChild.textContent} | ${b.querySelector('.face-status')?.textContent}`) }
   : e.firstChild?.textContent));

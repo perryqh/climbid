@@ -361,7 +361,7 @@ if (SUGGEST) {
   const params = new URLSearchParams(location.search);
   const want = params.get('photo');
   loadPhotos().then(async () => {
-    const first = photos.find((p) => p.id === want) || photos[0];
+    const first = photos.find((p) => p.id === want) || firstListed();
     if (!first) return;
     await openPhoto(first.id);
     const climb = params.get('climb');

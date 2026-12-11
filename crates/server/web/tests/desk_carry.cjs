@@ -25,13 +25,16 @@ const IMAGE = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}
 
 const line = (uuid, name) => ({ climb_uuid: uuid, climb_name: name, points: [[0.2, 0.9], [0.3, 0.1]] });
 
+// Every photo here is in one sector, so the photo list shows them all.
+const BLUFF = { uuid: 'bluff', name: 'East Bluff' };
+
 async function fakeServer(page, opts = {}) {
   const s = {
     photos: [
-      { id: 'steep', rel: 'steep.jpg', area: { uuid: 'a', name: 'Pine Wall' }, name: 'Steep shot', status: 'none', lines: 0 },
-      { id: 'far', rel: 'far.jpg', area: { uuid: 'b', name: 'Elsewhere' }, name: 'Far wall', status: 'ok', lines: 1 },
-      { id: 'face', rel: 'face.jpg', area: { uuid: 'a', name: 'Pine Wall' }, name: 'Pine face', status: 'ok', lines: 2 },
-      { id: 'blank', rel: 'blank.jpg', area: { uuid: 'a', name: 'Pine Wall' }, name: 'Blank', status: 'none', lines: 0 },
+      { id: 'steep', rel: 'steep.jpg', area: { uuid: 'a', name: 'Pine Wall' }, area_path: [BLUFF, { uuid: 'a', name: 'Pine Wall' }], name: 'Steep shot', status: 'none', lines: 0 },
+      { id: 'far', rel: 'far.jpg', area: { uuid: 'b', name: 'Elsewhere' }, area_path: [BLUFF, { uuid: 'b', name: 'Elsewhere' }], name: 'Far wall', status: 'ok', lines: 1 },
+      { id: 'face', rel: 'face.jpg', area: { uuid: 'a', name: 'Pine Wall' }, area_path: [BLUFF, { uuid: 'a', name: 'Pine Wall' }], name: 'Pine face', status: 'ok', lines: 2 },
+      { id: 'blank', rel: 'blank.jpg', area: { uuid: 'a', name: 'Pine Wall' }, area_path: [BLUFF, { uuid: 'a', name: 'Pine Wall' }], name: 'Blank', status: 'none', lines: 0 },
     ],
     lines: { steep: [line('c-old', 'Old line')], far: [line('c-x', 'X')], face: [line('c-crack', 'Crack'), line('c-face', 'Face')], blank: [] },
     origins: { steep: [], far: [], face: [], blank: [] },

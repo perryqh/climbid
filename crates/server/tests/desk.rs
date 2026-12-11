@@ -1936,6 +1936,9 @@ async fn a_photos_wall_can_be_set_within_their_crags_and_is_kept() {
     assert_eq!(s, StatusCode::OK, "{out}");
     assert_eq!(out["area"]["name"], "4. Flatiron");
     assert_eq!(out["area_from"], "desk");
+    // With the places above it, so the photo list can move it to its new wall.
+    assert_eq!(out["area_path"][0]["name"], "East Bluff");
+    assert_eq!(out["area_path"][1]["name"], "4. Flatiron");
     let saved = |id: &str| {
         Sidecar::from_json(&climbid_engine_server::testing::db::text(
             &c.annotations,

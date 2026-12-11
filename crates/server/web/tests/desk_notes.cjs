@@ -76,7 +76,7 @@ async function fakeServer(page) {
     await page.waitForFunction(() => document.querySelector('nav#photos .photo.current'));
 
     // The list shows each photo's note, a mic for a clip, and nothing for neither.
-    const notes = await page.$$eval('nav#photos > .photo', (bs) => bs.map((b) => b.querySelector('.note')?.textContent ?? null));
+    const notes = await page.$$eval('nav#photos .photo', (bs) => bs.map((b) => b.querySelector('.note')?.textContent ?? null));
     assert.deepEqual(notes, ['🎙 big roof right of the gully', '🎙 voice note', null]);
 
     // The open photo's note and clip in the side panel.
@@ -85,7 +85,7 @@ async function fakeServer(page) {
     assert.equal(await page.inputValue('#photo-note'), row.note || '');
     assert.equal(await page.isVisible('#photo-voice'), !!row.voice);
     if (id !== 'p1') {
-      await page.locator('nav#photos > .photo').first().click();
+      await page.locator('nav#photos .photo').first().click();
       await page.waitForFunction(() => cur && cur.id === 'p1');
     }
     assert.equal(await page.inputValue('#photo-note'), 'big roof right of the gully');
@@ -94,10 +94,10 @@ async function fakeServer(page) {
 
     // Who uploaded it shows beside the wall; a photo with no record says so.
     assert.equal(await page.textContent('#photo-uploader'), 'Uploaded by friend@example.com');
-    await page.locator('nav#photos > .photo').nth(1).click();
+    await page.locator('nav#photos .photo').nth(1).click();
     await page.waitForFunction(() => cur && cur.id !== 'p1');
     assert.equal(await page.textContent('#photo-uploader'), 'Uploader not recorded');
-    await page.locator('nav#photos > .photo').first().click();
+    await page.locator('nav#photos .photo').first().click();
     await page.waitForFunction(() => cur && cur.id === 'p1');
 
     // Edit the note: saved when the box loses focus; Escape puts it back.

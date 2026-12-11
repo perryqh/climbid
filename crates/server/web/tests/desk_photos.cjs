@@ -111,12 +111,12 @@ async function open(browser, viewport = { width: 1440, height: 900 }, opts = {})
   return { ctx, page, server, errors };
 }
 
-const listNames = (page) => page.$$eval('nav#photos > .photo', (bs) => bs.map((b) => b.firstChild.textContent));
+const listNames = (page) => page.$$eval('nav#photos .photo', (bs) => bs.map((b) => b.firstChild.textContent));
 /** Waits for the photo named `name` to be the open one: opening fetches first. */
 const opened = (page, name) => page.waitForFunction(
   (n) => document.querySelector('nav#photos .photo.current')?.firstChild.textContent === n, name);
 
-const listWhen = (page) => page.$$eval('nav#photos > .photo .when', (ws) => ws.map((w) => w.textContent));
+const listWhen = (page) => page.$$eval('nav#photos .photo .when', (ws) => ws.map((w) => w.textContent));
 const row = (id, captured_at) => ({ id, rel: `${id}.jpg`, area: null, name: null, status: 'none', lines: 0, captured_at });
 
 /** The wall list's rows: [name, where]. */
@@ -148,7 +148,7 @@ const tests = {
       '',
     ]);
     // The full date and time is in the tooltip.
-    assert.match(await page.getAttribute('nav#photos > .photo .when', 'title'), /12\/8\/2026.*12:42:10 PM/);
+    assert.match(await page.getAttribute('nav#photos .photo .when', 'title'), /12\/8\/2026.*12:42:10 PM/);
     assert.deepEqual(errors, []);
     await ctx.close();
   },
@@ -168,8 +168,9 @@ const tests = {
     await opened(page, 'Pine Wall');
     server.photos.unshift(row('web_1796760000000_aaaaaaaa', '2026-12-08T18:00:00Z'));
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 3);
-    assert.deepEqual(await listNames(page), ['web_1796760000000_aaaaaaaa.jpg', 'Pine Wall', 'p2.jpg']);
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos .photo').length === 3);
+    // Photos with no wall yet come after the walls, under Unsorted, newest first.
+    assert.deepEqual(await listNames(page), ['Pine Wall', 'web_1796760000000_aaaaaaaa.jpg', 'p2.jpg']);
     await opened(page, 'Pine Wall');
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -217,14 +218,14 @@ const tests = {
     const { ctx, page, server, errors } = await open(browser);
     page.once('dialog', (d) => d.accept());
     await page.click('#delete-photo');
-    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 1);
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos .photo').length === 1);
     assert.deepEqual(await listNames(page), ['p2.jpg']);
     await opened(page, 'p2.jpg');
     assert.match(await page.textContent('#trash summary'), /Deleted photos \(1\)/);
     await page.click('#trash summary');
     assert.match(await page.textContent('#trash .trashed'), /Pine Wall.*1 line.*deleted 2026-12-04 by perry@example\.com/);
     await page.click('#trash .trashed button');
-    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos .photo').length === 2);
     assert.equal(await page.$('#trash'), null, 'no trash list when nothing is deleted');
     await opened(page, 'Pine Wall'); // the restored photo opens
     assert.deepEqual(server.writes, [['delete', 'p1'], ['restore', 'p1']]);
@@ -237,7 +238,7 @@ const tests = {
     for (let n = 2; n > 0; n--) {
       page.once('dialog', (d) => d.accept());
       await page.click('#delete-photo');
-      await page.waitForFunction((k) => document.querySelectorAll('nav#photos > .photo').length === k - 1, n);
+      await page.waitForFunction((k) => document.querySelectorAll('nav#photos .photo').length === k - 1, n);
     }
     assert.ok(await page.isHidden('#photo-props'), 'no photo, no rename or delete');
     assert.equal(await page.$$eval('#overlay > *', (e) => e.length), 0);
@@ -250,11 +251,11 @@ const tests = {
     const { ctx, page, errors } = await open(browser, { width: 1280, height: 800 });
     page.once('dialog', (d) => d.accept());
     await page.click('#delete-photo');
-    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 1);
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos .photo').length === 1);
     await page.click('#photos-toggle');
     await page.click('#trash summary');
     await page.click('#trash .trashed button');
-    await page.waitForFunction(() => document.querySelectorAll('nav#photos > .photo').length === 2);
+    await page.waitForFunction(() => document.querySelectorAll('nav#photos .photo').length === 2);
     await opened(page, 'Pine Wall');
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -337,7 +338,7 @@ const tests = {
     await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Oak Wall');
     assert.deepEqual(server.writes, [['area', 'p1', 'a-oak2']]);
     // A photo with no area says who can see it.
-    await page.click('nav#photos > .photo:nth-child(2)');
+    await page.click('nav#photos .photo:has-text("p2.jpg")');
     await opened(page, 'p2.jpg');
     assert.match(await page.textContent('#photo-area-from'), /only super admins/);
     await ctx.close();

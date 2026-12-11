@@ -2,7 +2,7 @@
 // Reading, checking and writing sidecars is done by the Rust server (crates/server/src/desk.rs).
 //
 // The desk is split into classic scripts by feature, loaded in this order by
-// index.html: state.js, server.js, carry.js, save.js, edit.js, pointer.js, walk.js, pieces.js, draw.js, walls.js, faces.js, checks.js, main.js.
+// index.html: state.js, server.js, carry.js, save.js, edit.js, pointer.js, walk.js, pieces.js, draw.js, list.js, walls.js, faces.js, checks.js, main.js.
 // They share one global scope. Every part but main.js only declares things;
 // main.js wires the page up.
 'use strict';
