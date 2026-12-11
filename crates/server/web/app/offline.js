@@ -160,6 +160,32 @@ const offline = {
       return null; // the server, then, as before
     }
   },
+
+  /**
+   * Looks closer on the phone (identify.js lookCloser): `crops` are
+   * [{bytes, rect}], each crop's features and where it lies. As `answer`, null
+   * when the crags held don't cover the fix (with signal) or anything fails.
+   */
+  async answerCrops(crops, item, noSignal) {
+    if (!crops.length || !(await this.load())) return null;
+    const at = { lat: item.lat, lng: item.lng, accuracy_m: item.accuracy_m };
+    try {
+      if (!noSignal) {
+        if (at.lat == null || at.lng == null) return null;
+        const { covers } = await phone.call("offline_covers", at);
+        if (!covers) return null;
+      }
+      const lengths = crops.map((c) => c.bytes.length);
+      const all = new Uint8Array(lengths.reduce((a, b) => a + b, 0));
+      let o = 0;
+      for (const c of crops) { all.set(c.bytes, o); o += c.bytes.length; }
+      const rects = crops.flatMap((c) => c.rect);
+      const r = await phone.call("offline_identify_crops", { features: all.buffer, lengths, rects, ...at }, [all.buffer]);
+      return JSON.parse(r.answer);
+    } catch (_) {
+      return null;
+    }
+  },
 };
 
 /** Days since the oldest crag an on-phone answer used was built, or 0. */

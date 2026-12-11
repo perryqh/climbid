@@ -48,6 +48,17 @@ pub fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
     }
 }
 
+impl<'a> Part<'a> {
+    /// Features of a zoomed-in crop of the photo ("look closer").
+    pub fn crop(bytes: &'a [u8]) -> Self {
+        Self {
+            name: "crop",
+            content_type: "application/octet-stream",
+            bytes,
+        }
+    }
+}
+
 /// A multipart body with the given text fields and, if any, the photo.
 pub fn form(photo: Option<&[u8]>, fields: &[(&str, &str)]) -> (String, Vec<u8>) {
     let parts: Vec<Part> = photo.map(Part::photo).into_iter().collect();

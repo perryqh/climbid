@@ -7,6 +7,7 @@
 // "extract", width, height, pixels} (upright RGBA, an ArrayBuffer), or the
 // offline identify ops (offline.js): "offline_add" {bytes}, "offline_remove"
 // {crag}, "offline_covers" {lat, lng}, "offline_identify" {features, lat, lng,
+// accuracy_m}, "offline_identify_crops" {features, lengths, rects, lat, lng,
 // accuracy_m}. Each is
 // answered {id, ok: true, ...} or {id, ok: false, error}. Ops run one at a
 // time, in order: a call into the module holds this thread until it returns.
@@ -57,6 +58,14 @@ self.onmessage = async (e) => {
       const started = performance.now();
       const d = e.data;
       const answer = module.offline_identify(new Uint8Array(d.features), d.lat ?? undefined, d.lng ?? undefined, d.accuracy_m ?? undefined);
+      self.postMessage({ id, ok: true, answer, ms: performance.now() - started });
+      return;
+    }
+    if (op === "offline_identify_crops") {
+      const started = performance.now();
+      const d = e.data;
+      const answer = module.offline_identify_crops(new Uint8Array(d.features), new Uint32Array(d.lengths), new Float64Array(d.rects),
+        d.lat ?? undefined, d.lng ?? undefined, d.accuracy_m ?? undefined);
       self.postMessage({ id, ok: true, answer, ms: performance.now() - started });
       return;
     }

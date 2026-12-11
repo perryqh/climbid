@@ -35,6 +35,84 @@ async function shrink(file, pixels) {
 
 // Features read on the phone (issue 151): `phone`, in phone.js.
 
+// "Look closer" (contract 2.4): after a miss, these parts of the full-resolution
+// photo, as x, y, w, h fractions, are read on the phone and asked about again.
+// A wall far away fills few pixels once the photo is shrunk to MAX_EDGE; each
+// crop shows it about 1.8x larger, and without most of the rock in front.
+// Top first: a far wall usually sits above whatever is in front of it.
+const CLOSER_CROPS = [[0, 0, 0.55, 0.55], [0.45, 0, 0.55, 0.55], [0, 0.45, 0.55, 0.55], [0.45, 0.45, 0.55, 0.55]];
+// Only a photo at least this long on its long side is worth a closer look: a
+// crop of a smaller one has no more detail than the photo at MAX_EDGE.
+const CLOSER_MIN_EDGE = 2400;
+
+/** One crop of `bmp` (an ImageBitmap), at most MAX_EDGE on its long side, as ImageData. */
+function cropImage(bmp, [x, y, w, h]) {
+  const sx = Math.round(x * bmp.width), sy = Math.round(y * bmp.height);
+  const sw = Math.round(w * bmp.width), sh = Math.round(h * bmp.height);
+  const scale = Math.min(1, MAX_EDGE / Math.max(sw, sh));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+/**
+ * Looks closer at a photo that matched nothing: reads CLOSER_CROPS of the
+ * original `file` on the phone and asks about them, the crags on this phone
+ * first, then (with signal) the server. Resolves the answer, or null when
+ * there's nothing to look closer with (no module, a small photo, a read that
+ * failed, no answer).
+ */
+async function lookCloser(item, file, noSignal) {
+  if (!file || !phone.ready) return null;
+  const toServer = !noSignal && climbid.who && climbid.who.phone_features;
+  const onPhone = typeof offline !== "undefined" && offline.loaded;
+  if (!toServer && !onPhone) return null;
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file);
+  } catch (_) {
+    return null;
+  }
+  const crops = [];
+  try {
+    if (Math.max(bmp.width, bmp.height) < CLOSER_MIN_EDGE) return null;
+    document.getElementById("status").textContent = "No match yet. Looking closer at the photo…";
+    for (const rect of CLOSER_CROPS) {
+      const f = await phone.extract(cropImage(bmp, rect));
+      if (!f) return null;
+      crops.push({ bytes: f.bytes, rect });
+    }
+  } finally {
+    bmp.close();
+  }
+  const local = onPhone ? await offline.answerCrops(crops, item, noSignal) : null;
+  if (local && (local.status === "match" || !toServer)) return local;
+  if (!toServer) return null;
+  try {
+    return await climbid.call("/web/identify", { method: "POST", body: cropsForm(item, crops) });
+  } catch (_) {
+    return null; // the answer to the photo as taken stands
+  }
+}
+
+/** The form for a closer look: each crop's features with where it lies. */
+function cropsForm(item, crops) {
+  const form = new FormData();
+  for (const c of crops) {
+    form.append("crop", new Blob([c.bytes], { type: "application/octet-stream" }), "crop.xfd");
+    form.append("crop_rect", c.rect.join(","));
+  }
+  if (item.photo_sha256) form.append("photo_sha256", item.photo_sha256);
+  for (const k of ["lat", "lng", "accuracy_m", "heading_deg"]) {
+    if (item[k] != null) form.append(k, String(item[k]));
+  }
+  return form;
+}
+
 /** SHA-256 of `blob` as hex: what a later "keep this photo" will be checked against. */
 async function sha256Hex(blob) {
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
@@ -326,8 +404,11 @@ const scan = {
   },
 };
 
-/** Sends `item` and shows the answer. Returns the sendIdentify result's kind. */
-async function send(item) {
+/**
+ * Sends `item` and shows the answer. Returns the sendIdentify result's kind.
+ * `file`: the original photo, for a closer look after a miss.
+ */
+async function send(item, file) {
   const status = document.getElementById("status");
   let bytes = null; // the features read here, if any
   const where = item.fromLibrary && item.lat != null ? ", with the photo's own location" : "";
@@ -371,10 +452,21 @@ async function send(item) {
     // No signal: answer from the crags on this phone, if any. Anything short
     // of a match still waits for the server, which may know more walls.
     local = local || await offline.answer(bytes, item, true);
+    if (local && local.status !== "match") {
+      const closer = await lookCloser(item, file, true);
+      if (closer && closer.status === "match") local = closer;
+    }
     if (local) {
       await store.remember(item, local);
       show(item, local, ((performance.now() - started) / 1000).toFixed(1), light != null && light < TOO_DARK);
       return local.status === "match" ? "done" : "offline_answered";
+    }
+  }
+  if (r.kind === "done" && r.resp.status !== "match") {
+    const closer = await lookCloser(item, file, false);
+    if (closer && closer.status === "match") {
+      await store.remember(item, closer);
+      r.resp = closer;
     }
   }
   if (r.kind === "done") {
@@ -397,7 +489,7 @@ async function identify(file, fromLibrary) {
   clearAnswer();
   document.getElementById("status").textContent = "Preparing photo…";
   const item = await request(file, fromLibrary);
-  const r = await send(item);
+  const r = await send(item, file);
   if (r !== "offline" && r !== "offline_answered") return;
   const status = document.getElementById("status");
   if (!(await store.open())) {

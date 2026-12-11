@@ -271,6 +271,7 @@ mod tests {
             out_of_range: 0,
             fell_back: false,
             lines: vec![],
+            crop: None,
         }
     }
 

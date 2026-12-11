@@ -16,7 +16,7 @@
 //! [`crate::identify::SCALES`]), each as long as `scaled_feature_bytes` says.
 
 use crate::answer::{ClimbOut, ImageSize, Shaped, SuggestionOut, retake_hint, shape};
-use crate::identify::{Index, Reference, identify};
+use crate::identify::{Crop, Identification, Index, Reference, identify, identify_crops};
 use crate::matcher::Extracted;
 use crate::transfer::Params;
 use climbid_engine_topo::format::{EndKind, Line, Photo, Role, SCHEMA, Sidecar, StartKind};
@@ -322,20 +322,57 @@ impl Offline {
     ) -> Answer {
         let (radius_m, p) = (self.radius_m(), self.params());
         let id = identify(&self.index, query, gps, &[], radius_m, &p);
+        let image = ImageSize {
+            width: query.width,
+            height: query.height,
+        };
+        self.answer(&id, image, query.len(), gps, accuracy_m)
+    }
+
+    /// Looks closer, as the server's crops request does ([`identify_crops`]).
+    /// `image` is the whole photo's size at the first crop's resolution.
+    pub fn identify_crops(
+        &self,
+        crops: &[Crop],
+        gps: Option<[f64; 2]>,
+        accuracy_m: Option<f64>,
+    ) -> Answer {
+        let (radius_m, p) = (self.radius_m(), self.params());
+        let id = identify_crops(&self.index, crops, gps, &[], radius_m, &p);
+        let image = crops.first().map_or(
+            ImageSize {
+                width: 0,
+                height: 0,
+            },
+            |c| {
+                let side = |v: u32, frac: f64| (f64::from(v) / frac).round() as u32;
+                ImageSize {
+                    width: side(c.features.width, c.rect[2]),
+                    height: side(c.features.height, c.rect[3]),
+                }
+            },
+        );
+        let features = crops.iter().map(|c| c.features.len()).max().unwrap_or(0);
+        self.answer(&id, image, features, gps, accuracy_m)
+    }
+
+    fn answer(
+        &self,
+        id: &Identification,
+        image: ImageSize,
+        features: usize,
+        gps: Option<[f64; 2]>,
+        accuracy_m: Option<f64>,
+    ) -> Answer {
+        let (radius_m, p) = (self.radius_m(), self.params());
         let Shaped {
             status,
             new_view,
             area_uuid,
             mut climbs,
             mut suggestions,
-        } = shape(&id, radius_m, &p);
-        let retake = retake_hint(
-            status,
-            !suggestions.is_empty(),
-            query.len(),
-            gps,
-            accuracy_m,
-        );
+        } = shape(id, radius_m, &p);
+        let retake = retake_hint(status, !suggestions.is_empty(), features, gps, accuracy_m);
         let area_name = |uuid: &str| self.headers.iter().find_map(|h| h.areas.get(uuid).cloned());
         for c in &mut climbs {
             let facts = self
@@ -353,10 +390,7 @@ impl Offline {
         Answer {
             request_id: "phone".to_string(),
             status,
-            image: ImageSize {
-                width: query.width,
-                height: query.height,
-            },
+            image,
             area_name: area_uuid.as_deref().and_then(area_name),
             area_uuid,
             climbs,
@@ -551,6 +585,42 @@ mod tests {
             (answer.image.width, answer.image.height),
             (query.width, query.height)
         );
+    }
+
+    #[test]
+    fn the_phone_looks_closer_as_the_server_does() {
+        let (a, b) = (
+            reference("a", "wall-a", AT, 1),
+            reference("b", "wall-b", AT, 2),
+        );
+        let mut off = Offline::default();
+        off.add(decode(&encode(header("crag"), &named(&[&a, &b]))).unwrap());
+        let crop = |seed, rect| Crop {
+            features: Extracted::from_image(texture(480, 360, seed)).unwrap(),
+            rect,
+        };
+        // Other rock first, then reference a's rock in the middle quarter.
+        let crops = [
+            crop(77, [0.0, 0.0, 0.5, 0.5]),
+            crop(1, [0.25, 0.25, 0.5, 0.5]),
+        ];
+        let answer = off.identify_crops(&crops, Some(AT), Some(10.0));
+        let index = Index {
+            references: vec![a, b],
+        };
+        let p = Params::default();
+        let direct = identify_crops(&index, &crops, Some(AT), &[], crate::identify::RADIUS_M, &p);
+        let shaped = shape(&direct, crate::identify::RADIUS_M, &p);
+        assert_eq!(answer.status, "match");
+        assert_eq!(answer.climbs[0].line, shaped.climbs[0].line);
+        assert_eq!(answer.climbs[0].grade.as_deref(), Some("5.8"));
+        assert_eq!((answer.image.width, answer.image.height), (960, 720));
+        let line = answer.climbs[0].line.as_ref().unwrap();
+        assert!(line.points.iter().all(|q| (0.25..=0.75).contains(&q[0])));
+        // Only other rock: no match, and no "not sure".
+        let none = off.identify_crops(&crops[..1], Some(AT), Some(10.0));
+        assert_eq!(none.status, "no_match");
+        assert_eq!(none.suggestions, []);
     }
 
     #[test]

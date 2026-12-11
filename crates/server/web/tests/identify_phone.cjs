@@ -105,7 +105,7 @@ function parseMultipart(body, type) {
  * /web/identify does, in turn: 'match', 'miss', 'refuse' (403) or 'offline'.
  */
 async function fakeServer(context, o) {
-  const s = { uploads: [], keeps: [], moduleRequests: [] };
+  const s = { uploads: [], raw: [], keeps: [], moduleRequests: [] };
   await context.route('https://accounts.google.com/**', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: FAKE_GSI }));
   await context.route(`${ORIGIN}/**`, async (route) => {
@@ -132,6 +132,7 @@ async function fakeServer(context, o) {
     if (p === '/web/identify' && req.method() === 'POST') {
       const what = o.identify[Math.min(s.uploads.length, o.identify.length - 1)];
       s.uploads.push(parseMultipart(req.postDataBuffer(), req.headers()['content-type']));
+      s.raw.push(req.postDataBuffer().toString('latin1'));
       if (what === 'offline') return route.abort('internetdisconnected');
       if (what === 'refuse') return json({ error: { code: 'forbidden', message: "sending features instead of the photo isn't turned on for this account" } }, 403);
       return json(what === 'miss' ? MISS : MATCH);
@@ -145,17 +146,17 @@ async function fakeServer(context, o) {
   return s;
 }
 
-/** A 2000 x 1500 photo of noise, drawn in the page. */
-async function photo(page) {
-  const b64 = await page.evaluate(() => {
+/** A `w` x `h` photo of noise (2000 x 1500 unless given), drawn in the page. */
+async function photo(page, w = 2000, h = 1500) {
+  const b64 = await page.evaluate(([w, h]) => {
     const c = document.createElement('canvas');
-    c.width = 2000; c.height = 1500;
+    c.width = w; c.height = h;
     const x = c.getContext('2d');
-    const img = x.createImageData(2000, 1500);
+    const img = x.createImageData(w, h);
     for (let i = 0; i < img.data.length; i++) img.data[i] = (i & 3) === 3 ? 255 : (Math.random() * 255) | 0;
     x.putImageData(img, 0, 0);
     return c.toDataURL('image/jpeg', 0.9).split(',')[1];
-  });
+  }, [w, h]);
   return { name: 'wall.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(b64, 'base64') };
 }
 
@@ -317,6 +318,43 @@ async function featuresReadWithNoSignalWaitForIt(browser) {
   await context.close();
 }
 
+/** After a miss, a big photo gets a closer look: four crops, read on the phone. */
+async function aMissOnABigPhotoLooksCloser(browser) {
+  const { context, page, errors, s } = await open(browser, { identify: ['miss', 'match'] });
+  await settled(page);
+  await page.setInputFiles('#camera', await photo(page, 4000, 3000));
+  for (let i = 0; i < 400 && s.uploads.length < 2; i++) await page.waitForTimeout(25);
+  assert.equal(s.uploads.length, 2, 'the photo, then its crops');
+  const raw = s.raw[1];
+  assert.equal(raw.split('name="crop"').length - 1, 4, 'four crops');
+  const rects = [...raw.matchAll(/name="crop_rect"\r\n\r\n([^\r]+)/g)].map((m) => m[1]);
+  assert.deepEqual(rects, ['0,0,0.55,0.55', '0.45,0,0.55,0.55', '0,0.45,0.55,0.55', '0.45,0.45,0.55,0.55']);
+  const crop = s.uploads[1].crop;
+  assert.equal(crop.subarray(0, 4).toString('latin1'), 'XFD1');
+  // 0.55 of 4000 x 3000 is 2200 x 1650, read at 1600 x 1200.
+  assert.deepEqual([crop.readUInt16LE(4), crop.readUInt16LE(6)], [1600, 1200]);
+  assert.equal(s.uploads[1].photo, undefined, 'no photo');
+  assert.equal(s.uploads[1].features, undefined, 'no features of the whole photo');
+  assert.equal(s.uploads[1].photo_sha256.toString(), s.uploads[0].photo_sha256.toString());
+  await page.waitForFunction(() => /Balanced Rock/.test(document.getElementById('status').textContent));
+  assert.equal(await page.locator('.keep-offer').count(), 0, 'a match offers no keep');
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+/** A closer look that also misses leaves the first answer, keep offer and all. */
+async function aCloserLookThatMissesKeepsTheFirstAnswer(browser) {
+  const { context, page, errors, s } = await open(browser, { identify: ['miss', 'miss'] });
+  await settled(page);
+  await page.setInputFiles('#camera', await photo(page, 4000, 3000));
+  for (let i = 0; i < 400 && s.uploads.length < 2; i++) await page.waitForTimeout(25);
+  assert.equal(s.uploads.length, 2);
+  await page.waitForSelector('.keep-offer');
+  assert.match(await page.textContent('#status'), /No match/);
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
 (async () => {
   const browser = await browserEngine.launch();
   try {
@@ -329,6 +367,8 @@ async function featuresReadWithNoSignalWaitForIt(browser) {
       aSlowPhoneSendsThePhotoAndStopsTrying,
       featuresTheServerRefusesAreSentAgainAsThePhoto,
       featuresReadWithNoSignalWaitForIt,
+      aMissOnABigPhotoLooksCloser,
+      aCloserLookThatMissesKeepsTheFirstAnswer,
     ]) {
       await t(browser);
       console.log(`ok - ${t.name}`);

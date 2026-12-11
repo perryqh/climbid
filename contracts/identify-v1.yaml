@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 2.3.0
+  version: 2.4.0
   description: |
     Authentication: a static API key, sent as `Authorization: Bearer <key>`.
     The API serves scripts and the accuracy eval; climbers identify through the
@@ -17,6 +17,14 @@ info:
     same XFeat extraction the service runs, built for the browser) and send
     those in a `features` part, so the photo never leaves the phone unless the
     climber opts in to sharing it.
+
+    Since 2.4.0, after a photo matched nothing, a client may "look closer": send
+    the features of up to four zoomed-in crops of the photo, read at full
+    resolution, as `crop` parts with a `crop_rect` each. A wall far away fills
+    few pixels of the photo at the working size; a crop shows it larger. The
+    answer is the first crop that matches, with lines in fractions of the whole
+    photo, or `no_match` (never "not sure"). Crops are compared with references
+    near the fix only.
 
     Coordinates: every point is `[x, y]` as fractions (0 to 1) of the photo as
     shown upright, that is after its EXIF orientation is applied, origin top left.
@@ -40,10 +48,11 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              description: Send exactly one of `photo` and `features`.
+              description: Send exactly one of `photo`, `features` and `crop`.
               oneOf:
                 - required: [photo]
                 - required: [features]
+                - required: [crop, crop_rect]
               properties:
                 photo:
                   type: string
@@ -74,6 +83,30 @@ paths:
                     client would send if the climber later chooses to share the
                     photo. The web app uses it to offer keeping the photo after a
                     miss; the API ignores it otherwise.
+                crop:
+                  type: array
+                  maxItems: 4
+                  items:
+                    type: string
+                    format: binary
+                    maxLength: 311312
+                  description: |
+                    Added in 2.4.0. Repeated part: the features (`XFD1`, as for
+                    `features`) of a crop of the photo, upright, extracted at the
+                    working size (1600 px on the long side of the crop). Send the
+                    crops most likely to show the wall first.
+                crop_rect:
+                  type: array
+                  maxItems: 4
+                  items:
+                    type: string
+                    pattern: "^[0-9.eE+-]+,[0-9.eE+-]+,[0-9.eE+-]+,[0-9.eE+-]+$"
+                  description: |
+                    Added in 2.4.0. Repeated field, one for each `crop`, in the same
+                    order: where the crop lies in the upright photo, `x,y,w,h` as
+                    fractions (origin top left). It must lie inside the photo. The
+                    answer's `image` is the whole photo's size at the first crop's
+                    resolution.
                 lat:
                   type: number
                   minimum: -90
@@ -103,6 +136,8 @@ paths:
               photo:
                 contentType: image/jpeg
               features:
+                contentType: application/octet-stream
+              crop:
                 contentType: application/octet-stream
       responses:
         "200":
