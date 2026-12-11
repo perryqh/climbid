@@ -2,7 +2,7 @@
 
 use crate::auth::testing::{CLIENT_ID, id_token, verifier};
 use crate::serve::Server;
-use crate::testing::photos::{form, reference};
+use crate::testing::photos::{Part, form_with, reference};
 use crate::web::WebConfig;
 use axum::Router;
 use axum::body::Body;
@@ -28,6 +28,7 @@ pub struct Opts {
     pub rate_per_hour: Option<u32>,
     pub references: bool,
     pub storage: Option<climbid_engine_store::storage::Storage>,
+    pub phone_features: crate::serve::PhoneFeatures,
 }
 
 impl Default for Opts {
@@ -39,6 +40,7 @@ impl Default for Opts {
             rate_per_hour: None,
             references: false,
             storage: None,
+            phone_features: crate::serve::PhoneFeatures::Off,
         }
     }
 }
@@ -60,7 +62,8 @@ pub fn build(o: Opts) -> Router {
         o.rate_per_hour,
         Some((verifier(), accounts)),
     )
-    .unwrap();
+    .unwrap()
+    .with_phone_features(o.phone_features);
     let s = match o.storage {
         Some(st) => s.with_storage(st, climbid_engine_store::storage::Retention::default()),
         None => s,
@@ -178,7 +181,18 @@ pub fn identify_req(
     photo: Option<&[u8]>,
     fs: &[(&str, &str)],
 ) -> Request<Body> {
-    let (ct, body) = form(photo, fs);
+    let parts: Vec<Part> = photo.map(Part::photo).into_iter().collect();
+    identify_parts_req(cookie, origin, &parts, fs)
+}
+
+/// [`identify_req`] with any file parts, such as features instead of the photo.
+pub fn identify_parts_req(
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    parts: &[Part],
+    fs: &[(&str, &str)],
+) -> Request<Body> {
+    let (ct, body) = form_with(parts, fs);
     let mut b = Request::post("/web/identify").header(header::CONTENT_TYPE, ct);
     if let Some(c) = cookie {
         b = b.header(header::COOKIE, c);

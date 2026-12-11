@@ -1,7 +1,8 @@
 //! The command line itself: flags, defaults and the values each flag refuses.
 
 use clap::{CommandFactory, Parser};
-use climbid_engine::cli::{Cli, Command, UsersAction};
+use climbid_engine::cli::{Cli, Command, PhoneFeatures, UsersAction};
+use climbid_engine_server::serve;
 use climbid_engine_store::accounts::Role;
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -33,6 +34,42 @@ fn serve_needs_photos_and_fills_in_the_defaults() {
     assert!(a.web_origin.is_empty() && a.google_client_id.is_empty());
     assert!(a.keep_dir.is_none(), "no photo is kept unless asked");
     assert!(!a.no_digest);
+    assert_eq!(
+        a.phone_features,
+        PhoneFeatures::Off,
+        "photos, until turned on"
+    );
+}
+
+#[test]
+fn serve_takes_who_extracts_on_the_phone() {
+    for (arg, want, server) in [
+        ("off", PhoneFeatures::Off, serve::PhoneFeatures::Off),
+        (
+            "super-admins",
+            PhoneFeatures::SuperAdmins,
+            serve::PhoneFeatures::SuperAdmins,
+        ),
+        (
+            "everyone",
+            PhoneFeatures::Everyone,
+            serve::PhoneFeatures::Everyone,
+        ),
+    ] {
+        let Command::Serve(a) = parse(&["serve", "--photos", "p", "--phone-features", arg])
+            .unwrap()
+            .command
+        else {
+            panic!("not serve");
+        };
+        assert_eq!(a.phone_features, want, "{arg}");
+        assert_eq!(
+            serve::PhoneFeatures::from(a.phone_features),
+            server,
+            "{arg}"
+        );
+    }
+    assert!(parse(&["serve", "--photos", "p", "--phone-features", "admins"]).is_err());
 }
 
 #[test]

@@ -510,6 +510,10 @@ struct MeOut {
     /// A crag admin's crags, when they aren't given every crag. Empty: none yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     crags: Option<Vec<climbid_engine_topo::folder::Tag>>,
+    /// The identify page extracts features on the phone and sends those
+    /// instead of the photo (issue 151). Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    phone_features: bool,
 }
 
 impl MeOut {
@@ -531,6 +535,7 @@ impl MeOut {
         };
         Self {
             editor: w.can_edit(),
+            phone_features: st.phone_features.allows(w.role),
             role: w.role,
             email: w.email,
             crags,
@@ -756,7 +761,8 @@ async fn identify(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let who = web_user(&st, &headers, true)?;
-    identify_as(st, account_key(&who), mp, true).await
+    let features_ok = st.phone_features.allows(who.role);
+    identify_as(st, account_key(&who), mp, true, features_ok).await
 }
 
 /// An account's rate-limit bucket, the same as its app sessions'. Also whose a

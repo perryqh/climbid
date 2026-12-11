@@ -25,6 +25,9 @@ const MAGIC: &[u8; 4] = b"XFD1";
 const HEADER: usize = 16;
 /// Bytes per feature.
 pub const FEATURE_BYTES: usize = 2 + 2 + 4 + 4 + DIM;
+/// The most bytes well-formed features can be: [`TOP_K`] of them. A server can
+/// refuse anything longer before decoding it.
+pub const MAX_LEN: usize = HEADER + TOP_K * FEATURE_BYTES;
 
 /// Decoded features, checked to be well formed.
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +227,7 @@ mod tests {
         assert_eq!(FEATURE_BYTES, 76);
         let b = encode(1600, 1200, 1600, 1184, &features(TOP_K, 1600, 1184)).unwrap();
         assert_eq!(b.len(), 16 + 4096 * 76);
+        assert_eq!(b.len(), MAX_LEN);
         assert_eq!(decode(&b).unwrap().len(), TOP_K);
     }
 

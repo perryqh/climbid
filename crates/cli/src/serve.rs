@@ -35,6 +35,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         digest_hour,
         no_digest,
         staging,
+        phone_features,
         session_max_idle_days,
         session_max_age_days,
         min_free_mb,
@@ -263,7 +264,12 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     if staging {
         println!("staging: Staging badge on, pretend locations allowed in Field Mode");
     }
-    let server = server.with_staging(staging);
+    if phone_features != crate::cli::PhoneFeatures::Off {
+        println!("phone features: the identify page extracts on the phone for {phone_features:?}");
+    }
+    let server = server
+        .with_staging(staging)
+        .with_phone_features(phone_features.into());
     serve::runtime()?.block_on(serve::serve(server, &host, port))
 }
 
