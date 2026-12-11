@@ -12,6 +12,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 anyhow.workspace = true
 climbid-engine-extract = { path = "../extract" }
+# The matcher alone (no files or SQLite): offline identify against downloaded crags (issue 167).
+climbid-engine-matcher = { path = "../matcher", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
 wasm-bindgen = "=0.2.130"
 
 # tract's random-number ops pull in getrandom, which needs this backend in a browser.
@@ -19,6 +23,7 @@ wasm-bindgen = "=0.2.130"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
+climbid-engine-matcher = { path = "../matcher", features = ["testing"] }
 climbid-engine-topo = { path = "../topo" }
 
 [lints]

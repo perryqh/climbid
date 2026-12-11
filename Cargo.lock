@@ -448,8 +448,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "climbid-engine-extract",
+ "climbid-engine-matcher",
  "climbid-engine-topo",
  "getrandom 0.4.3",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
 ]
 
