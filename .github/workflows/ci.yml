@@ -236,5 +236,9 @@ jobs:
         run: node crates/server/web/tests/photo_check_unit.cjs
       - name: Field Mode warns about poor photos
         run: node crates/server/web/tests/capture_check.cjs
+      - name: Offline identify and coverage check rules
+        run: node crates/server/web/tests/offline_unit.cjs
+      - name: Field Mode checks whether a wall is covered from here
+        run: node crates/server/web/tests/capture_coverage.cjs
       - name: Desk notes and voice clips
         run: node crates/server/web/tests/desk_notes.cjs
