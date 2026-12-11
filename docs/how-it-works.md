@@ -15,6 +15,8 @@ flowchart LR
     G -->|yes| H[Carry lines over, grade each]
     G -->|none nearby| I[Prescreen far references, compare top 20]
     I --> G
+    G -->|still none| S[Compare shrunk copies of the references]
+    S --> G
     G -->|close but not sure| J[Not sure: up to 3 walls]
     G -->|no| K[No match]
 ```
@@ -23,7 +25,7 @@ flowchart LR
 
 Crag admins photograph each wall on site (`/capture`) and draw every climb's line on those reference photos at the desk (`/desk/`). A line is a list of points as 0 to 1 fractions of the upright photo, with optional hidden stretches (behind a roof, round an arête). The format is in [annotation-format.md](annotation-format.md). A reference can also carry a rock mask, a polygon around the rock, so features on trees and sky are left out.
 
-Each reference photo's features are computed once and cached on disk by the photo's hash (`crates/matcher/src/matcher.rs`), so a server restart doesn't recompute them.
+Each reference photo's features are computed once and cached on disk by the photo's hash (`crates/matcher/src/matcher.rs`), so a server restart doesn't recompute them. So are the features of two shrunk copies of it (step 4).
 
 ## 2. Features: XFeat, in pure Rust
 
@@ -46,6 +48,7 @@ Phone GPS under a cliff is poor: 50 m off is normal, and one field photo was 7 k
 
 1. Every reference within 150 m of the fix (`RADIUS_M`) is compared in full.
 2. If none of those verifies, the far references get a cheap prescreen: how many of the photo's best 256 features (`PRESCREEN_K`) have a close neighbour in the reference, about a sixteenth of the cost of a full match. The 20 most alike (`FALLBACK_MAX`) are then compared in full. This keeps a no-match, the usual answer at a crag with few references, from costing a full comparison against every photo.
+3. If still nothing verifies, the photo may have been taken from farther back than the references were, so the wall shows smaller. XFeat finds features at one scale, so below about 0.6 of the reference's size matching fails, sooner when close rock (a boulder in front) takes keypoints from the wall. So every reference compared so far is compared again as copies shrunk to 0.7 and 0.5 of its size (`SCALES`), largest first, and the first copy that verifies counts. A copy keeps the full 4,096 features times its share of the area (`scaled_budget`), so both together cost about three quarters of one full comparison. A copy that only comes close is not kept: small copies have few features, so chance agreement there would put walls in "not sure" answers that aren't in the photo. A photo the references match as taken never pays for this step.
 
 ## 5. Geometry: is it really the same rock?
 
@@ -88,4 +91,4 @@ Accuracy is measured with commands in [command-line.md](command-line.md), run ag
 
 ## On the phone, offline
 
-The same matcher also builds for the browser (`crates/matcher` without its `native` feature, inside the extraction module of `crates/extract-wasm`). A phone can download one crag at a time from `/web/offline/crags/{uuid}` (`crates/server/src/offline.rs`). A crag's bundle (`crates/matcher/src/offline.rs`) holds each reference photo's features exactly as the server holds them, its GPS, wall and lines, and the server's thresholds. It holds no photos, photo names, line notes or markers. On the phone, `Offline::identify` runs steps 3 to 7 and shapes the answer with the server's own code (`crates/matcher/src/answer.rs`), so the answers are the same. Tests check that the server's and the bundle's answers are equal, in Rust, under Node and in Chromium. The one difference is the far fallback in step 4: on the phone it can only reach crags that are downloaded. That's why the Identify page asks the server whenever the phone finds no match and there's signal. A crag bundle is about 80 bytes a feature, up to 330 KB a reference photo. Matching one reference took about 0.17 s in wasm under Node on a desktop.
+The same matcher also builds for the browser (`crates/matcher` without its `native` feature, inside the extraction module of `crates/extract-wasm`). A phone can download one crag at a time from `/web/offline/crags/{uuid}` (`crates/server/src/offline.rs`). A crag's bundle (`crates/matcher/src/offline.rs`) holds each reference photo's features exactly as the server holds them, its GPS, wall and lines, and the server's thresholds. It holds no photos, photo names, line notes or markers. On the phone, `Offline::identify` runs steps 3 to 7 and shapes the answer with the server's own code (`crates/matcher/src/answer.rs`), so the answers are the same. Tests check that the server's and the bundle's answers are equal, in Rust, under Node and in Chromium. The one difference is the far fallback in step 4: on the phone it can only reach crags that are downloaded. That's why the Identify page asks the server whenever the phone finds no match and there's signal. A crag bundle is about 80 bytes a feature, up to 330 KB a reference photo, or about 570 KB with its shrunk copies. Matching one reference took about 0.17 s in wasm under Node on a desktop.

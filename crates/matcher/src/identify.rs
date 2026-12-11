@@ -32,11 +32,21 @@ pub const MAX_SOURCES: usize = 3;
 /// the common answer at a new crag, from costing a full match against every
 /// reference in the set.
 pub const FALLBACK_MAX: usize = 20;
+/// Each reference is also held shrunk to these sizes (of its working size), for a
+/// photo taken from farther back than the reference was, where the wall shows
+/// smaller. `XFeat` finds features at one scale, so below about 0.6 of the
+/// reference's size matching fails, sooner when close rock in front (a boulder)
+/// takes keypoints from the wall. Only compared when the photo as taken matches
+/// nothing (see [`identify_with`]), so close photos cost what they did.
+pub const SCALES: [f64; 2] = [0.7, 0.5];
 
 pub struct Reference {
     pub id: String,
     pub sidecar: Sidecar,
     pub features: Extracted,
+    /// The same photo's features shrunk to each of [`SCALES`] (rock mask applied),
+    /// in that order. Empty where they weren't made (some tests, older bundles).
+    pub scaled: Vec<Extracted>,
 }
 
 /// Every reference photo with at least one drawn line, with its features.
@@ -119,15 +129,19 @@ impl Reference {
             Some(s) => s.clone(),
             None => PhotoFacts::read(photo)?.sha256,
         };
-        let mut features = Extracted::cached(photo, &sha, cache)?;
+        let (mut features, mut scaled) = Extracted::cached_scales(photo, &sha, cache, &SCALES)?;
         // Matches on trees, sky or the talus say nothing about the wall.
         if let Some(mask) = sidecar.rock_mask.as_ref().filter(|m| m.len() >= 3) {
             features.retain(|p| inside(p, mask));
+            for s in &mut scaled {
+                s.retain(|p| inside(p, mask));
+            }
         }
         Ok(Some(Self {
             id: id.to_string(),
             sidecar,
             features,
+            scaled,
         }))
     }
 }
@@ -165,6 +179,15 @@ pub struct Candidate {
     /// `OpenBeta` area the reference photo was tagged with, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area_uuid: Option<String>,
+    /// Size of the reference copy compared, against its working size: 1 for the
+    /// photo itself, else one of [`SCALES`] (the photo was taken from farther back).
+    #[serde(skip_serializing_if = "is_one")]
+    pub scale: f64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, clippy::float_cmp)]
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
 }
 
 impl Candidate {
@@ -328,8 +351,8 @@ pub fn identify_with(
     p: &Params,
     use_line: &dyn Fn(&Reference, &Line) -> bool,
 ) -> Identification {
-    let compare = |r: &'_ Reference, distance_m: Option<f64>| {
-        let g = PairGeometry::new(&r.features, query, p);
+    let compare_with = |r: &Reference, f: &Extracted, scale: f64, distance_m: Option<f64>| {
+        let g = PairGeometry::new(f, query, p);
         (
             Candidate {
                 reference: r.id.clone(),
@@ -341,10 +364,13 @@ pub fn identify_with(
                 warp: g.warp(),
                 same_rock: g.same_rock(p),
                 area_uuid: r.sidecar.photo.area_uuid.clone(),
+                scale,
             },
             g,
         )
     };
+    let compare =
+        |r: &Reference, distance_m: Option<f64>| compare_with(r, &r.features, 1.0, distance_m);
     let mut out_of_range = Vec::new();
     let mut scored: Vec<(Candidate, &Reference, PairGeometry)> = Vec::new();
     for r in index
@@ -367,6 +393,24 @@ pub fn identify_with(
         for (r, distance_m) in fallback_shortlist(&mut out_of_range, query) {
             let (c, g) = compare(r, distance_m);
             scored.push((c, r, g));
+        }
+    }
+    // Still nothing: maybe the photo was taken from farther back than the
+    // references, so the wall shows smaller. Compare each reference's shrunk
+    // copies, largest first, and take the first that verifies. One that only
+    // comes close is not kept: small copies have few features, so chance
+    // agreement there would put walls in "not sure" answers that aren't in
+    // the photo.
+    if !scored.iter().any(|s| s.0.verified(p)) {
+        for (c, r, g) in &mut scored {
+            for (f, &scale) in r.scaled.iter().zip(&SCALES) {
+                let (sc, sg) = compare_with(r, f, scale, c.distance_m);
+                if sc.verified(p) {
+                    *c = sc;
+                    *g = sg;
+                    break;
+                }
+            }
         }
     }
     let out_of_range = out_of_range.len();
@@ -553,6 +597,7 @@ mod tests {
             id: id.into(),
             sidecar,
             features: Extracted::from_image(img).unwrap(),
+            scaled: vec![],
         }
     }
 
@@ -573,6 +618,7 @@ mod tests {
             warp: Some(warp),
             same_rock: inliers >= Params::default().min_global,
             area_uuid: area.map(str::to_string),
+            scale: 1.0,
         }
     }
 
@@ -764,6 +810,7 @@ mod tests {
                 id: format!("decoy-{k:02}"),
                 sidecar: d.sidecar.clone(),
                 features: d.features.clone(),
+                scaled: vec![],
             });
         }
         references.push(reference("zz-wall", Some([43.44, -89.69]), 7));
@@ -827,6 +874,84 @@ mod tests {
         // Other rock: too few to be the same rock.
         let other = reference("other", None, 99);
         assert!(query_inliers(&other, &query, &p).len() < p.min_global);
+    }
+
+    /// A wall photographed from farther back than its reference, over a close
+    /// boulder filling the rest of the frame: the reference as taken can't match
+    /// it, its shrunk copies can, and the lines land on the wall's part.
+    #[test]
+    fn a_wall_shot_from_farther_back_behind_a_boulder_matches_a_shrunk_copy() {
+        use crate::features::tests_support::{busy, texture};
+        use crate::matcher::shrink;
+        let (w, h) = (1600, 1200);
+        let wall = texture(w, h, 7);
+        let mut r = reference("wall", None, 7);
+        r.sidecar.photo.width = w;
+        r.sidecar.photo.height = h;
+        r.features = Extracted::from_image(wall.clone()).unwrap();
+        // The photo: the wall at 0.45 of the reference's size, top centre, and
+        // the boulder everywhere else (over half the frame).
+        let small = shrink(&wall, 0.45).to_rgb8();
+        let mut photo = busy(w, h, 99);
+        let x0 = (w - small.width()) / 2;
+        image::imageops::replace(&mut photo, &small, i64::from(x0), 0);
+        let query = Extracted::from_image(image::DynamicImage::ImageRgb8(photo)).unwrap();
+        let p = Params::default();
+
+        let as_taken = Index {
+            references: vec![Reference {
+                id: r.id.clone(),
+                sidecar: r.sidecar.clone(),
+                features: r.features.clone(),
+                scaled: vec![],
+            }],
+        };
+        let id = identify(&as_taken, &query, None, &[], RADIUS_M, &p);
+        assert!(!id.matched(), "{}", summary(&id));
+
+        r.scaled = SCALES
+            .iter()
+            .map(|&s| Extracted::shrunk(&wall, s).unwrap())
+            .collect();
+        let index = Index {
+            references: vec![r],
+        };
+        let id = identify(&index, &query, None, &[], RADIUS_M, &p);
+        assert!(id.matched(), "{}", summary(&id));
+        let best = id.best().unwrap();
+        assert!(SCALES.contains(&best.scale), "{best:?}");
+        assert_eq!(serde_json::to_value(best).unwrap()["scale"], best.scale);
+        // The line runs up the wall's part of the photo, not over the boulder.
+        assert_eq!(id.lines.len(), 1);
+        let (left, right) = (
+            f64::from(x0) / f64::from(w),
+            1.0 - f64::from(x0) / f64::from(w),
+        );
+        for q in &id.lines[0].line.points {
+            assert!((left..right).contains(&q[0]) && q[1] < 0.47, "{q:?}");
+        }
+    }
+
+    /// A photo the references match as taken never pays for the shrunk copies.
+    #[test]
+    fn a_match_as_taken_compares_no_shrunk_copy() {
+        let mut r = reference("wall", None, 7);
+        // Copies that would match nothing: if compared and kept, the test fails.
+        r.scaled = vec![reference("x", None, 99).features];
+        let index = Index {
+            references: vec![r],
+        };
+        let query =
+            Extracted::from_image(crate::features::tests_support::texture(480, 640, 7)).unwrap();
+        let id = identify(&index, &query, None, &[], RADIUS_M, &Params::default());
+        assert!(id.matched());
+        assert!((id.candidates[0].scale - 1.0).abs() < 1e-9);
+        assert!(
+            serde_json::to_value(&id.candidates[0])
+                .unwrap()
+                .get("scale")
+                .is_none()
+        );
     }
 
     #[test]

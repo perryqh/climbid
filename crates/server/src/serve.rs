@@ -1820,6 +1820,7 @@ mod tests {
             warp: None,
             same_rock: false,
             area_uuid: area.map(str::to_string),
+            scale: 1.0,
         };
         let id = Identification {
             gps: Some(AT),
@@ -1889,6 +1890,7 @@ mod tests {
                     }),
                     same_rock: true,
                     area_uuid: Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10".into()),
+                    scale: 1.0,
                 }],
                 out_of_range: 0,
                 fell_back: false,

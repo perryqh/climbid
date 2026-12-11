@@ -12,7 +12,8 @@
 //! Layout, little endian: magic `CIO1`, a `u32` header length, the header as
 //! JSON ([`Header`]), then each reference's features as
 //! [`Extracted::to_exact_bytes`], in the header's order, each as long as its
-//! `feature_bytes` says.
+//! `feature_bytes` says and followed by its shrunk copies' features (see
+//! [`crate::identify::SCALES`]), each as long as `scaled_feature_bytes` says.
 
 use crate::answer::{ClimbOut, ImageSize, Shaped, SuggestionOut, retake_hint, shape};
 use crate::identify::{Index, Reference, identify};
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The header's `format`. A phone refuses any other, and downloads again.
-pub const FORMAT: &str = "climbid-offline@1";
+pub const FORMAT: &str = "climbid-offline@2";
 const MAGIC: &[u8; 4] = b"CIO1";
 /// The largest header a phone reads: far more than any crag needs.
 pub const MAX_HEADER: usize = 16 << 20;
@@ -61,6 +62,9 @@ pub struct ReferenceMeta {
     pub lines: Vec<Line>,
     /// Length of its features in the bundle.
     pub feature_bytes: usize,
+    /// Length of each shrunk copy's features, in [`crate::identify::SCALES`] order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scaled_feature_bytes: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -79,10 +83,14 @@ pub fn encode(mut header: Header, references: &[(String, &Reference)]) -> Vec<u8
         .iter()
         .map(|(_, r)| r.features.to_exact_bytes())
         .collect();
+    let scaled: Vec<Vec<Vec<u8>>> = references
+        .iter()
+        .map(|(_, r)| r.scaled.iter().map(Extracted::to_exact_bytes).collect())
+        .collect();
     header.references = references
         .iter()
-        .zip(&features)
-        .map(|((id, r), f)| ReferenceMeta {
+        .zip(features.iter().zip(&scaled))
+        .map(|((id, r), (f, sc))| ReferenceMeta {
             id: id.clone(),
             area_uuid: r.sidecar.photo.area_uuid.clone(),
             gps: r.sidecar.photo.gps,
@@ -90,10 +98,13 @@ pub fn encode(mut header: Header, references: &[(String, &Reference)]) -> Vec<u8
             height: r.sidecar.photo.height,
             lines: r.sidecar.lines.iter().map(identify_part).collect(),
             feature_bytes: f.len(),
+            scaled_feature_bytes: sc.iter().map(Vec::len).collect(),
         })
         .collect();
     let json = serde_json::to_vec(&header).expect("a header serializes");
-    let mut out = Vec::with_capacity(8 + json.len() + features.iter().map(Vec::len).sum::<usize>());
+    let body = features.iter().map(Vec::len).sum::<usize>()
+        + scaled.iter().flatten().map(Vec::len).sum::<usize>();
+    let mut out = Vec::with_capacity(8 + json.len() + body);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(
         &u32::try_from(json.len())
@@ -101,8 +112,11 @@ pub fn encode(mut header: Header, references: &[(String, &Reference)]) -> Vec<u8
             .to_le_bytes(),
     );
     out.extend_from_slice(&json);
-    for f in &features {
+    for (f, sc) in features.iter().zip(&scaled) {
         out.extend_from_slice(f);
+        for s in sc {
+            out.extend_from_slice(s);
+        }
     }
     out
 }
@@ -158,13 +172,25 @@ pub fn decode(b: &[u8]) -> Result<Bundle, BadBundle> {
     let mut at = 8 + n;
     let mut references = Vec::with_capacity(header.references.len());
     for m in &header.references {
-        let end = at
-            .checked_add(m.feature_bytes)
-            .filter(|&e| e <= b.len())
-            .ok_or_else(|| bad("features run past the end"))?;
-        let features = Extracted::from_exact_bytes(&b[at..end])
-            .ok_or_else(|| BadBundle(format!("features of {}", m.id)))?;
-        at = end;
+        if m.scaled_feature_bytes.len() > crate::identify::SCALES.len() {
+            return Err(BadBundle(format!("shrunk copies of {}", m.id)));
+        }
+        let mut take = |len: usize| -> Result<Extracted, BadBundle> {
+            let end = at
+                .checked_add(len)
+                .filter(|&e| e <= b.len())
+                .ok_or_else(|| bad("features run past the end"))?;
+            let x = Extracted::from_exact_bytes(&b[at..end])
+                .ok_or_else(|| BadBundle(format!("features of {}", m.id)))?;
+            at = end;
+            Ok(x)
+        };
+        let features = take(m.feature_bytes)?;
+        let scaled = m
+            .scaled_feature_bytes
+            .iter()
+            .map(|&len| take(len))
+            .collect::<Result<Vec<_>, _>>()?;
         references.push(Reference {
             id: m.id.clone(),
             sidecar: Sidecar {
@@ -185,6 +211,7 @@ pub fn decode(b: &[u8]) -> Result<Bundle, BadBundle> {
                 updated_at: String::new(),
             },
             features,
+            scaled,
         });
     }
     if at != b.len() {
@@ -360,6 +387,14 @@ mod tests {
     fn reference(id: &str, area: &str, gps: [f64; 2], seed: u64) -> Reference {
         let mut features = Extracted::from_image(texture(480, 360, seed)).unwrap();
         features.retain(|p| p[1] > 0.05);
+        let scaled = crate::identify::SCALES
+            .iter()
+            .map(|&s| {
+                let mut x = Extracted::shrunk(&texture(480, 360, seed), s).unwrap();
+                x.retain(|p| p[1] > 0.05);
+                x
+            })
+            .collect();
         Reference {
             id: id.to_string(),
             sidecar: serde_json::from_value(serde_json::json!({
@@ -375,6 +410,7 @@ mod tests {
             }))
             .unwrap(),
             features,
+            scaled,
         }
     }
 
@@ -420,6 +456,11 @@ mod tests {
         for (r, o) in back.references.iter().zip([&a, &b]) {
             assert_eq!(r.id, o.id);
             assert_eq!(r.features.to_exact_bytes(), o.features.to_exact_bytes());
+            assert_eq!(r.scaled.len(), crate::identify::SCALES.len());
+            for (x, y) in r.scaled.iter().zip(&o.scaled) {
+                assert_eq!(x.to_exact_bytes(), y.to_exact_bytes());
+                assert!(x.width < o.features.width);
+            }
             assert_eq!(r.sidecar.lines.len(), o.sidecar.lines.len());
             assert_eq!(r.sidecar.lines[0].points, o.sidecar.lines[0].points);
             assert_eq!(r.sidecar.lines[0].climb_uuid, o.sidecar.lines[0].climb_uuid);
@@ -466,7 +507,7 @@ mod tests {
         long[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode(&long).is_err());
         let mut h = header("crag");
-        h.format = "climbid-offline@2".to_string();
+        h.format = "climbid-offline@1".to_string();
         let e = decode(&encode(h, &named(&[&a]))).err().unwrap();
         assert!(e.to_string().contains("format"), "{e}");
     }

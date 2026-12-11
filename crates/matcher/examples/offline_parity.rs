@@ -54,6 +54,7 @@ fn reference(n: usize, seed: u64) -> Reference {
         id: format!("r{n}"),
         sidecar,
         features: Extracted::from_image(texture(1200, 900, seed)).expect("features"),
+        scaled: vec![],
     }
 }
 

@@ -44,6 +44,7 @@ pub fn reference(id: &str, seed: u64, area: Option<&str>) -> Reference {
         id: id.into(),
         sidecar,
         features,
+        scaled: vec![],
     }
 }
 

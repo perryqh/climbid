@@ -137,6 +137,7 @@ mod tests {
             }))
             .unwrap(),
             features: Extracted::from_image(img).unwrap(),
+            scaled: vec![],
         };
         let header = Header {
             format: FORMAT.into(),

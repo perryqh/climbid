@@ -368,6 +368,7 @@ mod tests {
             id: id.to_string(),
             sidecar,
             features: Extracted::from_features(4, 3, &[]),
+            scaled: vec![],
         }
     }
 
