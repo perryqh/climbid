@@ -11,6 +11,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 climbid-engine-lines = { path = "../lines" }
+# The climb catalogue (issue 181): the pack's queries, without SQLite.
+climbid-engine-topo = { path = "../topo", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
 wasm-bindgen = "=0.2.130"
 
 [lints]

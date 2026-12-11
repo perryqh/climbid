@@ -340,15 +340,30 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     // rebuilds them and fails on a difference). Small, so pages that only handle
     // lines never pay for the extraction model.
     assert_eq!(&LINES_WASM[..4], b"\0asm");
-    // Rock pieces (issue 183) and Follow tracing (issue 165) live here too; still
-    // a small fraction of the 6 MB extraction module.
-    assert!(LINES_WASM.len() < 250_000, "{} bytes", LINES_WASM.len());
+    // Rock pieces (issue 183), Follow tracing (issue 165) and the climb
+    // catalogue (issue 181, with serde_json) live here too; still a small
+    // fraction of the 6 MB extraction module.
+    assert!(LINES_WASM.len() < 400_000, "{} bytes", LINES_WASM.len());
     assert!(LINES_GLUE_JS.starts_with("let climbidLinesWasm = (function(exports) {"));
     assert!(LINES_GLUE_JS.contains("exports.editable = editable;"));
     // The share image's layout (issue 145) is in the same module.
     assert!(LINES_GLUE_JS.contains("exports.ShareScene = ShareScene;"));
     // So are the desk's rock pieces (issue 183).
     assert!(LINES_GLUE_JS.contains("exports.RockPieces = RockPieces;"));
+    // And the climb catalogue and distances (issue 181), which Field Mode and
+    // Coverage load before their own scripts.
+    assert!(LINES_GLUE_JS.contains("exports.Catalog = Catalog;"));
+    assert!(LINES_GLUE_JS.contains("exports.metres = metres;"));
+    for html in [CAPTURE_HTML, COVERAGE_HTML] {
+        let lines = html.find("/web/lines.js").expect("loads lines.js");
+        assert!(
+            lines
+                < html
+                    .find("/web/capture.js")
+                    .or(html.find("/web/coverage.js"))
+                    .unwrap()
+        );
+    }
     // The loader fetches the glue and the module from where the server serves them.
     // (beside lines.js itself: /web/ here, the desk's own copy on the desk).
     assert!(LINES_JS.contains(r#"new URL("lines-glue.js", HERE)"#));
@@ -2558,9 +2573,12 @@ async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names(
         js.contains(r#"climbid.call("/desk/api/climbs/all")"#),
         "searches a kept list, so it works with no signal"
     );
-    // Walls near the fix come from the same list: climbs name their area.
+    // Walls near the fix, search and left-to-right come from the same list, in
+    // the server's own Rust catalogue (issue 181), not a JS copy.
     assert!(html.contains(r#"<div id="near" class="chips muted"></div>"#));
-    assert!(js.contains("all.areas") && js.contains("c.area_uuid"));
+    assert!(js.contains("await climbidLines.catalog(all)"));
+    assert!(js.contains("catalog.wallsNear(") && js.contains("catalog.search(q, 8)"));
+    assert!(!js.contains("function metres") && !js.contains("function placeOf"));
     assert!(js.contains("requireSignIn({ editor: true })"));
     // Every field the page sends is one the server reads, and the id matches.
     for f in [

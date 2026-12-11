@@ -28,6 +28,9 @@ const FILES = {
   '/web/phone.js': ['phone.js', 'text/javascript'],
   '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/capture.js': ['capture.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
 };
 
 // Tagged in this order, but OpenBeta lists Left Crack left of Right Arete.
@@ -84,7 +87,7 @@ async function open(context) {
   const fake = await fakeServer(page);
   await page.goto(`${ORIGIN}/capture`);
   await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
-  await page.waitForFunction(() => allClimbs.length > 0);
+  await page.waitForFunction(() => catalog !== null);
   return { page, server: fake, errors };
 }
 

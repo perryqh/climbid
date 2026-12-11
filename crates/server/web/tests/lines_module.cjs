@@ -93,6 +93,53 @@ async function conversions(browser) {
   await p.close();
 }
 
+async function catalogue(browser) {
+  // The climb catalogue (issue 181): the server's search, walls near a point,
+  // left to right and distances, from the listing /desk/api/climbs/all sends.
+  const { p, s } = await page(browser);
+  const out = await p.evaluate(async () => {
+    const all = {
+      climbs: [
+        { uuid: 'b', name: 'Big Flat Iron', grade: '5.4', left_right_index: 2, area_uuid: 'flat' },
+        { uuid: 't', name: 'The Flatiron', grade: '5.6', left_right_index: 1, area_uuid: 'flat' },
+        { uuid: 'u', name: 'Unknown Spot', grade: null, left_right_index: 999999, area_uuid: 'flat' },
+        { uuid: 'p', name: 'Pedestal Route', grade: '5.8', left_right_index: null, area_uuid: 'ped' },
+      ],
+      areas: [
+        { uuid: 'park', name: 'East Bluff', parent_uuid: null, lat: 43.4136, lng: -89.7124 },
+        { uuid: 'flat', name: '4. Flatiron', parent_uuid: 'park', lat: 43.41363, lng: -89.71238 },
+        { uuid: 'ped', name: '05: Pedestal Buttress', parent_uuid: 'park', lat: null, lng: null },
+      ],
+    };
+    const c = await climbidLines.catalog(all);
+    const names = (v) => v.map((x) => x.name);
+    const r = {
+      size: c.size,
+      search: names(c.search('FLAT')),
+      first: names(c.search('flat', 1)),
+      walls: c.wallsNear({ lat: 43.41363, lng: -89.71238 }, 150, 6).map((w) => [w.uuid, Math.round(w.distance_m)]),
+      inFlat: names(c.climbsIn('flat')),
+      tagged: names(c.taggedOrder([{ uuid: 'local:x', name: 'Mystery' }, { uuid: 'b', name: 'B' }, { uuid: 't', name: 'T' }])),
+      near: c.near('', { lat: 43.41363, lng: -89.71238 }, ['p']).area_name,
+      metres: climbidLines.metres({ lat: 43, lng: -89 }, { lat: 43.001, lng: -89 }),
+    };
+    c.free();
+    return r;
+  });
+  assert.equal(out.size, 4);
+  assert.deepEqual(out.search, ['Big Flat Iron', 'The Flatiron']);
+  assert.deepEqual(out.first, ['Big Flat Iron']);
+  // Pedestal has no point of its own, so it sits at East Bluff's, 4 m off.
+  assert.deepEqual(out.walls, [['flat', 0], ['ped', 4]]);
+  // OpenBeta's 999999 means "don't know": last.
+  assert.deepEqual(out.inFlat, ['The Flatiron', 'Big Flat Iron', 'Unknown Spot']);
+  assert.deepEqual(out.tagged, ['The Flatiron', 'Big Flat Iron', 'Mystery']);
+  assert.equal(out.near, '4. Flatiron');
+  assert.ok(Math.abs(out.metres - 111.19) < 0.1, String(out.metres));
+  assert.deepEqual(s.errors, []);
+  await p.close();
+}
+
 async function retriesAfterNoSignal(browser) {
   const { p, s } = await page(browser, { failFirst: true });
   const first = await p.evaluate(() => climbidLines.load().then(() => 'ok', (e) => e.message));
@@ -109,6 +156,7 @@ async function retriesAfterNoSignal(browser) {
   const browser = await chromium.launch();
   try {
     await conversions(browser);
+    await catalogue(browser);
     await retriesAfterNoSignal(browser);
     console.log('lines module: ok');
   } finally {

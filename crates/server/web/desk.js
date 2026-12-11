@@ -1221,7 +1221,12 @@ function finishLine() {
 
 // ---------- walking the climbs ----------
 
-/** Where a climb sits left to right: OpenBeta's left_right_index, unknown last. */
+/**
+ * Where a climb sits left to right: OpenBeta's left_right_index, unknown last.
+ * The same rule as the server's (topo's sort_left_to_right, issue 181), which
+ * already sends every list in this order; this only keeps the walk right when
+ * lists are joined.
+ */
 function lrKey(c) {
   const i = c.left_right_index;
   // OpenBeta writes 999999 when it doesn't know the order.

@@ -3,14 +3,15 @@
 // The browser runs the same code the server does, compiled to a small
 // WebAssembly module (crates/lines-wasm, built into lines.wasm and
 // lines-glue.js by scripts/build_lines_wasm.sh), instead of a JavaScript copy
-// that could drift from it. The module is about 100 KB and loads only when
+// that could drift from it. The module is about 280 KB (115 KB compressed) and loads only when
 // a page first needs it: pages that never touch lines don't fetch it, and it
 // never loads the extraction model.
 //
 // Used by the reference-photo offer (reference.js) and the /suggest/ editor
 // (desk.js) to turn an identify answer's drawn lines into editable ones, by
-// the share image (share.js) for its layout, and by the desk (desk.js) to pick
-// rock pieces and outline them as a rock mask (issue 183).
+// the share image (share.js) for its layout, by the desk (desk.js) to pick
+// rock pieces and outline them as a rock mask (issue 183), and by Field Mode
+// and Coverage for the climb catalogue and distances (issue 181).
 "use strict";
 
 const climbidLines = (() => {
@@ -131,5 +132,43 @@ const climbidLines = (() => {
     };
   }
 
-  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces };
+  /**
+   * Great-circle metres between two `{ lat, lng }` (Rust's `topo::geo::metres`).
+   * Call after load().
+   */
+  function metres(a, b) {
+    return climbidLinesWasm.metres(a.lat, a.lng, b.lat, b.lng);
+  }
+
+  /**
+   * The climb catalogue in Rust (`climbid_engine_topo::pack`, issue 181), built
+   * from what /desk/api/climbs/all sends, so search, nearby walls and
+   * left-to-right order come out as the server's do, with no signal. Loads the
+   * module first. Gives:
+   * - `size`: how many climbs it holds;
+   * - `search(q, limit)`: climbs whose name holds `q`, by name;
+   * - `wallsNear({ lat, lng }, reachM, max)`: `[{ uuid, name, distance_m }]`,
+   *   areas holding climbs, nearest first;
+   * - `climbsIn(area)`: one area's own climbs, left to right;
+   * - `taggedOrder([{ uuid, name }])`: tagged climbs left to right where the
+   *   catalogue knows them, then the rest as tagged;
+   * - `near(area, { lat, lng } | null, onUuids)`: the suggest page's climb
+   *   groups for a photo;
+   * - `free()`.
+   */
+  async function catalog(listing) {
+    await load();
+    const c = new climbidLinesWasm.Catalog(JSON.stringify(listing));
+    return {
+      size: c.climbs(),
+      search: (q, limit = 30) => JSON.parse(c.search(q, limit)),
+      wallsNear: (fix, reachM, max) => JSON.parse(c.walls_near(fix.lat, fix.lng, reachM, max)),
+      climbsIn: (area) => JSON.parse(c.climbs_in(area)),
+      taggedOrder: (tags) => JSON.parse(c.tagged_order(JSON.stringify(tags.map((t) => [t.uuid, t.name])))),
+      near: (area, gps, on) => JSON.parse(c.near(area || "", gps ? gps.lat : NaN, gps ? gps.lng : NaN, (on || []).join(","))),
+      free: () => c.free(),
+    };
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog };
 })();

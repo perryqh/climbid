@@ -33,6 +33,9 @@ const FILES = {
   '/web/index.js': ['index.js', 'text/javascript'],
   '/web/history.js': ['history.js', 'text/javascript'],
   '/web/coverage.js': ['coverage.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
   '/web/health.js': ['health.js', 'text/javascript'],
 };
 

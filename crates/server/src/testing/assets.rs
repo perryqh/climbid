@@ -18,6 +18,7 @@ pub const SENDS_JS: &str = crate::web::SENDS_JS;
 pub const SHARE_JS: &str = crate::web::SHARE_JS;
 pub const AUTOSHOOT_JS: &str = crate::web::AUTOSHOOT_JS;
 pub const CAPTURE_HTML: &str = crate::web::CAPTURE_HTML;
+pub const COVERAGE_HTML: &str = crate::coverage::COVERAGE_HTML;
 pub const SW_JS: &str = crate::web::SW_JS;
 pub const EXTRACT_WORKER_JS: &str = crate::web::EXTRACT_WORKER_JS;
 pub const PHONE_JS: &str = crate::web::PHONE_JS;

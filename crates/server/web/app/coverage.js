@@ -4,7 +4,8 @@
 //
 // The identify page links here as /coverage#near=<lat>,<lng> after a "no
 // reference photos here" answer. The fragment never reaches the server: the
-// distances below are worked out in this browser.
+// distances below are worked out in this browser, by the server's own Rust
+// (lines.js, issue 181).
 
 const STATUS_TEXT = { lines: "Lines: Identify works", photos: "Photos, no lines yet", none: "Nothing yet" };
 // Past this, the nearest covered wall is too far to be the one in the photo.
@@ -37,13 +38,9 @@ function nearFromHash(hash) {
   return { lat, lng };
 }
 
-/** Great-circle metres between two {lat, lng}. */
+/** Great-circle metres between two {lat, lng}. Only once the module has loaded (main). */
 function metres(a, b) {
-  const rad = Math.PI / 180;
-  const dLat = (b.lat - a.lat) * rad;
-  const dLng = (b.lng - a.lng) * rad;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
-  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+  return climbidLines.metres(a, b);
 }
 
 function distanceText(m) {
@@ -276,7 +273,15 @@ function render(data, near) {
 async function main() {
   const me = await climbid.requireSignIn();
   if (!me) return;
-  const near = nearFromHash(location.hash);
+  let near = nearFromHash(location.hash);
+  // Distances need the route-line module; without it the page still lists walls.
+  if (near) {
+    try {
+      await climbidLines.load();
+    } catch (_) {
+      near = null;
+    }
+  }
   // Crags to download for offline identify (offline.js); works with no signal too.
   if (typeof renderOfflineCrags === "function") renderOfflineCrags(document.getElementById("offline"));
   try {

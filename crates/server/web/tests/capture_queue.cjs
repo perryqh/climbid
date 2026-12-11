@@ -25,6 +25,9 @@ const FILES = {
   '/web/phone.js': ['phone.js', 'text/javascript'],
   '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/capture.js': ['capture.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
 };
 
 // Not a real JPEG: the fake server doesn't read it, and the page sends a small

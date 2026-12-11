@@ -2,7 +2,7 @@
 # Builds the browser module of the route-line geometry (crates/lines-wasm,
 # issue 166) into crates/server/web/app/, where it is checked in:
 #
-#   lines.wasm         the module (about 100 KB)
+#   lines.wasm         the module (about 280 KB)
 #   lines-glue.js      wasm-bindgen's glue, a classic script defining climbidLinesWasm
 #
 # web/app/lines.js loads both. The module is checked in so the server build and

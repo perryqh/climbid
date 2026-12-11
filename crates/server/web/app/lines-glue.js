@@ -5,6 +5,167 @@ let climbidLinesWasm = (function(exports) {
     }
 
     /**
+     * The climb catalogue (`climbid_engine_topo::pack`, issue 181), built from the
+     * listing `/desk/api/climbs/all` sends: the same searches and lists the server
+     * gives, for a phone with no signal. Answers are JSON.
+     */
+    class Catalog {
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            CatalogFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_catalog_free(ptr, 0);
+        }
+        /**
+         * How many climbs it holds.
+         * @returns {number}
+         */
+        climbs() {
+            const ret = wasm.catalog_climbs(this.__wbg_ptr);
+            return ret >>> 0;
+        }
+        /**
+         * The climbs of one area itself, left to right: `[ClimbRow]`.
+         * @param {string} area
+         * @returns {string}
+         */
+        climbs_in(area) {
+            let deferred2_0;
+            let deferred2_1;
+            try {
+                const ptr0 = passStringToWasm0(area, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                const len0 = WASM_VECTOR_LEN;
+                const ret = wasm.catalog_climbs_in(this.__wbg_ptr, ptr0, len0);
+                deferred2_0 = ret[0];
+                deferred2_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+            }
+        }
+        /**
+         * The climbs to offer for a photo (the suggest page's `api/near`): `area`
+         * may be empty, `lat`/`lng` NaN when unknown, `on` the climbs already on
+         * the photo, comma separated.
+         * @param {string} area
+         * @param {number} lat
+         * @param {number} lng
+         * @param {string} on
+         * @returns {string}
+         */
+        near(area, lat, lng, on) {
+            let deferred5_0;
+            let deferred5_1;
+            try {
+                const val3 = +lat;
+                const val4 = +lng;
+                let ptr0, len0, ptr1, len1;
+                try {
+                    ptr0 = passStringToWasm0(area, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                    len0 = WASM_VECTOR_LEN;
+                    ptr1 = passStringToWasm0(on, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                    len1 = WASM_VECTOR_LEN;
+                } catch (e) {
+                    if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                    if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                    throw e;
+                }
+                const ret = wasm.catalog_near(this.__wbg_ptr, ptr0, len0, val3, val4, ptr1, len1);
+                deferred5_0 = ret[0];
+                deferred5_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred5_0, deferred5_1, 1);
+            }
+        }
+        /**
+         * From the listing's JSON. Throws on JSON that isn't a listing.
+         * @param {string} listing
+         */
+        constructor(listing) {
+            const ptr0 = passStringToWasm0(listing, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.catalog_new(ptr0, len0);
+            if (ret[2]) {
+                throw takeFromExternrefTable0(ret[1]);
+            }
+            this.__wbg_ptr = ret[0];
+            CatalogFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        }
+        /**
+         * Climbs whose name holds `query` (case ignored), by name, at most `limit`:
+         * `[ClimbRow]`, as the desk's search answers.
+         * @param {string} query
+         * @param {number} limit
+         * @returns {string}
+         */
+        search(query, limit) {
+            let deferred3_0;
+            let deferred3_1;
+            try {
+                const val2 = +limit;
+                const ptr0 = passStringToWasm0(query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                const len0 = WASM_VECTOR_LEN;
+                const ret = wasm.catalog_search(this.__wbg_ptr, ptr0, len0, val2);
+                deferred3_0 = ret[0];
+                deferred3_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+            }
+        }
+        /**
+         * Tagged climbs in the order pages list them (known ones left to right,
+         * then the rest as tagged). `tags` is JSON `[[uuid, name], ...]`; gives
+         * `[ClimbRow]`, or `[]` for JSON that isn't such a list.
+         * @param {string} tags
+         * @returns {string}
+         */
+        tagged_order(tags) {
+            let deferred2_0;
+            let deferred2_1;
+            try {
+                const ptr0 = passStringToWasm0(tags, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                const len0 = WASM_VECTOR_LEN;
+                const ret = wasm.catalog_tagged_order(this.__wbg_ptr, ptr0, len0);
+                deferred2_0 = ret[0];
+                deferred2_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+            }
+        }
+        /**
+         * The walls (areas holding climbs) within `reach_m` of the point, nearest
+         * first, at most `max`: `[{uuid, name, distance_m}]`.
+         * @param {number} lat
+         * @param {number} lng
+         * @param {number} reach_m
+         * @param {number} max
+         * @returns {string}
+         */
+        walls_near(lat, lng, reach_m, max) {
+            let deferred1_0;
+            let deferred1_1;
+            try {
+                const ret = wasm.catalog_walls_near(this.__wbg_ptr, lat, lng, reach_m, max);
+                deferred1_0 = ret[0];
+                deferred1_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+            }
+        }
+    }
+    if (Symbol.dispose) Catalog.prototype[Symbol.dispose] = Catalog.prototype.free;
+    exports.Catalog = Catalog;
+
+    /**
      * A photo's rock pieces (`climbid_engine_lines::mask`), added a piece at a
      * time: `new RockPieces(width, height)`, `piece(points, ringLengths)` for each
      * piece in the server's order, then `at(u, v)` for the piece a tap means and
@@ -191,9 +352,27 @@ let climbidLinesWasm = (function(exports) {
         return v3;
     }
     exports.editable = editable;
+
+    /**
+     * Great-circle metres between two GPS points (`climbid_engine_topo::geo::metres`).
+     * @param {number} lat_a
+     * @param {number} lng_a
+     * @param {number} lat_b
+     * @param {number} lng_b
+     * @returns {number}
+     */
+    function metres(lat_a, lng_a, lat_b, lng_b) {
+        const ret = wasm.metres(lat_a, lng_a, lat_b, lng_b);
+        return ret;
+    }
+    exports.metres = metres;
     function __wbg_get_imports() {
         const import0 = {
             __proto__: null,
+            __wbg_Error_208446807d0d1e30: function(arg0, arg1) {
+                const ret = Error(getStringFromWasm0(arg0, arg1));
+                return ret;
+            },
             __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
                 throw new Error(getStringFromWasm0(arg0, arg1));
             },
@@ -212,6 +391,9 @@ let climbidLinesWasm = (function(exports) {
         };
     }
 
+    const CatalogFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_catalog_free(ptr, 1));
     const RockPiecesFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_rockpieces_free(ptr, 1));
@@ -309,6 +491,12 @@ let climbidLinesWasm = (function(exports) {
 
         WASM_VECTOR_LEN = offset;
         return ptr;
+    }
+
+    function takeFromExternrefTable0(idx) {
+        const value = wasm.__wbindgen_externrefs.get(idx);
+        wasm.__externref_table_dealloc(idx);
+        return value;
     }
 
     let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });

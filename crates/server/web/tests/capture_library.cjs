@@ -30,6 +30,9 @@ const FILES = {
   '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/capture.js': ['capture.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
 };
 
 const PEDESTAL = { uuid: 'a-ped', name: 'Pedestal Buttress', parent_uuid: 'a-east', lat: 43.4185, lng: -89.7231 };

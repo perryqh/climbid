@@ -21,7 +21,6 @@ pub mod db;
 pub mod folder;
 pub mod format;
 pub mod geo;
-#[cfg(feature = "native")]
 pub mod pack;
 #[cfg(feature = "native")]
 pub mod photo;
