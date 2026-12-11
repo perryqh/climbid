@@ -8,7 +8,7 @@ use std::path::Path;
 /// `sessions list|revoke`.
 pub fn sessions(db: &Path, action: SessionsAction) -> anyhow::Result<()> {
     anyhow::ensure!(db.exists(), "{} doesn't exist; pass --db", db.display());
-    // No config files here: these commands only read and delete sessions.
+    // No config files here: these commands read, open and delete sessions.
     let accounts = accounts::Accounts::open(db, &[], &[])?;
     match action {
         SessionsAction::List => {
@@ -31,6 +31,24 @@ pub fn sessions(db: &Path, action: SessionsAction) -> anyhow::Result<()> {
         SessionsAction::Revoke { email } => {
             let n = accounts.revoke_email(&email)?;
             println!("Ended {n} session(s) for {}", email.trim().to_lowercase());
+        }
+        SessionsAction::New { email } => {
+            let who = accounts
+                .who_by_email(&email)?
+                .ok_or_else(|| anyhow::anyhow!("{} isn't invited", email.trim()))?;
+            anyhow::ensure!(
+                who.can_edit(),
+                "{} is a {}: the MCP tools are for crag admins and super admins",
+                who.email,
+                who.role
+            );
+            let token = accounts.open_session_for(&email)?;
+            // The token on stdout alone, so it can be piped; the rest to stderr.
+            eprintln!(
+                "Session for {} ({}). Shown once; `sessions revoke {}` ends it.",
+                who.email, who.role, who.email
+            );
+            println!("{token}");
         }
     }
     Ok(())

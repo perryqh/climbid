@@ -14,7 +14,7 @@
 //! way across restarts. While nobody is a super admin, the editors in the files
 //! become super admins: that is how the first one is made.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use climbid_engine_topo::db::{Person, UserId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -448,6 +448,41 @@ impl Accounts {
         )
         .map_err(|e| SignInError::Internal(e.to_string()))?;
         Ok((token, email))
+    }
+
+    /// Opens a session for the invited person at `email` without Google, for a
+    /// tool that signs in with a bearer token (the operator's MCP endpoint).
+    /// Run on the server by someone who can read the database anyway. The
+    /// session is theirs like any other: same role, same idle and age limits,
+    /// ended by `sessions revoke` and by "sign out everywhere" once they have
+    /// signed in on the web. Returns the token, shown once; only its hash is kept.
+    pub fn open_session_for(&self, email: &str) -> Result<String> {
+        let email = normalize_email(email).with_context(|| format!("{email:?} isn't an email"))?;
+        let conn = self.conn();
+        anyhow::ensure!(
+            role_of(&conn, &email)?.is_some(),
+            "{email} isn't invited: invite them first"
+        );
+        let user = id_of(&conn, &email)?;
+        // Their Google account, if they've signed in, so signing out everywhere
+        // ends this session too; else a stand-in that's theirs alone.
+        let sub: String = conn
+            .query_row(
+                "SELECT google_sub FROM sessions WHERE user_id = ?1 \
+                 AND google_sub NOT LIKE 'operator:%' ORDER BY created_unix DESC LIMIT 1",
+                params![user],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| format!("operator:{}", user.0));
+        let token = random_token()?;
+        let now = crate::clock::now_unix();
+        conn.execute(
+            "INSERT INTO sessions (token_sha256, google_sub, user_id, created_unix, last_used_unix) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![sha_hex(&token), sub, user, now],
+        )?;
+        Ok(token)
     }
 
     /// The Google account behind a session token, while its email is still invited.
@@ -1496,6 +1531,30 @@ mod tests {
         assert!(a.who(&phone).is_none() && a.who(&laptop).is_none());
         assert!(a.who(&friend).is_some());
         assert_eq!(a.sign_out_everywhere("unknown").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_session_opened_on_the_server_is_the_persons_own() {
+        let a = accounts();
+        // Never signed in on the web: a stand-in sub, their role, their limits.
+        let t = a.open_session_for(" Friend@Example.com ").unwrap();
+        let who = a.who(&t).unwrap();
+        assert_eq!(who.email, "friend@example.com");
+        assert_eq!(who.role, Role::Regular);
+        assert_eq!(who.sub, format!("operator:{}", who.id.0));
+        // Signed in on the web since: the same Google account, so signing out
+        // everywhere there ends it too.
+        let (web, _) = a.sign_in(&claims("p", "perry@example.com")).unwrap();
+        let t2 = a.open_session_for("perry@example.com").unwrap();
+        assert_eq!(a.who(&t2).unwrap().sub, "p");
+        assert_eq!(a.sign_out_everywhere(&web).unwrap(), 2);
+        assert!(a.who(&t2).is_none());
+        // revoke ends the stand-in kind too.
+        assert_eq!(a.revoke_email("friend@example.com").unwrap(), 1);
+        assert!(a.who(&t).is_none());
+        // Nobody uninvited, nothing that isn't an address.
+        assert!(a.open_session_for("stranger@example.com").is_err());
+        assert!(a.open_session_for("not an email").is_err());
     }
 
     #[test]

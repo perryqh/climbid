@@ -9,6 +9,8 @@ Group=climbid-engine
 EnvironmentFile=-/etc/climbid-engine/sign-in.env
 EnvironmentFile=-/etc/climbid-engine/web.env
 EnvironmentFile=-/etc/climbid-engine/mail.env
+# MCP_ARGS=--mcp serves the operator's MCP tools at /mcp (docs/mcp.md). Off unless set.
+EnvironmentFile=-/etc/climbid-engine/mcp.env
 ExecStart=/usr/local/bin/climbid-engine serve \
   --photos /srv/climbid-engine/photos \
   --db /srv/climbid-engine/climbid.db \
@@ -22,7 +24,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --max-inflight 1 \
   --phone-features super-admins \
   --pack /srv/climbid-engine/pack.db \
-  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS $MAIL_ARGS
+  --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS $MAIL_ARGS $MCP_ARGS
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

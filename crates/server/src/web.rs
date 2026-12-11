@@ -797,7 +797,7 @@ async fn identify(
 
 /// An account's rate-limit bucket, the same as its app sessions'. Also whose a
 /// no-match answer is, for keeping its photo afterwards (`kept.rs`).
-pub(crate) fn account_key(who: &Who) -> [u8; 32] {
+pub fn account_key(who: &Who) -> [u8; 32] {
     Sha256::digest(format!("google:{}", who.sub).as_bytes()).into()
 }
 

@@ -16,6 +16,7 @@
 //! - [`waitlist`]: the waiting list and crag admin requests.
 //! - [`digest`]: the daily email to crag admins.
 //! - [`limit`]: rate limits.
+//! - [`operator_http`]: who may use the operator's MCP tools at `/mcp` (`serve --mcp`).
 //! - [`health`]: identify counters and the health page for super admins.
 //! - [`coverage`]: which walls have reference photos and lines.
 //! - [`trace`]: desk lines that follow cracks and edges between two taps.
@@ -32,6 +33,7 @@ pub mod health;
 pub mod invites;
 pub mod kept;
 pub mod limit;
+pub mod operator_http;
 pub mod pack_update;
 pub mod pieces;
 pub mod prefill;

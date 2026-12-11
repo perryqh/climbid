@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
 clap.workspace = true
 climbid-engine-topo = { path = "../topo" }
 climbid-engine-matcher = { path = "../matcher" }

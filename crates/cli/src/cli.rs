@@ -93,6 +93,11 @@ pub enum SessionsAction {
     /// End every session of an email, on every device (for a lost phone or a
     /// leaked token). The account can sign in again while its email is invited.
     Revoke { email: String },
+    /// Open a session for an invited crag admin or super admin and print its
+    /// token once, for the operator's MCP endpoint (`serve --mcp`):
+    /// `Authorization: Bearer <token>`. It lasts as a web session does, and
+    /// `revoke` ends it.
+    New { email: String },
 }
 
 #[derive(Subcommand)]
@@ -123,6 +128,8 @@ pub struct CheckArgs {
     pub json: bool,
 }
 
+// Each bool is its own command-line switch, not a state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Args)]
 pub struct ServeArgs {
     /// Reference photo folder (as for `desk`).
@@ -250,6 +257,11 @@ pub struct ServeArgs {
     /// Requests each API key may make per hour, after a burst of 10. 0: no limit.
     #[arg(long, default_value_t = 120)]
     pub rate_per_hour: u32,
+    /// Serve the operator's MCP tools at /mcp over streamable HTTP, for crag
+    /// admins and super admins with a session token (docs/mcp.md). Needs
+    /// Google sign-in. Off by default.
+    #[arg(long)]
+    pub mcp: bool,
     #[arg(long, default_value = "127.0.0.1")]
     pub host: String,
     #[arg(long, default_value_t = 8080)]

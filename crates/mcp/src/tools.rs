@@ -5,6 +5,13 @@
 //! which need `--allow-writes` and an operator account (`--as`) with the crag
 //! admin role on the suggestion's crag.
 //!
+//! Served over HTTP from inside `serve` ([`crate::http`]), the same tools act
+//! on the live server as the signed-in caller: crag admins see their own crags
+//! and decide suggestions there, super admins see everything and the health
+//! counters. Photos come as base64 there, since the server can't read the
+//! caller's disk, and `run_eval_identify` isn't served (minutes of the
+//! server's CPU).
+//!
 //! What a tool can't do (a missing file, a refusal) comes back as a tool error
 //! the agent reads, not a protocol error.
 
@@ -19,8 +26,9 @@ use climbid_engine_matcher::identify::{Identification, Index, Verdict, identify,
 use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_matcher::transfer::Projected;
 use climbid_engine_server::coverage::{self, CoverageOut, Totals, Viewer};
+use climbid_engine_server::operator_http::Caller;
 use climbid_engine_server::serve::{
-    IdentifyResponse, ImageSize, Shaped, enrich, retake_hint, shape,
+    IdentifyResponse, ImageSize, Server, Shaped, enrich, retake_hint, shape,
 };
 use climbid_engine_store::accounts::{Crags, Role, Who};
 use climbid_engine_store::metrics::DAY;
@@ -60,12 +68,20 @@ pub const TRACE_CANDIDATES: usize = 10;
 pub const LOOKUP_LIMIT: usize = 20;
 /// Weeks of reports per wall in `health`.
 const REPORT_WEEKS: i64 = 8;
+/// The largest photo a tool takes as `photo_base64`, decoded. A phone's JPEG
+/// is 2 to 6 MB.
+pub const PHOTO_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// [`PHOTO_MAX_BYTES`] as base64.
+pub const PHOTO_MAX_BASE64: usize = PHOTO_MAX_BYTES.div_ceil(3) * 4;
 
 /// The MCP server: the config, and the data once a tool first needs it.
 #[derive(Clone)]
 pub struct Operator {
     config: Arc<Config>,
     opened: Arc<OnceCell<Arc<Opened>>>,
+    /// Served at `/mcp` from inside `serve`: the caller comes with each
+    /// request, and paths on the caller's machine can't be read.
+    http: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -80,6 +96,12 @@ fn answer(value: &impl Serialize) -> CallToolResult {
         Ok(v) => CallToolResult::structured(v),
         Err(e) => fail(format!("couldn't encode the answer: {e}")),
     }
+}
+
+/// [`log`]s `r` and gives it back.
+fn logged(tool: &str, r: CallToolResult) -> CallToolResult {
+    log(tool, &r);
+    r
 }
 
 /// Logs which tool ran and how it ended: no paths, locations or photo data.
@@ -103,8 +125,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct IdentifyIn {
-    /// A JPEG on this machine.
-    pub path: String,
+    /// A JPEG on this machine (stdio only). Give this or `photo_base64`.
+    pub path: Option<String>,
+    /// The JPEG itself, base64, at most 8 MB before encoding. Over HTTP this
+    /// is the only way to send a photo; it is never kept.
+    pub photo_base64: Option<String>,
     /// Where it was taken. Without both lat and lng, the photo's own EXIF GPS is used.
     pub lat: Option<f64>,
     pub lng: Option<f64>,
@@ -116,10 +141,13 @@ pub struct IdentifyIn {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExplainIn {
-    /// A JPEG on this machine. The server keeps neither photos nor traces of
-    /// identify requests, so a past request id can't be explained: run it on
-    /// the photo instead.
-    pub path: String,
+    /// A JPEG on this machine (stdio only). The server keeps neither photos nor
+    /// traces of identify requests, so a past request id can't be explained:
+    /// run it on the photo instead. Give this or `photo_base64`.
+    pub path: Option<String>,
+    /// The JPEG itself, base64, at most 8 MB before encoding (the only way
+    /// over HTTP). Never kept.
+    pub photo_base64: Option<String>,
     pub lat: Option<f64>,
     pub lng: Option<f64>,
 }
@@ -160,10 +188,16 @@ pub struct LookupIn {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SidecarIn {
-    /// A route-line sidecar (`<photo-id>.json`).
-    pub path: String,
-    /// Its photo, to check size and hash. Default: `<photo-id>.jpg` beside it, if there.
+    /// A route-line sidecar on this machine, `<photo-id>.json` (stdio only).
+    /// Give this or `sidecar_json`.
+    pub path: Option<String>,
+    /// The sidecar's JSON itself (the only way over HTTP).
+    pub sidecar_json: Option<String>,
+    /// Its photo on this machine, to check size and hash (stdio only).
+    /// Default: `<photo-id>.jpg` beside `path`, if there.
     pub photo: Option<String>,
+    /// Its photo as base64, at most 8 MB before encoding, to check size and hash.
+    pub photo_base64: Option<String>,
 }
 
 // ---- Outputs ----
@@ -276,29 +310,88 @@ fn verdict_word(v: &Verdict) -> &'static str {
     }
 }
 
-/// The JPEG at `path`, refused as the API refuses an upload.
-fn read_jpeg(path: &str) -> Result<(Vec<u8>, PhotoFacts)> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {path}"))?;
-    anyhow::ensure!(
-        bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
-        "{path} isn't a JPEG"
-    );
-    let facts =
-        PhotoFacts::from_bytes(&bytes).with_context(|| format!("{path} isn't a readable JPEG"))?;
-    check_pixels(facts.raw_width, facts.raw_height)?;
-    Ok((bytes, facts))
+/// A photo a tool was given: a path on the operator's machine (stdio only),
+/// or the bytes themselves.
+pub enum Photo {
+    Path(String),
+    Bytes(Vec<u8>),
 }
 
-/// Runs identify on the photo at `path`, as the server does.
+impl Photo {
+    /// The photo from a tool's `path` and `photo_base64`: at most one of them,
+    /// never a path over HTTP, and no more than [`PHOTO_MAX_BYTES`]. None when
+    /// neither was given.
+    pub fn from_input(
+        http: bool,
+        path: Option<String>,
+        base64: Option<&str>,
+        path_name: &str,
+    ) -> Result<Option<Self>> {
+        match (path, base64) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!("give {path_name} or photo_base64, not both")
+            }
+            (Some(_), None) if http => anyhow::bail!(
+                "{path_name} is a file on your machine, which the server can't read: \
+                 send the photo as photo_base64"
+            ),
+            (Some(p), None) => Ok(Some(Self::Path(p))),
+            (None, Some(b)) => {
+                let b = b.trim();
+                anyhow::ensure!(
+                    b.len() <= PHOTO_MAX_BASE64,
+                    "photo_base64 is too large: the photo must be at most {} MB",
+                    PHOTO_MAX_BYTES >> 20
+                );
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b)
+                    .context("photo_base64 isn't base64")?;
+                Ok(Some(Self::Bytes(bytes)))
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// What messages call it: the path, or "the photo".
+    fn name(&self) -> &str {
+        match self {
+            Self::Path(p) => p,
+            Self::Bytes(_) => "the photo",
+        }
+    }
+
+    fn bytes(self) -> Result<Vec<u8>> {
+        match self {
+            Self::Path(p) => std::fs::read(&p).with_context(|| format!("reading {p}")),
+            Self::Bytes(b) => Ok(b),
+        }
+    }
+}
+
+/// The photo, refused as the API refuses an upload.
+fn read_jpeg(photo: Photo) -> Result<(Vec<u8>, PhotoFacts, String)> {
+    let name = photo.name().to_string();
+    let bytes = photo.bytes()?;
+    anyhow::ensure!(
+        bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "{name} isn't a JPEG"
+    );
+    let facts =
+        PhotoFacts::from_bytes(&bytes).with_context(|| format!("{name} isn't a readable JPEG"))?;
+    check_pixels(facts.raw_width, facts.raw_height)?;
+    Ok((bytes, facts, name))
+}
+
+/// Runs identify on the photo, as the server does.
 fn run_identify(
     opened: &Opened,
-    path: &str,
+    photo: Photo,
     lat: Option<f64>,
     lng: Option<f64>,
 ) -> Result<(Identification, Extracted, PhotoFacts, Option<[f64; 2]>)> {
-    let (bytes, facts) = read_jpeg(path)?;
+    let (bytes, facts, name) = read_jpeg(photo)?;
     let query =
-        Extracted::from_bytes(&bytes).with_context(|| format!("{path} isn't a readable JPEG"))?;
+        Extracted::from_bytes(&bytes).with_context(|| format!("{name} isn't a readable JPEG"))?;
     let gps = lat.zip(lng).map(|(a, b)| [a, b]).or(facts.gps);
     let st = &opened.server;
     let index = st
@@ -446,12 +539,53 @@ fn without_location(v: Value) -> Value {
 
 // ---- The tools ----
 
+/// What a tool needs of an HTTP caller, beyond the crag admin role the gate
+/// already checked. Over stdio the operator reads everything (or their `--as`
+/// account's crags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// Crag admin or super admin, scoped to their crags.
+    Read,
+    /// Super admin: the server-wide counters.
+    SuperAdmin,
+    /// Crag admin or super admin, plus one of their identify allowance and an
+    /// identify slot, as the identify API takes.
+    Identify,
+}
+
+/// An upload permit and an identify slot, held while an HTTP identify runs.
+type Permits = (
+    tokio::sync::OwnedSemaphorePermit,
+    tokio::sync::OwnedSemaphorePermit,
+);
+
+/// The signed-in caller of an HTTP request, as the gate left it.
+fn http_caller(ctx: &RequestContext<RoleServer>) -> Option<Who> {
+    ctx.extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|p| p.extensions.get::<Caller>())
+        .map(|c| c.0.clone())
+}
+
 #[tool_router]
 impl Operator {
     pub fn new(config: Config) -> Self {
         Self {
             config: Arc::new(config),
             opened: Arc::new(OnceCell::new()),
+            http: false,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// The tools on the running server's own state, for one HTTP request
+    /// (see [`crate::http`]). Writes act as the caller, within their crags.
+    pub fn live(server: Arc<Server>) -> Self {
+        let opened = OnceCell::new_with(Some(Arc::new(Opened { server, who: None })));
+        Self {
+            config: Arc::new(Config::served()),
+            opened: Arc::new(opened),
+            http: true,
             tool_router: Self::tool_router(),
         }
     }
@@ -468,19 +602,74 @@ impl Operator {
             .cloned()
     }
 
+    /// Whether an HTTP caller may use the tools at all: a crag admin or super
+    /// admin, as the gate checked. Always over stdio.
+    fn http_gate(&self, ctx: &RequestContext<RoleServer>) -> Result<Option<Who>, CallToolResult> {
+        if !self.http {
+            return Ok(None);
+        }
+        match http_caller(ctx) {
+            Some(who) if who.can_edit() => Ok(Some(who)),
+            Some(_) => Err(fail("the MCP tools are for crag admins and super admins")),
+            None => Err(fail("not signed in")),
+        }
+    }
+
+    /// The data, who reads it, and for identify the permits to hold while it runs.
+    async fn access(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+        need: Need,
+    ) -> Result<(Arc<Opened>, Who, Option<Permits>), CallToolResult> {
+        let caller = self.http_gate(ctx)?;
+        let o = self.opened().await.map_err(|e| fail(format!("{e:#}")))?;
+        let Some(who) = caller else {
+            let who = reader(o.who.as_ref());
+            return Ok((o, who, None));
+        };
+        if need == Need::SuperAdmin && !who.is_super_admin() {
+            return Err(fail("only super admins can see server health"));
+        }
+        let permits = match need {
+            Need::Identify => Some(
+                o.server
+                    .operator_identify(&who)
+                    .await
+                    .map_err(|e| fail(e.message().to_string()))?,
+            ),
+            _ => None,
+        };
+        Ok((o, who, permits))
+    }
+
     async fn with_opened(
         &self,
         tool: &str,
-        f: impl FnOnce(Arc<Opened>) -> Result<CallToolResult> + Send + 'static,
+        ctx: &RequestContext<RoleServer>,
+        need: Need,
+        f: impl FnOnce(Arc<Opened>, Who) -> Result<CallToolResult> + Send + 'static,
     ) -> CallToolResult {
-        let r = match self.opened().await {
-            Ok(o) => blocking(move || f(o))
-                .await
-                .unwrap_or_else(|e| fail(format!("{e:#}"))),
-            Err(e) => fail(format!("{e:#}")),
+        let r = match self.access(ctx, need).await {
+            Ok((o, who, permits)) => blocking(move || {
+                let _permits = permits;
+                f(o, who)
+            })
+            .await
+            .unwrap_or_else(|e| fail(format!("{e:#}"))),
+            Err(r) => r,
         };
         log(tool, &r);
         r
+    }
+
+    /// The pack: the live server's over HTTP, else the data folder's file
+    /// (without opening the rest of the data).
+    async fn pack(&self) -> Result<Option<Arc<Pack>>> {
+        if self.http {
+            return Ok(self.opened().await?.pack());
+        }
+        let path = self.config.pack.clone();
+        blocking(move || Ok(path.as_deref().map(Pack::open).transpose()?.map(Arc::new))).await
     }
 
     #[tool(
@@ -489,10 +678,15 @@ impl Operator {
     async fn identify_photo(
         &self,
         Parameters(i): Parameters<IdentifyIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        let photo = match self.photo(i.path.clone(), i.photo_base64.as_deref()) {
+            Ok(p) => p,
+            Err(r) => return Ok(logged("identify_photo", r)),
+        };
         Ok(self
-            .with_opened("identify_photo", move |o| {
-                let (id, query, facts, gps) = run_identify(&o, &i.path, i.lat, i.lng)?;
+            .with_opened("identify_photo", &ctx, Need::Identify, move |o, _| {
+                let (id, query, facts, gps) = run_identify(&o, photo, i.lat, i.lng)?;
                 let st = &o.server;
                 let Shaped {
                     status,
@@ -549,10 +743,15 @@ impl Operator {
     async fn explain_abstain(
         &self,
         Parameters(i): Parameters<ExplainIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        let photo = match self.photo(i.path.clone(), i.photo_base64.as_deref()) {
+            Ok(p) => p,
+            Err(r) => return Ok(logged("explain_abstain", r)),
+        };
         Ok(self
-            .with_opened("explain_abstain", move |o| {
-                let (id, ..) = run_identify(&o, &i.path, i.lat, i.lng)?;
+            .with_opened("explain_abstain", &ctx, Need::Identify, move |o, _| {
+                let (id, ..) = run_identify(&o, photo, i.lat, i.lng)?;
                 Ok(answer(&explain(&id, &o.server.params)))
             })
             .await)
@@ -565,6 +764,16 @@ impl Operator {
         &self,
         Parameters(i): Parameters<EvalIn>,
     ) -> Result<CallToolResult, ErrorData> {
+        if self.http {
+            return Ok(logged(
+                "run_eval_identify",
+                fail(
+                    "run_eval_identify isn't served over HTTP: it identifies every reference \
+                     photo, minutes of the server's CPU. Run `climbid-engine mcp` on a copy of \
+                     the data instead.",
+                ),
+            ));
+        }
         let config = self.config.clone();
         let r = blocking(move || {
             // Only the photo folder: the eval reads each reference's photo from it.
@@ -613,10 +822,10 @@ impl Operator {
     async fn coverage(
         &self,
         Parameters(i): Parameters<CragIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(self
-            .with_opened("coverage", move |o| {
-                let who = reader(o.who.as_ref());
+            .with_opened("coverage", &ctx, Need::Read, move |o, who| {
                 let mut out: CoverageOut = coverage::for_viewer(&o.server, &Viewer::of(&who));
                 if let Some(q) = &i.crag {
                     let pack = o.pack();
@@ -653,9 +862,10 @@ impl Operator {
     async fn health(
         &self,
         Parameters(i): Parameters<HealthIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(self
-            .with_opened("health", move |o| {
+            .with_opened("health", &ctx, Need::SuperAdmin, move |o, _| {
                 let window = match i.window.as_deref().map(str::trim) {
                     None | Some("" | "day") => "day",
                     Some("hour") => "hour",
@@ -707,14 +917,14 @@ impl Operator {
     async fn pending_reports(
         &self,
         Parameters(i): Parameters<CragIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(self
-            .with_opened("pending_reports", move |o| {
+            .with_opened("pending_reports", &ctx, Need::Read, move |o, who| {
                 let st = &o.server;
                 let Some(reports) = st.reports() else {
                     return Ok(fail("reports are off"));
                 };
-                let who = reader(o.who.as_ref());
                 let mut list = climbid_engine_server::reports::for_crags(st, reports, &who, false)?;
                 if let Some(q) = &i.crag {
                     let pack = o.pack();
@@ -736,16 +946,16 @@ impl Operator {
     async fn pending_suggestions(
         &self,
         Parameters(i): Parameters<CragIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(self
-            .with_opened("pending_suggestions", move |o| {
+            .with_opened("pending_suggestions", &ctx, Need::Read, move |o, who| {
                 let st = &o.server;
                 let Some(suggestions) = st.suggestions() else {
                     return Ok(fail(
                         "suggestions are off: the data folder has no captures folder",
                     ));
                 };
-                let who = reader(o.who.as_ref());
                 let mut list =
                     climbid_engine_server::suggest::for_crags(st, suggestions, &who, false)?;
                 if let Some(q) = &i.crag {
@@ -764,8 +974,9 @@ impl Operator {
     async fn approve_suggestion(
         &self,
         Parameters(i): Parameters<IdIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let r = match self.writer().await {
+        let r = match self.writer(&ctx).await {
             Err(r) => r,
             Ok((o, who)) => {
                 match climbid_engine_server::suggest::approve_as(&o.server, &who, &i.id).await {
@@ -790,8 +1001,9 @@ impl Operator {
     async fn reject_suggestion(
         &self,
         Parameters(i): Parameters<IdIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let r = match self.writer().await {
+        let r = match self.writer(&ctx).await {
             Err(r) => r,
             Ok((o, who)) => {
                 let id = i.id.clone();
@@ -822,13 +1034,19 @@ impl Operator {
     async fn lookup_climb(
         &self,
         Parameters(i): Parameters<LookupIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let config = self.config.clone();
+        if let Err(r) = self.http_gate(&ctx) {
+            return Ok(logged("lookup_climb", r));
+        }
+        let pack = match self.pack().await {
+            Ok(p) => p,
+            Err(e) => return Ok(logged("lookup_climb", fail(format!("{e:#}")))),
+        };
         let r = blocking(move || {
-            let Some(path) = &config.pack else {
+            let Some(pack) = pack else {
                 return Ok(fail("no pack.db in the data folder (or --pack)"));
             };
-            let pack = Pack::open(path)?;
             let areas = i.area.as_deref().map(|a| areas_named(Some(&pack), a));
             if areas.as_ref().is_some_and(Vec::is_empty) {
                 return Ok(fail(format!(
@@ -875,12 +1093,44 @@ impl Operator {
     async fn check_sidecar(
         &self,
         Parameters(i): Parameters<SidecarIn>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let config = self.config.clone();
+        if let Err(r) = self.http_gate(&ctx) {
+            return Ok(logged("check_sidecar", r));
+        }
+        let given = match Photo::from_input(
+            self.http,
+            i.photo.clone(),
+            i.photo_base64.as_deref(),
+            "photo",
+        ) {
+            Ok(p) => p,
+            Err(e) => return Ok(logged("check_sidecar", fail(format!("{e:#}")))),
+        };
+        let path = match (&i.path, &i.sidecar_json) {
+            (Some(_), Some(_)) => Err("give path or sidecar_json, not both"),
+            (None, None) => Err("give the sidecar: path or sidecar_json"),
+            (Some(_), None) if self.http => Err(
+                "path is a file on your machine, which the server can't read: \
+                 send the sidecar as sidecar_json",
+            ),
+            (p, _) => Ok(p.as_ref().map(PathBuf::from)),
+        };
+        let path = match path {
+            Ok(p) => p,
+            Err(e) => return Ok(logged("check_sidecar", fail(e))),
+        };
+        let pack = match self.pack().await {
+            Ok(p) => p,
+            Err(e) => return Ok(logged("check_sidecar", fail(format!("{e:#}")))),
+        };
         let r = blocking(move || {
-            let path = PathBuf::from(&i.path);
-            let text =
-                std::fs::read_to_string(&path).with_context(|| format!("reading {}", i.path))?;
+            let text = match (&path, i.sidecar_json) {
+                (Some(path), _) => std::fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?,
+                (None, Some(t)) => t,
+                (None, None) => unreachable!("checked above"),
+            };
             let sidecar = match Sidecar::from_json(&text) {
                 Ok(s) => s,
                 Err(e) => {
@@ -898,24 +1148,35 @@ impl Operator {
                 }
             };
             let stem = path
-                .file_stem()
+                .as_ref()
+                .and_then(|p| p.file_stem())
                 .and_then(|s| s.to_str())
                 .map(str::to_string);
-            let photo = match &i.photo {
-                Some(p) => Some(PathBuf::from(p)),
-                None => stem
-                    .as_ref()
-                    .map(|s| path.with_file_name(format!("{s}.jpg")))
-                    .filter(|p| p.is_file()),
+            // The photo given, else `<photo-id>.jpg` beside the sidecar.
+            let photo = given.or_else(|| {
+                let (path, stem) = (path.as_ref()?, stem.as_ref()?);
+                let beside = path.with_file_name(format!("{stem}.jpg"));
+                beside
+                    .is_file()
+                    .then(|| Photo::Path(beside.to_string_lossy().into()))
+            });
+            let facts = match photo {
+                Some(p) => {
+                    let name = p.name().to_string();
+                    let bytes = p.bytes()?;
+                    Some(
+                        PhotoFacts::from_bytes(&bytes)
+                            .with_context(|| format!("{name} isn't a readable JPEG"))?,
+                    )
+                }
+                None => None,
             };
-            let facts = photo.as_deref().map(PhotoFacts::read).transpose()?;
-            let pack = config.pack.as_deref().map(Pack::open).transpose()?;
             let issues = validate::validate(
                 &sidecar,
                 &validate::Context {
                     file_stem: stem.as_deref(),
                     photo: facts.as_ref(),
-                    pack: pack.as_ref(),
+                    pack: pack.as_deref(),
                 },
             );
             Ok(answer(&SidecarOut {
@@ -934,9 +1195,26 @@ impl Operator {
 }
 
 impl Operator {
+    /// The photo from a tool's inputs, or the tool's refusal.
+    fn photo(&self, path: Option<String>, base64: Option<&str>) -> Result<Photo, CallToolResult> {
+        match Photo::from_input(self.http, path, base64, "path") {
+            Ok(Some(p)) => Ok(p),
+            Ok(None) => Err(fail("give the photo: path or photo_base64")),
+            Err(e) => Err(fail(format!("{e:#}"))),
+        }
+    }
+
     /// The data and the operator's account, when writes are allowed: else the
-    /// tool's refusal.
-    async fn writer(&self) -> Result<(Arc<Opened>, Who), CallToolResult> {
+    /// tool's refusal. Over HTTP, the caller: the suggestion's crag must be
+    /// theirs, which deciding it checks.
+    async fn writer(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<(Arc<Opened>, Who), CallToolResult> {
+        if let Some(who) = self.http_gate(ctx)? {
+            let o = self.opened().await.map_err(|e| fail(format!("{e:#}")))?;
+            return Ok((o, who));
+        }
         if !self.config.allow_writes {
             return Err(fail(
                 "writes are off: start the server with --allow-writes (and --as <your email>)",
@@ -980,12 +1258,19 @@ impl ServerHandler for Operator {
             "climbid",
             env!("CARGO_PKG_VERSION"),
         ))
-        .with_instructions(
+        .with_instructions(if self.http {
+            "ClimbID operator tools on the live server: run and debug identify \
+             (identify_photo, explain_abstain; send photos as photo_base64), see coverage and \
+             health, review reports and suggested lines in your crags, look up climbs and \
+             check sidecars (sidecar_json). Read climbid://docs/how-it-works for the \
+             thresholds. Approving or rejecting needs the crag admin role on that crag; an \
+             approval reaches identify at once."
+        } else {
             "ClimbID operator tools: run and debug identify (identify_photo, explain_abstain, \
              run_eval_identify), see coverage and health, review reports and suggested lines, \
              look up climbs and check sidecars. Read climbid://docs/how-it-works for the \
-             thresholds. Approving or rejecting needs --allow-writes and --as.",
-        )
+             thresholds. Approving or rejecting needs --allow-writes and --as."
+        })
     }
 
     fn list_resources(
@@ -993,19 +1278,26 @@ impl ServerHandler for Operator {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
-        std::future::ready(Ok(ListResourcesResult::with_all_items(vec![
+        let mut all = vec![
             Resource::new(CONTRACT_URI, "identify-v1")
                 .with_description("The identify API contract (OpenAPI), contracts/identify-v1.yaml")
                 .with_mime_type("application/yaml"),
-            Resource::new(EVAL_URI, "eval-latest")
-                .with_description("The newest eval-identify report in the eval folder")
-                .with_mime_type("text/markdown"),
             Resource::new(HOW_URI, "how-it-works")
                 .with_description(
                     "How identify works, every threshold and why: docs/how-it-works.md",
                 )
                 .with_mime_type("text/markdown"),
-        ])))
+        ];
+        // The eval folder is on the operator's machine, not the server.
+        if !self.http {
+            all.insert(
+                1,
+                Resource::new(EVAL_URI, "eval-latest")
+                    .with_description("The newest eval-identify report in the eval folder")
+                    .with_mime_type("text/markdown"),
+            );
+        }
+        std::future::ready(Ok(ListResourcesResult::with_all_items(all)))
     }
 
     fn list_resource_templates(
@@ -1023,7 +1315,7 @@ impl ServerHandler for Operator {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.as_str();
         let text = |t: String, mime: &str| {
@@ -1035,6 +1327,10 @@ impl ServerHandler for Operator {
         match uri {
             CONTRACT_URI => text(IDENTIFY_CONTRACT.into(), "application/yaml"),
             HOW_URI => text(HOW_IT_WORKS.into(), "text/markdown"),
+            EVAL_URI if self.http => Err(ErrorData::resource_not_found(
+                "the eval reports are on the operator's machine, not served over HTTP",
+                None,
+            )),
             EVAL_URI => {
                 let f = latest_report(&self.config.eval_dir).ok_or_else(|| {
                     ErrorData::resource_not_found(
@@ -1059,9 +1355,12 @@ impl ServerHandler for Operator {
                     ));
                 };
                 let r = self
-                    .coverage(Parameters(CragIn {
-                        crag: Some(id.to_string()),
-                    }))
+                    .coverage(
+                        Parameters(CragIn {
+                            crag: Some(id.to_string()),
+                        }),
+                        context,
+                    )
                     .await?;
                 if r.is_error == Some(true) {
                     return Err(ErrorData::resource_not_found(format!("no crag {id}"), None));
