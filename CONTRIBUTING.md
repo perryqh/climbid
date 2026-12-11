@@ -26,6 +26,13 @@ npx playwright install chromium
 node crates/server/web/tests/desk_save.cjs
 ```
 
+CI also runs a few key tests in WebKit (Safari's engine), the ones that load the browser modules and walk the main flows. Any test that launches through `tests/browser.cjs` runs in WebKit the same way:
+
+```sh
+npx playwright install webkit
+CLIMBID_BROWSER=webkit node crates/server/web/tests/lines_module.cjs
+```
+
 The deploy scripts have shell tests (`deploy/test_*.sh`). CI runs all of the above, plus `cargo deny` and a backup restore drill, on every pull request: see `.github/workflows/ci.yml`.
 
 ## Pull requests

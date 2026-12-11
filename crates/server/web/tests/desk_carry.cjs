@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const WEB = path.join(__dirname, '..');
 const APP = path.join(WEB, 'app');
@@ -309,7 +309,7 @@ const tests = {
 };
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   let failed = 0;
   for (const [name, fn] of Object.entries(tests)) {
     try {

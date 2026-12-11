@@ -102,14 +102,23 @@ jobs:
           target/release/examples/offline_parity write "$dir"
           node crates/extract-wasm/bench/node_offline.mjs target/extract-wasm/node "$dir"
           target/release/examples/offline_parity compare "$dir"
-      - name: Install Playwright and Chromium
+      # WebKit too: a few key tests run again in Safari's engine (below).
+      - name: Install Playwright, Chromium and WebKit
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - name: The identify page reads features with the real module
         run: node crates/server/web/tests/extract_real.cjs target/extract-wasm/web/pkg
       - name: Coverage downloads a crag and Identify answers on the phone with the real module
         run: node crates/server/web/tests/offline_real.cjs "$RUNNER_TEMP/offline" target/extract-wasm/web/pkg
+      # Safari's engine: the real modules load under the CSP, read features and
+      # identify offline there too. Playwright's WebKit is close to Safari, not iOS itself.
+      - name: The real modules in WebKit (Safari's engine)
+        env:
+          CLIMBID_BROWSER: webkit
+        run: |
+          node crates/server/web/tests/extract_real.cjs target/extract-wasm/web/pkg
+          node crates/server/web/tests/offline_real.cjs "$RUNNER_TEMP/offline" target/extract-wasm/web/pkg
       # The tool eval-identify --phone-features reads its features from.
       - name: Features read as the identify page reads them, for the eval
         run: |
@@ -152,10 +161,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Playwright and Chromium
+      # WebKit too: a few key tests run again in Safari's engine (below).
+      - name: Install Playwright, Chromium and WebKit
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - name: Desk touch tests
         run: node crates/server/web/tests/desk_touch.cjs
       - name: Desk photo name, delete and restore tests
@@ -246,3 +256,16 @@ jobs:
         run: node crates/server/web/tests/capture_coverage.cjs
       - name: Desk notes and voice clips
         run: node crates/server/web/tests/desk_notes.cjs
+      # A few key tests again in Safari's engine, to catch Safari-only breakage in
+      # the route-line module (loading under both CSPs, retry after no signal),
+      # Identify reading features on the phone (and the photo going when the module
+      # won't load), the desk's carry preview and Field Mode's coverage check.
+      # Kept small to save CI minutes; any test runs in WebKit the same way.
+      - name: Key browser tests in WebKit (Safari's engine)
+        env:
+          CLIMBID_BROWSER: webkit
+        run: |
+          node crates/server/web/tests/lines_module.cjs
+          node crates/server/web/tests/identify_phone.cjs
+          node crates/server/web/tests/desk_carry.cjs
+          node crates/server/web/tests/capture_coverage.cjs

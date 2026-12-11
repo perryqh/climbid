@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const APP = path.join(__dirname, '..', 'app');
 const ORIGIN = 'https://climbid.test';
@@ -162,6 +162,7 @@ async function photo(page) {
 async function open(browser, o) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   const s = await fakeServer(context, { flag: true, module: 'ok', identify: ['match'], ...o });
+  await browserEngine.recordForms(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -190,7 +191,7 @@ async function featuresGoInsteadOfThePhoto(browser) {
   assert.equal(await page.evaluate(() => phone.ready), true);
   assert.deepEqual(s.moduleRequests, [JS, WASM], 'the worker loaded the glue and the module');
   await shoot(page, s, 1);
-  const up = s.uploads[0];
+  const [up] = await browserEngine.sentForms(page, '/web/identify');
   assert.equal(up.photo, undefined, 'no photo');
   assert.equal(up.features.subarray(0, 4).toString('latin1'), 'XFD1');
   // Read from the 1600 px copy the page draws (2000 x 1500 shrinks to 1600 x 1200).
@@ -203,8 +204,9 @@ async function featuresGoInsteadOfThePhoto(browser) {
   await page.click('.keep-send');
   await page.waitForFunction(() => /Thanks/.test(document.querySelector('.keep-status').textContent));
   assert.equal(s.keeps.length, 1);
-  assert.equal(sha256(s.keeps[0].photo), up.photo_sha256.toString(), 'the same photo');
-  assert.equal(s.keeps[0].request_id.toString(), 'r2');
+  const [keep] = await browserEngine.sentForms(page, '/web/identify/keep');
+  assert.equal(sha256(keep.photo), up.photo_sha256.toString(), 'the same photo');
+  assert.equal(keep.request_id.toString(), 'r2');
   assert.deepEqual(errors, []);
   await context.close();
 }
@@ -302,8 +304,11 @@ async function featuresReadWithNoSignalWaitForIt(browser) {
   for (let i = 0; i < 200 && s.uploads.length < 2; i++) await page.waitForTimeout(25);
   assert.equal(s.uploads.length, 2);
   assert.ok(s.uploads[1].features && !s.uploads[1].photo, 'still features');
-  assert.deepEqual(s.uploads[1].features, s.uploads[0].features);
-  assert.equal(s.uploads[1].photo_sha256.toString(), s.uploads[0].photo_sha256.toString());
+  const sent = await browserEngine.sentForms(page, '/web/identify');
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].features.length > 0, 'features, not an empty part');
+  assert.deepEqual(sent[1].features, sent[0].features);
+  assert.equal(sent[1].photo_sha256.toString(), sent[0].photo_sha256.toString());
   // History keeps the photo, not the features.
   const kept = await page.evaluate(async () => (await store.all('history')).map((e) => Object.keys(e)));
   assert.equal(kept.length, 1);
@@ -313,7 +318,7 @@ async function featuresReadWithNoSignalWaitForIt(browser) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   try {
     for (const t of [
       featuresGoInsteadOfThePhoto,

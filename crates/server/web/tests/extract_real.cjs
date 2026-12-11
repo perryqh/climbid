@@ -12,7 +12,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const APP = path.join(__dirname, '..', 'app');
@@ -69,7 +69,7 @@ function parseMultipart(body, type) {
 
 (async () => {
   assert.ok(CSP.includes("'wasm-unsafe-eval'"), CSP);
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   const uploads = [];
   // Sent as is: Playwright hands a fulfilled body to the page without decoding
@@ -97,6 +97,7 @@ function parseMultipart(body, type) {
     }
     return route.fulfill({ status: 404, body: 'not faked: ' + p });
   });
+  await browserEngine.recordForms(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -126,9 +127,11 @@ function parseMultipart(body, type) {
   const status = await page.textContent('#status');
   for (let i = 0; i < 1200 && uploads.length === 0; i++) await page.waitForTimeout(25);
   assert.equal(uploads.length, 1);
-  const f = uploads[0].features;
-  assert.ok(f, `features sent (off: ${await page.evaluate(() => phone.off)})`);
+  assert.ok(uploads[0].features, `features sent (off: ${await page.evaluate(() => phone.off)})`);
   assert.equal(uploads[0].photo, undefined);
+  // The bytes as the page sent them (browser.cjs, recordForms).
+  const [sent] = await browserEngine.sentForms(page, '/web/identify');
+  const f = sent.features;
   assert.equal(f.subarray(0, 4).toString('latin1'), 'XFD1');
   assert.deepEqual([f.readUInt16LE(4), f.readUInt16LE(6)], [1600, 1200]);
   const n = f.readUInt32LE(12);

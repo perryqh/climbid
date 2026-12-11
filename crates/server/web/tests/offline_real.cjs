@@ -16,7 +16,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const browserEngine = require('./browser.cjs');
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const APP = path.join(__dirname, '..', 'app');
@@ -77,7 +77,7 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
     })),
   });
   const wasm = fs.readFileSync(path.join(PKG, 'climbid_engine_extract_wasm_bg.wasm'));
-  const browser = await chromium.launch();
+  const browser = await browserEngine.launch();
   const context = await browser.newContext({
     ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 },
     permissions: ['geolocation'], geolocation: AT,
@@ -152,12 +152,28 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   assert.equal(await page.evaluate(() => phone.off), null, `module loaded: ${await page.evaluate(() => phone.error)}`);
   assert.equal(await page.evaluate(() => offline.load()), 1, 'the downloaded crag is in the module');
   await page.evaluate(() => phone.call('warm', { width: 1200, height: 900 }));
+  await page.evaluate(() => {
+    window.__reads = [];
+    const read = phone.extract.bind(phone);
+    phone.extract = async (image) => {
+      const t = performance.now();
+      const r = await read(image);
+      window.__reads.push(r ? r.ms : `none after ${Math.round(performance.now() - t)}`);
+      return r;
+    };
+  });
   await page.waitForFunction(() => /±/.test(document.getElementById('fix').textContent) || sensors.fix, null, { timeout: 10000 });
 
   const shoot = async (name) => {
     await page.evaluate(() => { document.getElementById('status').textContent = ''; });
     await page.setInputFiles('#camera', { name: `${name}.jpg`, mimeType: 'image/jpeg', buffer: fs.readFileSync(path.join(DIR, `q-${name}.jpg`)) });
   };
+  // Why the phone didn't answer, when it didn't: the module turned off (slow, no
+  // SIMD), and how long the last photo's features took.
+  const why = () => page.evaluate(async () => {
+    const h = await store.all('history');
+    return ` [phone off: ${phone.off}, error: ${phone.error}, ready: ${phone.ready}, reads (ms): ${window.__reads}, history: ${h.length}]`;
+  });
   const settled = () => page.waitForFunction(() => {
     const t = document.getElementById('status').textContent;
     return /climb|No match|No reference|No signal|Couldn't/.test(t) && !/Identifying|Reading/.test(t);
@@ -200,10 +216,19 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   // 3. No signal, far away: the phone answers from what it holds (the server's far fallback).
   await context.setOffline(true);
   noSignal = true;
+  // Playwright's offline WebKit also stops the page decoding a photo it holds
+  // (createImageBitmap on a File), which no phone in airplane mode does. There,
+  // the faked server refusing every request (noSignal) stands in for no signal.
+  const decodes = await page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    try { (await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))).close(); return 'yes'; } catch (e) { return `no (${e.message})`; }
+  }, fs.readFileSync(path.join(DIR, 'q-same.jpg')).toString('base64'));
+  console.log(`offline, the page decodes a photo: ${decodes}`);
+  if (browserEngine.NAME === 'webkit') await context.setOffline(false);
   await shoot('same');
   await settled();
   status = await page.textContent('#status');
-  assert.match(status, /Answered on your phone/, status);
+  assert.match(status, /Answered on your phone/, status + await why());
   assert.equal(await page.evaluate(async () => (await store.all('waiting')).length), 0, 'a match waits for nothing');
 
   // 4. No signal, unknown rock: the phone says so, and the photo waits for the server too.
