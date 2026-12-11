@@ -27,7 +27,7 @@ Each reference photo's features are computed once and cached on disk by the phot
 
 ## 2. Features: XFeat, in pure Rust
 
-Local features come from [XFeat](https://github.com/verlab/accelerated_features) (CVPR 2024), a small network built for fast matching on modest hardware. ClimbID runs its ONNX export with [tract](https://github.com/sonos/tract), a pure-Rust inference engine, so there's no Python, no ONNX Runtime and no GPU on the server (`crates/matcher/src/xfeat.rs`).
+Local features come from [XFeat](https://github.com/verlab/accelerated_features) (CVPR 2024), a small network built for fast matching on modest hardware. ClimbID runs its ONNX export with [tract](https://github.com/sonos/tract), a pure-Rust inference engine, so there's no Python, no ONNX Runtime and no GPU on the server (`crates/extract/src/xfeat.rs`, its own crate so the same code also builds for the browser).
 
 - Each photo is turned upright from its EXIF orientation, capped at 1600 px (`WORK_SIZE`) and fitted to one of four network input sizes (`INPUT_SIZES`: 4:3 and 16:9, portrait and landscape). Fixed sizes mean the model is compiled at most four times, however varied the phones.
 - Everything after the network (non-maximum suppression, the top 4,096 keypoints by score, sampling a 64-value descriptor at each) mirrors XFeat's Python `detectAndCompute`. `examples/xfeat_parity.rs` checks the Rust output against the Python original.

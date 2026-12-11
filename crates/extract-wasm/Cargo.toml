@@ -1,0 +1,25 @@
+[package]
+name = "climbid-engine-extract-wasm"
+description = "Browser build of XFeat extraction: wasm-bindgen wrapper around climbid-engine-extract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+climbid-engine-extract = { path = "../extract" }
+wasm-bindgen = "=0.2.130"
+
+# tract's random-number ops pull in getrandom, which needs this backend in a browser.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+climbid-engine-topo = { path = "../topo" }
+
+[lints]
+workspace = true

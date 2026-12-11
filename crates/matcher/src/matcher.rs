@@ -54,6 +54,24 @@ impl Extracted {
         }
     }
 
+    /// From features a phone extracted itself ([`climbid_engine_extract::wire`]).
+    /// Gives exactly what [`Self::from_features`] gives for the same network output.
+    pub fn from_wire(f: climbid_engine_extract::wire::Features) -> Self {
+        Self {
+            image: None,
+            width: f.width,
+            height: f.height,
+            points: (0..f.len())
+                .map(|i| {
+                    let [x, y] = f.point(i);
+                    [x as f32, y as f32]
+                })
+                .collect(),
+            descriptors: Descriptors::from_quantized(f.values, f.scales),
+            scores: f.scores,
+        }
+    }
+
     /// Features from `cache` when there, else extracted from the photo and written there.
     /// The file name carries the photo's hash, so an edited photo never reuses stale
     /// features.
@@ -189,6 +207,37 @@ fn decode(b: &[u8]) -> Option<Extracted> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_matches_itself() {
+        let x =
+            Extracted::from_image(crate::features::tests_support::texture(320, 256, 3)).unwrap();
+        assert!(x.len() > 100, "{}", x.len());
+        assert_eq!(match_pair(&x, &x).len(), x.len());
+    }
+
+    /// Features sent by a phone give the matcher exactly what extracting the same
+    /// photo here does: same points, scores and quantized descriptors, so the same
+    /// matches and verdicts.
+    #[test]
+    fn features_from_the_wire_equal_features_extracted_here() {
+        for (w, h, seed) in [(320, 256, 5), (200, 300, 6), (1600, 1200, 7)] {
+            let img = crate::features::tests_support::texture(w, h, seed);
+            let here = Extracted::from_image(img.clone()).unwrap();
+            let bytes = climbid_engine_extract::extract_image(&img).unwrap();
+            let sent = Extracted::from_wire(climbid_engine_extract::wire::decode(&bytes).unwrap());
+            assert_eq!((sent.width, sent.height), (here.width, here.height));
+            assert_eq!(sent.points, here.points);
+            assert_eq!(sent.scores, here.scores);
+            assert_eq!(sent.descriptors, here.descriptors);
+            let other =
+                Extracted::from_image(crate::features::tests_support::texture(w, h, seed + 10))
+                    .unwrap();
+            assert_eq!(match_pair(&sent, &here).len(), here.len());
+            assert_eq!(match_pair(&sent, &other), match_pair(&here, &other));
+            assert_eq!(prescreen(&sent, &other), prescreen(&here, &other));
+        }
+    }
 
     #[test]
     fn cache_round_trips() {

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Tests deploy/staging/refresh.sh (and box-refresh.sh, which it runs on the
+# box) against a fake Droplet, Mac and box in a temp folder: ssh runs its
+# command here, rsync copies locally, and sudo, systemctl, chown, curl and
+# `climbid-engine backup-db` are stubs.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+REAL_RSYNC=$(command -v rsync) || fail "rsync is not installed"
+export REAL_RSYNC T
+S="$T/prod"          # the Droplet's /srv/climbid-engine
+B="$T/box"           # the box's home folder
+STAGING_SRV="$T/staging"
+export STAGING_SRV
+mkdir -p "$S/photos/files/photos" "$S/captures/photos" "$S/kept/suggestions" "$T/stub" "$T/tmp" "$B" \
+  "$STAGING_SRV/photos" "$STAGING_SRV/captures" "$STAGING_SRV/kept" "$STAGING_SRV/cache"
+echo '{}' > "$S/photos/inventory.json"; echo jpeg > "$S/photos/files/photos/a.jpg"
+echo jpeg > "$S/captures/photos/web_1.jpg"
+echo kept > "$S/kept/suggestions/s1.jpg"
+echo "prod db v1" > "$S/climbid.db"
+echo "pack v1" > "$S/pack.db"
+# Staging's own state before the refresh: test photos and a log for the old db.
+echo test > "$STAGING_SRV/captures/web_test.jpg"
+echo "staging db" > "$STAGING_SRV/climbid.db"; echo wal > "$STAGING_SRV/climbid.db-wal"
+echo features > "$STAGING_SRV/cache/a.bin"
+
+# ssh [opts] host command: runs the command here, in the box's home folder.
+cat > "$T/stub/ssh" <<'STUB'
+#!/usr/bin/env bash
+for last; do :; done
+cd "$T/box" && HOME="$T/box" bash -c "$last"
+STUB
+# rsync: drop "host:" prefixes; the box's paths are relative to its home.
+cat > "$T/stub/rsync" <<'STUB'
+#!/usr/bin/env bash
+args=()
+for a; do
+  case "$a" in
+    root@*:*) args+=("${a#root@*:}") ;;
+    *@box:*) args+=("$T/box/${a#*@box:}") ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec "$REAL_RSYNC" "${args[@]}"
+STUB
+printf '#!/bin/sh\nexec "$@"\n' > "$T/stub/sudo"
+printf '#!/bin/sh\necho "$@" >> "$T/systemctl.log"\n' > "$T/stub/systemctl"
+printf '#!/bin/sh\nexit 0\n' > "$T/stub/chown"
+printf '#!/bin/sh\n[ -e "$T/down" ] && exit 7\nexit 0\n' > "$T/stub/curl"
+printf '#!/bin/sh\n[ "$1" = backup-db ] || exit 2\ncp "$2" "$3"\n' > "$T/stub/engine"
+chmod +x "$T"/stub/*
+mkdir -p "$T/deploy/staging"
+sed -e "s#^SRV=.*#SRV=$S#" -e "s#/usr/local/bin/climbid-engine#$T/stub/engine#" \
+    -e "s#mktemp -u /tmp/#mktemp -u $T/tmp/#" "$HERE/pull.sh" > "$T/deploy/pull.sh"
+sed -e "s#^SRV=.*#SRV=$S#" "$HERE/staging/refresh.sh" > "$T/deploy/staging/refresh.sh"
+# box-refresh.sh goes over ssh's stdin with STAGING_SRV from the environment.
+cp "$HERE/staging/box-refresh.sh" "$T/deploy/staging/"
+chmod +x "$T/deploy/pull.sh" "$T/deploy/staging/refresh.sh"
+run() { PATH="$T/stub:$PATH" CLIMBID_STAGING_CACHE="$T/mac-cache" bash "$T/deploy/staging/refresh.sh" 1.2.3.4 perry@box; }
+
+echo "-- copies production's data into staging and restarts it"
+run >/dev/null
+[ "$(cat "$STAGING_SRV/climbid.db")" = "prod db v1" ] || fail "database not swapped in"
+[ -e "$STAGING_SRV/climbid.db-wal" ] && fail "the old database's log stayed"
+[ "$(cat "$STAGING_SRV/pack.db")" = "pack v1" ] || fail "pack not copied"
+[ -f "$STAGING_SRV/photos/files/photos/a.jpg" ] || fail "photos not copied"
+[ -f "$STAGING_SRV/captures/photos/web_1.jpg" ] || fail "captures not copied"
+[ -f "$STAGING_SRV/kept/suggestions/s1.jpg" ] || fail "kept photos not copied"
+[ -e "$STAGING_SRV/captures/web_test.jpg" ] && fail "a staging test photo survived the refresh"
+[ -f "$STAGING_SRV/cache/a.bin" ] || fail "the feature cache was dropped"
+[ "$(cat "$T/systemctl.log")" = "$(printf 'stop climbid-staging\nstart climbid-staging')" ] || fail "not stopped then started: $(cat "$T/systemctl.log")"
+[ "$(stat -c %a "$T/mac-cache")" = 700 ] || fail "the Mac's copy is readable by others"
+
+echo "-- a second refresh brings in what changed"
+sleep 1 # rsync compares size and time: a real refresh is minutes later
+echo "prod db v2" > "$S/climbid.db"; echo jpeg > "$S/captures/photos/web_2.jpg"
+: > "$T/systemctl.log"
+run >/dev/null
+[ "$(cat "$STAGING_SRV/climbid.db")" = "prod db v2" ] || fail "second refresh's database"
+[ -f "$STAGING_SRV/captures/photos/web_2.jpg" ] || fail "second refresh's capture"
+[ -e "$B/climbid-staging-incoming/climbid.db.prev" ] && fail "the Mac's old copy went to the box"
+
+echo "-- a missing database on the box changes nothing there"
+: > "$T/systemctl.log"
+rm "$B/climbid-staging-incoming/pack.db"
+if PATH="$T/stub:$PATH" bash "$T/deploy/staging/box-refresh.sh" "$B/climbid-staging-incoming" 2>/dev/null; then
+  fail "swapped in without a pack"
+fi
+[ -s "$T/systemctl.log" ] && fail "staging was stopped for nothing"
+[ "$(cat "$STAGING_SRV/climbid.db")" = "prod db v2" ] || fail "data changed after a refusal"
+
+echo "-- says so when staging doesn't come back"
+cp "$S/pack.db" "$B/climbid-staging-incoming/pack.db"
+touch "$T/down"
+sed -i 's/seq 1 90/seq 1 2/; s/sleep 2/sleep 0/' "$T/deploy/staging/box-refresh.sh"
+if PATH="$T/stub:$PATH" bash "$T/deploy/staging/box-refresh.sh" "$B/climbid-staging-incoming" 2>/dev/null; then
+  fail "passed with staging down"
+fi
+
+echo "all staging tests passed"

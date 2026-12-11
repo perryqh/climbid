@@ -1,0 +1,5 @@
+# The browser build of XFeat extraction (crates/extract-wasm) needs wasm SIMD:
+# tract's matrix kernels are several times faster with it, and every browser
+# that matters (Chrome 91+, Safari 16.4+, Firefox 89+) supports it.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

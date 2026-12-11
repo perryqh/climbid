@@ -12,7 +12,7 @@
 //! best on ties, a strict `>` against the threshold.
 
 /// Values per descriptor.
-pub const DIM: usize = 64;
+pub use climbid_engine_extract::quant::DIM;
 
 /// Rows of `a` scored per matrix multiply: 128 x 4096 scores is 2 MB.
 const BLOCK: usize = 128;
@@ -36,19 +36,18 @@ impl Descriptors {
     }
 
     pub fn push(&mut self, row: &[f32]) {
-        assert_eq!(row.len(), DIM, "a descriptor has {DIM} values");
-        let max = row.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        let scale = if max > 0.0 && max.is_finite() {
-            max / 127.0
-        } else {
-            0.0
-        };
-        let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
-        self.q.extend(
-            row.iter()
-                .map(|v| (v * inv).round().clamp(-127.0, 127.0) as i8),
-        );
+        let scale = climbid_engine_extract::quant::quantize_into(row, &mut self.q);
         self.scale.push(scale);
+    }
+
+    /// From values already quantized (by [`climbid_engine_extract::quant`]): `values`
+    /// holds [`DIM`] per scale, row after row.
+    pub fn from_quantized(values: Vec<i8>, scales: Vec<f32>) -> Self {
+        assert_eq!(values.len(), scales.len() * DIM, "{DIM} values per scale");
+        Self {
+            q: values,
+            scale: scales,
+        }
     }
 
     pub fn len(&self) -> usize {

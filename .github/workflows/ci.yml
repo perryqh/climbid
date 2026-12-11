@@ -38,6 +38,7 @@ jobs:
           deploy/test_firewall.sh
           deploy/test_remote_update.sh
           deploy/test_pull.sh
+          deploy/test_staging.sh
           deploy/test_offsite.sh
           deploy/test_alerts.sh
       - name: Format
@@ -52,6 +53,40 @@ jobs:
         run: |
           cargo build -p climbid-engine --locked
           deploy/test_restore.sh "target/debug/climbid-engine"
+
+  # Issue 144 spike: XFeat extraction built for the browser (wasm32 + SIMD) and
+  # checked against the native build on the same photos: same keypoints, descriptors
+  # within tolerance (crates/matcher/examples/wasm_parity.rs). Fails if anything in
+  # crates/extract stops building for wasm32.
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned toolchain with the wasm32 target
+        run: |
+          rustup toolchain install || rustup show
+          rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: wasm
+      # From crates.io at the version in Cargo.lock; rust-cache keeps the binary.
+      - name: Install wasm-bindgen-cli
+        run: |
+          v=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
+          wasm-bindgen --version | grep -qF " $v" || cargo install wasm-bindgen-cli --locked --version "$v" --force
+      - name: Clippy for wasm32
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p climbid-engine-extract -p climbid-engine-extract-wasm -- -D warnings
+      - name: Build the browser module
+        run: scripts/build_extract_wasm.sh
+      - name: Parity with the native build
+        run: |
+          cargo build --release --locked -p climbid-engine-matcher --features testing --example wasm_parity
+          parity=target/release/examples/wasm_parity
+          dir=$(mktemp -d)
+          $parity write "$dir"
+          node crates/extract-wasm/bench/node_extract.mjs target/extract-wasm/node "$dir"/*.jpg
+          $parity compare "$dir"/*.jpg
 
   # Known vulnerabilities (RustSec), licenses, and crate sources (deny.toml).
   dependencies:
@@ -153,6 +188,8 @@ jobs:
         run: node crates/server/web/tests/capture_tilt.cjs
       - name: Pretend I'm at a wall, and the staging badge
         run: node crates/server/web/tests/pretend.cjs
+      - name: Capture from the photo library
+        run: node crates/server/web/tests/capture_library.cjs
       - name: Capture photos uploaded in the background
         run: node crates/server/web/tests/capture_background.cjs
       - name: Capture notes and voice clips
