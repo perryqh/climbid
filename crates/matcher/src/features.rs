@@ -85,6 +85,25 @@ pub mod tests_support {
         }
         DynamicImage::ImageRgb8(img)
     }
+
+    /// A sharp, busy texture of small black and white specks: close rock (a
+    /// boulder in front of the wall), whose features outscore a farther wall's.
+    pub fn busy(w: u32, h: u32, seed: u64) -> image::RgbImage {
+        let mut rng = XorShift(seed);
+        let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([90, 80, 70]));
+        for _ in 0..(w * h / 120) {
+            let (cx, cy) = (rng.below(w as usize) as i32, rng.below(h as usize) as i32);
+            let r = 1 + rng.below(6) as i32;
+            let v = if rng.below(2) == 0 { 20 } else { 240 };
+            imageproc::drawing::draw_filled_circle_mut(
+                &mut img,
+                (cx, cy),
+                r,
+                image::Rgb([v, v, v]),
+            );
+        }
+        img
+    }
 }
 
 #[cfg(test)]

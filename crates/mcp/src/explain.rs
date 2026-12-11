@@ -259,6 +259,7 @@ mod tests {
             warp,
             same_rock: inliers >= Params::default().min_global,
             area_uuid: Some(area.into()),
+            scale: 1.0,
         }
     }
 

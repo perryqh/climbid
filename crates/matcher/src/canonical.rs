@@ -246,6 +246,7 @@ mod tests {
                 480, 640, seed,
             ))
             .unwrap(),
+            scaled: vec![],
         }
     }
 

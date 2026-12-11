@@ -38,6 +38,15 @@ impl Extracted {
         Self::from_image(features::load_upright_bytes(bytes)?)
     }
 
+    /// Features of `image` shrunk to `scale` of its size, at most
+    /// [`scaled_budget`] of them: a reference as a photo from farther back sees it.
+    pub fn shrunk(image: &DynamicImage, scale: f64) -> Result<Self> {
+        let mut x = Self::from_image(shrink(image, scale))?;
+        x.image = None;
+        x.keep_best(scaled_budget(scale));
+        Ok(x)
+    }
+
     pub fn from_image(image: DynamicImage) -> Result<Self> {
         let (width, height) = (image.width(), image.height());
         let features = xfeat::detect_and_compute(&image)?;
@@ -96,6 +105,55 @@ impl Extracted {
         std::fs::write(&tmp, encode(&x)).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, &file)?;
         Ok(x)
+    }
+
+    #[cfg(feature = "native")]
+    /// As [`Self::cached`], and also the features of the photo shrunk to each of
+    /// `scales` (of its working size), cached beside them. Decodes the photo at
+    /// most once, and only when something isn't cached yet.
+    pub fn cached_scales(
+        path: &Path,
+        sha256: &str,
+        cache: &Path,
+        scales: &[f64],
+    ) -> Result<(Self, Vec<Self>)> {
+        let mut image: Option<DynamicImage> = None;
+        let mut get = |file: &Path, scale: f64| -> Result<Self> {
+            if let Ok(bytes) = std::fs::read(file)
+                && let Some(x) = decode(&bytes)
+            {
+                return Ok(x);
+            }
+            if image.is_none() {
+                image = Some(load_upright(path)?);
+            }
+            let full = image.as_ref().expect("just loaded");
+            let x = if scale >= 1.0 {
+                Self::from_image(full.clone())?
+            } else {
+                Self::shrunk(full, scale)?
+            };
+            std::fs::create_dir_all(cache)
+                .with_context(|| format!("creating {}", cache.display()))?;
+            let tmp = file.with_extension("xfeat.tmp");
+            std::fs::write(&tmp, encode(&x))
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            std::fs::rename(&tmp, file)?;
+            Ok(x)
+        };
+        let full = get(&cache.join(format!("{sha256}.xfeat")), 1.0)?;
+        let copies = scales
+            .iter()
+            .map(|&s| {
+                let pct = (s * 100.0).round() as u32;
+                let k = scaled_budget(s);
+                get(&cache.join(format!("{sha256}-x{pct}-k{k}.xfeat")), s).map(|mut x| {
+                    x.image = None;
+                    x
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((full, copies))
     }
 
     /// The features exactly as held, for an offline bundle (issue 167): width,
@@ -172,6 +230,19 @@ impl Extracted {
         self.descriptors.retain_mask(&mask);
     }
 
+    /// Keeps only the `n` best-scoring features (they are held best first).
+    pub fn keep_best(&mut self, n: usize) {
+        if n >= self.len() {
+            return;
+        }
+        let mask: Vec<bool> = (0..self.len()).map(|i| i < n).collect();
+        self.points.truncate(n);
+        self.scores.truncate(n);
+        self.points.shrink_to_fit();
+        self.scores.shrink_to_fit();
+        self.descriptors.retain_mask(&mask);
+    }
+
     pub fn len(&self) -> usize {
         self.points.len()
     }
@@ -194,6 +265,24 @@ impl Extracted {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Features kept for a reference copy shrunk to `scale`: the full budget times
+/// the copy's share of the area, so a copy has the feature density of the photo
+/// and costs about that share of a full comparison (and of download size).
+pub fn scaled_budget(scale: f64) -> usize {
+    (climbid_engine_extract::xfeat::TOP_K as f64 * scale * scale).round() as usize
+}
+
+/// `image` shrunk to `scale` of its size (at least 1 pixel a side), as a photo
+/// of the same rock taken from farther back would show it.
+pub fn shrink(image: &DynamicImage, scale: f64) -> DynamicImage {
+    let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+    image.resize_exact(
+        side(image.width()),
+        side(image.height()),
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 /// Tentative matches between two photos: mutual nearest neighbours by cosine similarity,
@@ -349,6 +438,30 @@ mod tests {
         assert!(Extracted::from_exact_bytes(&nan).is_none());
         let empty = Extracted::from_exact_bytes(&[0u8; 12]).unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn shrunk_copies_are_cached_beside_the_photo_features() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("wall.png");
+        crate::features::tests_support::texture(400, 300, 5)
+            .save(&photo)
+            .unwrap();
+        let cache = dir.path().join("cache");
+        let (full, scaled) = Extracted::cached_scales(&photo, "abc", &cache, &[0.7, 0.5]).unwrap();
+        assert_eq!((full.width, full.height), (400, 300));
+        let sizes: Vec<_> = scaled.iter().map(|x| (x.width, x.height)).collect();
+        assert_eq!(sizes, vec![(280, 210), (200, 150)]);
+        assert!(scaled[1].len() <= scaled_budget(0.5));
+        for f in ["abc.xfeat", "abc-x70-k2007.xfeat", "abc-x50-k1024.xfeat"] {
+            assert!(cache.join(f).exists(), "{f}");
+        }
+        // Read back from the cache, even with the photo gone.
+        std::fs::remove_file(&photo).unwrap();
+        let (again, again_scaled) =
+            Extracted::cached_scales(&photo, "abc", &cache, &[0.7, 0.5]).unwrap();
+        assert_eq!(again.points, full.points);
+        assert_eq!(again_scaled[1].points, scaled[1].points);
     }
 
     #[test]
