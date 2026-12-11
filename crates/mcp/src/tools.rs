@@ -969,7 +969,7 @@ impl Operator {
     }
 
     #[tool(
-        description = "WRITE. Approve a pending suggestion: its photo becomes a reference photo with its lines, and the lines the climber drew spread to other photos of those climbs, exactly as on the review page. Needs --allow-writes and an operator account (--as) with the crag admin role on the suggestion's crag. A running server picks the new reference photo up when it restarts."
+        description = "WRITE. Approve a pending suggestion: its photo becomes a reference photo with its lines, and the lines the climber drew spread to other photos of those climbs, exactly as on the review page. Needs the crag admin role on the suggestion's crag: over stdio, --allow-writes and an operator account (--as) with it; at /mcp, the signed-in caller. At /mcp identify sees the new reference at once; over stdio a running server picks it up when it restarts."
     )]
     async fn approve_suggestion(
         &self,
@@ -996,7 +996,7 @@ impl Operator {
     }
 
     #[tool(
-        description = "WRITE. Reject a pending suggestion and delete its photo. Needs --allow-writes and an operator account (--as) with the crag admin role on the suggestion's crag."
+        description = "WRITE. Reject a pending suggestion and delete its photo. Needs the crag admin role on the suggestion's crag: over stdio, --allow-writes and an operator account (--as) with it; at /mcp, the signed-in caller."
     )]
     async fn reject_suggestion(
         &self,

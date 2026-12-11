@@ -2,15 +2,22 @@
 //! onto it.
 //!
 //! How it fits together, step by step: `docs/how-it-works.md`.
+//!
+//! Without the default `native` feature (photo files, the annotations database,
+//! evaluation, the command line) the rest builds for the browser, which runs
+//! [`identify::identify`] on a downloaded crag (issue 167).
 
 pub mod canonical;
 pub mod descriptors;
+#[cfg(feature = "native")]
 pub mod eval;
+#[cfg(feature = "native")]
 pub mod eval_identify;
 pub mod features;
 pub mod homography;
 pub mod identify;
 pub mod matcher;
+#[cfg(feature = "native")]
 pub mod trace;
 pub mod transfer;
 

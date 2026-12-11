@@ -57,7 +57,7 @@ jobs:
   # Issue 144 spike: XFeat extraction built for the browser (wasm32 + SIMD) and
   # checked against the native build on the same photos: same keypoints, descriptors
   # within tolerance (crates/matcher/examples/wasm_parity.rs). Fails if anything in
-  # crates/extract stops building for wasm32.
+  # crates/extract, or the matcher core, stops building for wasm32.
   wasm:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -75,8 +75,10 @@ jobs:
         run: |
           v=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
           wasm-bindgen --version | grep -qF " $v" || cargo install wasm-bindgen-cli --locked --version "$v" --force
+      # The matcher without its `native` feature (files, SQLite, eval, CLI) is what
+      # the browser runs to identify offline (issue 167).
       - name: Clippy for wasm32
-        run: cargo clippy --locked --target wasm32-unknown-unknown -p climbid-engine-extract -p climbid-engine-extract-wasm -p climbid-engine-lines -p climbid-engine-lines-wasm -- -D warnings
+        run: cargo clippy --locked --target wasm32-unknown-unknown --no-default-features -p climbid-engine-extract -p climbid-engine-extract-wasm -p climbid-engine-matcher -p climbid-engine-topo -p climbid-engine-lines -p climbid-engine-lines-wasm -- -D warnings
       # The route-line module is checked in (crates/server/web/app/lines.wasm and
       # lines-glue.js); this fails when it no longer matches crates/lines.
       - name: The checked-in route-line module matches its source
