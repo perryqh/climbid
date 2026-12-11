@@ -7,6 +7,11 @@
 //! reference photos (`matcher::canonical`); the browser uses it, through the
 //! `crates/lines-wasm` module, when a climber edits or sends Identify's lines.
 //! One copy, so the two can't drift apart (issue 166).
+//!
+//! [`share`] lays out the share image (lines, badges, legend, mark) that the
+//! browser paints (issue 145).
+
+pub mod share;
 
 /// A point as fractions of the photo's width and height.
 pub type Pt = [f64; 2];

@@ -3,12 +3,13 @@
 // The browser runs the same code the server does, compiled to a small
 // WebAssembly module (crates/lines-wasm, built into lines.wasm and
 // lines-glue.js by scripts/build_lines_wasm.sh), instead of a JavaScript copy
-// that could drift from it. The module is a few kilobytes and loads only when
+// that could drift from it. The module is about 75 KB and loads only when
 // a page first needs it: pages that never touch lines don't fetch it, and it
 // never loads the extraction model.
 //
 // Used by the reference-photo offer (reference.js) and the /suggest/ editor
-// (desk.js) to turn an identify answer's drawn lines into editable ones.
+// (desk.js) to turn an identify answer's drawn lines into editable ones, and by
+// the share image (share.js) for its layout.
 "use strict";
 
 const climbidLines = (() => {
@@ -81,5 +82,23 @@ const climbidLines = (() => {
     return (resp.climbs || []).some((c) => c.line && c.line.points.length >= 2);
   }
 
-  return { load, editable, answerLines, hasDrawnLines };
+  /**
+   * The share image's layout (Rust's `climbid_engine_lines::share::scene`) for
+   * a `width` x `height` photo of `area` (or none): `{ width, height, shapes }`,
+   * the shapes to paint in order over the photo. `climbs` are
+   * `{ label, color, points, dashed }` in the answer's order, `points` in photo
+   * fractions (empty for a legend-only climb). Loads the module first.
+   */
+  async function shareScene(width, height, area, climbs) {
+    await load();
+    const s = new climbidLinesWasm.ShareScene(width, height, area || "");
+    try {
+      for (const c of climbs) s.climb(c.label, c.color, Float64Array.from((c.points || []).flat()), !!c.dashed);
+      return JSON.parse(s.json());
+    } finally {
+      s.free();
+    }
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene };
 })();

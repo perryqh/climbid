@@ -5,6 +5,85 @@ let climbidLinesWasm = (function(exports) {
     }
 
     /**
+     * The share image's layout (`climbid_engine_lines::share`), built a climb at
+     * a time: `new ShareScene(width, height, area)`, `climb(...)` for each climb in
+     * the answer's order, then `json()`.
+     */
+    class ShareScene {
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            ShareSceneFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_sharescene_free(ptr, 0);
+        }
+        /**
+         * The next climb: its legend `label`, its `color`, its line as
+         * `[x0, y0, x1, y1, ...]` in photo fractions (empty for none), and whether
+         * the line is approximate.
+         * @param {string} label
+         * @param {string} color
+         * @param {Float64Array | number[]} points
+         * @param {boolean} dashed
+         */
+        climb(label, color, points, dashed) {
+            const val4 = +dashed;
+            let ptr0, len0, ptr1, len1, ptr2, len2;
+            try {
+                ptr0 = passStringToWasm0(label, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(color, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passArrayF64ToWasm0(points, wasm.__wbindgen_malloc);
+                len2 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 8, 8); }
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            wasm.sharescene_climb(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4);
+        }
+        /**
+         * The scene as JSON (`climbid_engine_lines::share::Scene::to_json`).
+         * @returns {string}
+         */
+        json() {
+            let deferred1_0;
+            let deferred1_1;
+            try {
+                const ret = wasm.sharescene_json(this.__wbg_ptr);
+                deferred1_0 = ret[0];
+                deferred1_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+            }
+        }
+        /**
+         * For a `width` x `height` photo of `area` (empty when the answer names no wall).
+         * @param {number} width
+         * @param {number} height
+         * @param {string} area
+         */
+        constructor(width, height, area) {
+            const val2 = +width;
+            const val3 = +height;
+            const ptr0 = passStringToWasm0(area, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.sharescene_new(val2, val3, ptr0, len0);
+            this.__wbg_ptr = ret;
+            ShareSceneFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        }
+    }
+    if (Symbol.dispose) ShareScene.prototype[Symbol.dispose] = ShareScene.prototype.free;
+    exports.ShareScene = ShareScene;
+
+    /**
      * The editable line for a dense one (`climbid_engine_lines::editable`).
      *
      * `points` is `[x0, y0, x1, y1, ...]` in photo fractions; `hidden[i]` is 1
@@ -36,6 +115,9 @@ let climbidLinesWasm = (function(exports) {
     function __wbg_get_imports() {
         const import0 = {
             __proto__: null,
+            __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
+                throw new Error(getStringFromWasm0(arg0, arg1));
+            },
             __wbindgen_init_externref_table: function() {
                 const table = wasm.__wbindgen_externrefs;
                 table.set(0, undefined);
@@ -51,6 +133,10 @@ let climbidLinesWasm = (function(exports) {
         };
     }
 
+    const ShareSceneFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_sharescene_free(ptr, 1));
+
     function getArrayF64FromWasm0(ptr, len) {
         ptr = ptr >>> 0;
         return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
@@ -62,6 +148,11 @@ let climbidLinesWasm = (function(exports) {
             cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
         }
         return cachedFloat64ArrayMemory0;
+    }
+
+    function getStringFromWasm0(ptr, len) {
+        ptr = ptr >>> 0;
+        return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
     }
 
     let cachedUint8ArrayMemory0 = null;
@@ -84,6 +175,62 @@ let climbidLinesWasm = (function(exports) {
         getFloat64ArrayMemory0().set(arg, ptr / 8);
         WASM_VECTOR_LEN = arg.length;
         return ptr;
+    }
+
+    function passStringToWasm0(arg, malloc, realloc) {
+        if (realloc === undefined) {
+            const buf = cachedTextEncoder.encode(arg);
+            const ptr = malloc(buf.length, 1) >>> 0;
+            getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
+            WASM_VECTOR_LEN = buf.length;
+            return ptr;
+        }
+
+        let len = arg.length;
+        let ptr = malloc(len, 1) >>> 0;
+
+        const mem = getUint8ArrayMemory0();
+
+        let offset = 0;
+
+        for (; offset < len; offset++) {
+            const code = arg.charCodeAt(offset);
+            if (code > 0x7F) break;
+            mem[ptr + offset] = code;
+        }
+        if (offset !== len) {
+            if (offset !== 0) {
+                arg = arg.slice(offset);
+            }
+            ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
+            const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
+            const ret = cachedTextEncoder.encodeInto(arg, view);
+
+            offset += ret.written;
+            ptr = realloc(ptr, len, offset, 1) >>> 0;
+        }
+
+        WASM_VECTOR_LEN = offset;
+        return ptr;
+    }
+
+    let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+    cachedTextDecoder.decode();
+    function decodeText(bytes) {
+        return cachedTextDecoder.decode(bytes);
+    }
+
+    const cachedTextEncoder = new TextEncoder();
+
+    if (!('encodeInto' in cachedTextEncoder)) {
+        cachedTextEncoder.encodeInto = function (arg, view) {
+            const buf = cachedTextEncoder.encode(arg);
+            view.set(buf);
+            return {
+                read: arg.length,
+                written: buf.length
+            };
+        };
     }
 
     let WASM_VECTOR_LEN = 0;
