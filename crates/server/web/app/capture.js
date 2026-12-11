@@ -83,6 +83,9 @@ async function loadClimbs() {
     catalog = null;
   }
   renderNear();
+  // A search typed while the list loaded said "not loaded yet": answer it now.
+  const q = document.getElementById("search");
+  if (q && q.value) search(q.value);
 }
 
 // ---- Walls near the phone: tap one to see its climbs, like the app's tag sheet ----

@@ -97,6 +97,7 @@ function parseMultipart(body, type) {
     }
     return route.fulfill({ status: 404, body: 'not faked: ' + p });
   });
+  await browserEngine.recordForms(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -126,9 +127,11 @@ function parseMultipart(body, type) {
   const status = await page.textContent('#status');
   for (let i = 0; i < 1200 && uploads.length === 0; i++) await page.waitForTimeout(25);
   assert.equal(uploads.length, 1);
-  const f = uploads[0].features;
-  assert.ok(f, `features sent (off: ${await page.evaluate(() => phone.off)})`);
+  assert.ok(uploads[0].features, `features sent (off: ${await page.evaluate(() => phone.off)})`);
   assert.equal(uploads[0].photo, undefined);
+  // The bytes as the page sent them (browser.cjs, recordForms).
+  const [sent] = await browserEngine.sentForms(page, '/web/identify');
+  const f = sent.features;
   assert.equal(f.subarray(0, 4).toString('latin1'), 'XFD1');
   assert.deepEqual([f.readUInt16LE(4), f.readUInt16LE(6)], [1600, 1200]);
   const n = f.readUInt32LE(12);

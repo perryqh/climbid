@@ -182,7 +182,8 @@ async function aBlurryPhotoWaitsUntilKept(browser) {
   const { context, page, errors, s } = await open(browser);
   // A climb tagged, so Keep it goes on to tapping its start.
   await page.fill('#search', 'Easy');
-  await page.locator('#matches li').first().click();
+  // A match, not "Climb list not loaded yet" while the list's module loads.
+  await page.locator('#matches li:not(.muted)').first().click();
   const r = await shoot(page, 'blurry');
   assert.equal(r.verdict, 'blurry', `sharpness ${r.sharpness}, gray variance ${r.grayVar}`);
   assert.equal(await warning(page).isVisible(), true);
