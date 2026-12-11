@@ -60,10 +60,10 @@ use std::time::Instant;
 static SUGGEST_HTML: LazyLock<&'static str> = LazyLock::new(|| {
     let html = crate::desk::INDEX_HTML
         .replace("<body>", "<body data-mode=\"suggest\">")
-        // Identify's lines become editable ones in the route-line module (lines.js).
+        // The route-line module from the web app's copy (the desk serves its own).
         .replace(
-            "<script src=\"desk.js\"></script>",
-            "<script src=\"/web/lines.js\"></script>\n<script src=\"desk.js\"></script>",
+            "<script src=\"lines.js\"></script>",
+            "<script src=\"/web/lines.js\"></script>",
         )
         .replace(
             "<title>Desk · ClimbID</title>",

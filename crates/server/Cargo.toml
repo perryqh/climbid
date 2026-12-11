@@ -12,6 +12,7 @@ axum = { workspace = true, features = ["multipart"] }
 climbid-engine-topo = { path = "../topo" }
 climbid-engine-matcher = { path = "../matcher" }
 climbid-engine-extract = { path = "../extract" }
+climbid-engine-lines = { path = "../lines" }
 climbid-engine-store = { path = "../store" }
 serde.workspace = true
 serde_json.workspace = true
