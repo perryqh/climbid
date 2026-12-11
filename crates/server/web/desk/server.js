@@ -47,7 +47,6 @@ async function loadPhotos() {
   else if (p.status !== 200) hint(`Couldn't refresh the photo list: ${failText(p)}`);
   if (t.status === 200 && Array.isArray(t.json)) trash = t.json;
   if (a.status === 200 && Array.isArray(a.json)) areaChoices = a.json;
-  $('desk-areas').replaceChildren(...areaChoices.map((x) => new Option(x.path, x.path)));
   renderPhotoList();
   if (!photos.length && !trash.length) hint('No photos in your crags yet. Add some from Capture, or ask a super admin for more crags.');
 }

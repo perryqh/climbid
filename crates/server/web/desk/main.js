@@ -66,12 +66,7 @@ function wire() {
     if (e.key === 'Escape') { e.target.value = currentRow()?.note || ''; e.target.blur(); }
   };
   $('photo-voice-delete').onclick = deleteVoice;
-  $('photo-area').onchange = setArea;
-  $('photo-area').onkeydown = (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
-    // A search box clears itself on Escape; here Escape puts the wall back.
-    if (e.key === 'Escape') { e.preventDefault(); e.target.value = areaPath(currentRow()); e.target.blur(); }
-  };
+  wireWallPicker();
   $('undo').onclick = () => undo(true);
   $('redo').onclick = () => undo(false);
   $('fit').onclick = fit;

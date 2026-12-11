@@ -115,6 +115,17 @@ ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
 #help td { padding: 2px 12px 2px 0; } #help td:first-child { font-weight: 600; white-space: nowrap; }
 #areas details { margin: 2px 0 6px; }
 #photo-props h2 { margin-top: 8px; }
+.wall-pick { position: relative; }
+#wall-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; margin: -4px 0 0; padding: 4px 0; list-style: none;
+  max-height: min(50vh, 360px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+#wall-list li { padding: 6px 10px; cursor: pointer; }
+#wall-list li b { display: block; font-weight: 600; }
+#wall-list li small { display: block; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#wall-list li.active, #wall-list li:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+#wall-list li.current b::after { content: " · now"; color: var(--quiet); font-weight: 400; }
+#wall-list li.none { color: var(--quiet); cursor: default; }
+@media (pointer: coarse) { #wall-list li { padding: 10px 12px; } }
 #photo-area-from, #photo-uploader { display: block; opacity: 0.7; margin: -4px 0 8px; }
 #photo-note { width: 100%; font: inherit; resize: vertical; }
 #photo-voice[hidden] { display: none; }

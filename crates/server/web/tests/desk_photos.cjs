@@ -33,6 +33,11 @@ async function fakeServer(page) {
     areas: [
       { uuid: 'a-oak', name: 'Oak Wall', path: 'Bluff › Oak Wall' },
       { uuid: 'a-pine', name: 'Pine Wall', path: 'Bluff › Pine Wall' },
+      // Deep paths that share a long start, as OpenBeta's do: the part that tells them apart is at the end.
+      { uuid: 'a-gill', name: "Gill's Buttress", path: "Devil's Lake › Devil's Lake Bouldering › East Bluff › East Bluff Bouldering › Gill's Buttress" },
+      { uuid: 'a-darcy', name: "D'Arcy's Buttress", path: "Devil's Lake › Devil's Lake Bouldering › East Bluff › East Bluff Bouldering › D'Arcy's Buttress" },
+      // Two walls with one name, in different places.
+      { uuid: 'a-oak2', name: 'Oak Wall', path: 'Ridge › Oak Wall' },
     ],
   };
   await page.route('http://desk.test/**', async (route) => {
@@ -113,6 +118,12 @@ const opened = (page, name) => page.waitForFunction(
 
 const listWhen = (page) => page.$$eval('nav#photos > .photo .when', (ws) => ws.map((w) => w.textContent));
 const row = (id, captured_at) => ({ id, rel: `${id}.jpg`, area: null, name: null, status: 'none', lines: 0, captured_at });
+
+/** The wall list's rows: [name, where]. */
+async function wallRows(page) {
+  await page.waitForSelector('#wall-list:not([hidden])');
+  return page.$$eval('#wall-list li:not(.none)', (lis) => lis.map((li) => [li.querySelector('b').textContent, li.querySelector('small').textContent]));
+}
 
 const tests = {
   async 'each photo shows its date and time in the viewer\'s time zone'(browser) {
@@ -251,12 +262,16 @@ const tests = {
 
   async 'the Wall box shows where the area came from, and picking a wall moves the photo'(browser) {
     const { ctx, page, server, errors } = await open(browser);
-    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
-    assert.match(await page.textContent('#photo-area-from'), /tagged when taken/);
-    assert.deepEqual(await page.$$eval('#desk-areas option', (o) => o.map((x) => x.value)), ['Bluff › Oak Wall', 'Bluff › Pine Wall']);
-    await page.fill('#photo-area', 'Bluff › Oak Wall');
-    await page.press('#photo-area', 'Enter');
+    assert.equal(await page.inputValue('#photo-area'), 'Pine Wall');
+    assert.match(await page.textContent('#photo-area-from'), /^In Bluff\. tagged when taken/);
+    // Focused with nothing typed: the current wall's neighbours.
+    await page.click('#photo-area');
+    assert.deepEqual(await wallRows(page), [['Oak Wall', 'Bluff'], ['Pine Wall', 'Bluff']]);
+    assert.equal(await page.getAttribute('#photo-area', 'aria-expanded'), 'true');
+    await page.locator('#wall-list li', { hasText: 'Oak Wall' }).click();
     await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Oak Wall');
+    assert.equal(await page.isHidden('#wall-list'), true);
+    assert.equal(await page.inputValue('#photo-area'), 'Oak Wall');
     assert.match(await page.textContent('#photo-area-from'), /set here/);
     assert.match(await page.textContent('#area-name'), /in Oak Wall/);
     // Cleared: back to the area worked out for it.
@@ -268,17 +283,59 @@ const tests = {
     await ctx.close();
   },
 
-  async 'a wall that is not offered, or Escape, changes nothing'(browser) {
+  async 'long wall paths list by name, found by any word, picked with the keys'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    // Words from anywhere in the path, in any order; the name, and where it is in short.
+    await page.click('#photo-area');
+    await page.fill('#photo-area', 'east buttress');
+    assert.deepEqual(await wallRows(page), [
+      ["D'Arcy's Buttress", '… › East Bluff › East Bluff Bouldering'],
+      ["Gill's Buttress", '… › East Bluff › East Bluff Bouldering'],
+    ]);
+    assert.equal(await page.getAttribute('#wall-list li:first-child', 'title'), "Devil's Lake › Devil's Lake Bouldering › East Bluff › East Bluff Bouldering › D'Arcy's Buttress");
+    // Names that start with what's typed come first.
+    await page.fill('#photo-area', 'gil');
+    assert.deepEqual((await wallRows(page)).map((r) => r[0]), ["Gill's Buttress"]);
+    await page.fill('#photo-area', 'nowhere at all');
+    assert.match(await page.textContent('#wall-list'), /No wall matches that/);
+    // The first match is picked out as you type; the arrows move it, Enter takes it.
+    await page.fill('#photo-area', 'buttress');
+    await page.press('#photo-area', 'ArrowDown');
+    assert.equal(await page.textContent('#wall-list li.active b'), "Gill's Buttress");
+    assert.equal(await page.getAttribute('#photo-area', 'aria-activedescendant'), 'wall-1');
+    await page.press('#photo-area', 'Enter');
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === "Gill's Buttress");
+    assert.equal(await page.inputValue('#photo-area'), "Gill's Buttress");
+    assert.match(await page.textContent('#photo-area-from'), /^In … › East Bluff › East Bluff Bouldering\. set here/);
+    // Opened again: its neighbours, with the current one marked.
+    await page.click('#photo-area');
+    assert.deepEqual((await wallRows(page)).map((r) => r[0]), ["Gill's Buttress", "D'Arcy's Buttress"]);
+    assert.equal(await page.textContent('#wall-list li.current b'), "Gill's Buttress");
+    await page.press('#photo-area', 'Escape');
+    assert.deepEqual(server.writes, [['area', 'p1', 'a-gill']]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'a wall that is not offered, a name two walls share, or Escape, changes nothing'(browser) {
     const { ctx, page, server } = await open(browser);
     await page.fill('#photo-area', 'Somewhere Else');
-    await page.press('#photo-area', 'Enter');
-    await page.waitForFunction(() => /No wall called Somewhere Else/.test(document.getElementById('hint').textContent));
-    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
-    await page.fill('#photo-area', 'Bluff › Oak Wall');
     await page.press('#photo-area', 'Escape');
+    assert.equal(await page.inputValue('#photo-area'), 'Pine Wall');
+    await page.fill('#photo-area', 'Somewhere Else');
+    await page.click('#fit'); // left the box with no match picked
+    await page.waitForFunction(() => /No wall called Somewhere Else/.test(document.getElementById('hint').textContent));
+    assert.equal(await page.inputValue('#photo-area'), 'Pine Wall');
+    // Typed in full but two walls have that name: pick one from the list.
+    await page.fill('#photo-area', 'Oak Wall');
     await page.click('#fit');
-    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
-    assert.deepEqual(server.writes, []);
+    await page.waitForFunction(() => /2 walls are called Oak Wall/.test(document.getElementById('hint').textContent));
+    assert.equal(await page.inputValue('#photo-area'), 'Pine Wall');
+    // The full path still works, typed or pasted.
+    await page.fill('#photo-area', 'Ridge › Oak Wall');
+    await page.click('#fit');
+    await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Oak Wall');
+    assert.deepEqual(server.writes, [['area', 'p1', 'a-oak2']]);
     // A photo with no area says who can see it.
     await page.click('nav#photos > .photo:nth-child(2)');
     await opened(page, 'p2.jpg');
@@ -292,7 +349,7 @@ const tests = {
     await page.fill('#photo-area', 'Bluff › Oak Wall');
     await page.press('#photo-area', 'Enter');
     await page.waitForFunction(() => /one of your crags/.test(document.getElementById('issues').textContent));
-    assert.equal(await page.inputValue('#photo-area'), 'Bluff › Pine Wall');
+    assert.equal(await page.inputValue('#photo-area'), 'Pine Wall');
     await ctx.close();
   },
 
