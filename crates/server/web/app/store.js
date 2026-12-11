@@ -162,6 +162,16 @@ const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all"];
  */
 async function clearLocalData() {
   clearTimeout(waitingQueue.timer);
+  // Downloaded crags (offline.js): the next person may not be allowed them.
+  if (typeof offline !== "undefined") await offline.clear();
+  else {
+    try {
+      await new Promise((ok) => {
+        const r = indexedDB.deleteDatabase("climbid-offline");
+        r.onsuccess = r.onerror = r.onblocked = () => ok();
+      });
+    } catch (_) { /* nothing was kept */ }
+  }
   if (store.db) { store.db.close(); store.db = null; }
   try {
     await new Promise((ok) => {

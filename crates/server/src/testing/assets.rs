@@ -21,6 +21,7 @@ pub const CAPTURE_HTML: &str = crate::web::CAPTURE_HTML;
 pub const SW_JS: &str = crate::web::SW_JS;
 pub const EXTRACT_WORKER_JS: &str = crate::web::EXTRACT_WORKER_JS;
 pub const PHONE_JS: &str = crate::web::PHONE_JS;
+pub const OFFLINE_JS: &str = crate::web::OFFLINE_JS;
 pub const PHOTO_CHECK_JS: &str = crate::web::PHOTO_CHECK_JS;
 pub const CAPTURE_JS: &str = crate::web::CAPTURE_JS;
 pub const ICON_192: &[u8] = crate::web::ICON_192;

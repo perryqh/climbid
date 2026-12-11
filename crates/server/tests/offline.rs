@@ -136,6 +136,24 @@ async fn the_flag_decides_who_may_download() {
 }
 
 #[tokio::test]
+async fn without_offline_the_module_is_still_named_for_phone_features() {
+    // Phone features are on for everyone with a module (issue 161), so the
+    // module is named whether or not this account may download crags.
+    let f = fixture(Rollout::Off);
+    let c = signed_in(&f.app, FRIEND).await;
+    let m = me(&f.app, &c).await;
+    assert!(m.get("offline_identify").is_none(), "{m}");
+    assert_eq!(m["phone_features"], true, "{m}");
+    assert!(
+        m["extract_js"]
+            .as_str()
+            .unwrap()
+            .starts_with("/web/extract/"),
+        "{m}"
+    );
+}
+
+#[tokio::test]
 async fn signed_out_gets_nothing() {
     let f = fixture(Rollout::Everyone);
     for path in [

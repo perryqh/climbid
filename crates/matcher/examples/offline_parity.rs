@@ -9,7 +9,7 @@
 //! ```
 //!
 //! `write` makes two crags' bundles from synthetic rock (`crag-*.bin`), query
-//! features (`q-*.xfd`: photos of the references, one of them warped as if
+//! photos (`q-*.jpg`) and their features (`q-*.xfd`: photos of the references, one of them warped as if
 //! taken from elsewhere, and rock nobody has photographed), the locations to ask
 //! from (`queries.json`), and the native answers (`*.native.json`).
 //! `compare` fails unless every `*.wasm.json` the Node script wrote agrees: the
@@ -133,6 +133,11 @@ fn write(dir: &Path) -> Result<()> {
     for (name, img) in &queries {
         let wire = climbid_engine_extract::extract_image(img)?;
         std::fs::write(dir.join(format!("q-{name}.xfd")), &wire)?;
+        // The photo itself, for the browser test that takes it with the page
+        // (crates/server/web/tests/offline_real.cjs).
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(img)?;
+        std::fs::write(dir.join(format!("q-{name}.jpg")), jpeg.into_inner())?;
         let query = Extracted::from_wire(climbid_engine_extract::wire::decode(&wire)?);
         for (place, at) in places.as_object().expect("object") {
             let gps = at["lat"]

@@ -253,5 +253,7 @@ fn the_production_unit_parses() {
         !unit.contains("--phone-features"),
         "the flag is gone (issue 161)"
     );
+    // Issue 167: super admins first; then every signed-in account (Perry's call).
+    assert_eq!(a.offline_identify, Rollout::SuperAdmins);
     assert_eq!(a.max_inflight, 1);
 }

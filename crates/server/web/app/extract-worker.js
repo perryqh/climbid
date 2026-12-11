@@ -4,7 +4,10 @@
 //
 // Messages in: {id, op: "load", js, wasm} first (the module's glue and the
 // module, from /web/me), then {id, op: "warm", width, height} or {id, op:
-// "extract", width, height, pixels} (upright RGBA, an ArrayBuffer). Each is
+// "extract", width, height, pixels} (upright RGBA, an ArrayBuffer), or the
+// offline identify ops (offline.js): "offline_add" {bytes}, "offline_remove"
+// {crag}, "offline_covers" {lat, lng}, "offline_identify" {features, lat, lng,
+// accuracy_m}. Each is
 // answered {id, ok: true, ...} or {id, ok: false, error}. Ops run one at a
 // time, in order: a call into the module holds this thread until it returns.
 "use strict";
@@ -34,6 +37,27 @@ self.onmessage = async (e) => {
       const out = module.extract_rgba(e.data.width, e.data.height, new Uint8Array(e.data.pixels));
       const features = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
       self.postMessage({ id, ok: true, features, ms: performance.now() - started }, [features]);
+      return;
+    }
+    // Offline identify (issue 167, offline.js): crags held in the module.
+    if (op === "offline_add") {
+      const crags = JSON.parse(module.offline_add(new Uint8Array(e.data.bytes)));
+      self.postMessage({ id, ok: true, crags });
+      return;
+    }
+    if (op === "offline_remove") {
+      self.postMessage({ id, ok: true, removed: module.offline_remove(e.data.crag) });
+      return;
+    }
+    if (op === "offline_covers") {
+      self.postMessage({ id, ok: true, covers: module.offline_covers(e.data.lat, e.data.lng) });
+      return;
+    }
+    if (op === "offline_identify") {
+      const started = performance.now();
+      const d = e.data;
+      const answer = module.offline_identify(new Uint8Array(d.features), d.lat ?? undefined, d.lng ?? undefined, d.accuracy_m ?? undefined);
+      self.postMessage({ id, ok: true, answer, ms: performance.now() - started });
       return;
     }
     throw new Error(`unknown op ${op}`);
