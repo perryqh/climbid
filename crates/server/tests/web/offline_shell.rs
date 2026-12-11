@@ -90,10 +90,14 @@ async fn the_service_worker_keeps_the_pages_and_nothing_private_or_written() {
     }
     // The suggest page, kept only for a signed-in browser: fetched without
     // following the sign-in redirect, and never a redirected page.
-    assert_eq!(
-        sw_list("SIGNED_IN"),
-        ["/suggest/", "/suggest/desk.js", "/suggest/desk.css"]
+    let mut want = vec!["/suggest/".to_string()];
+    want.extend(
+        climbid_engine_server::desk::DESK_SCRIPTS
+            .iter()
+            .map(|(name, _)| format!("/suggest/desk/{name}")),
     );
+    want.push("/suggest/desk.css".into());
+    assert_eq!(sw_list("SIGNED_IN"), want);
     assert!(SW_JS.contains(r#"redirect: "manual""#));
     assert!(SW_JS.contains("res.ok && !res.redirected"));
     // Answers kept: who is signed in and the climb lists. Never photos, the

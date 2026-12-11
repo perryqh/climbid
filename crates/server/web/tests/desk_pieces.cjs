@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const APP = path.join(WEB, 'app');
@@ -81,7 +82,7 @@ async function fakeServer(page, opts = {}) {
     const p = new URL(req.url()).pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (p === '/' || p === '/index.html') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(path.join(WEB, 'index.html')) });
-    if (p.endsWith('/desk.js')) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
+    if (deskScript(p)) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, deskScript(p))) });
     if (p.endsWith('/desk.css')) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
     const mod = { '/lines.js': ['lines.js', 'text/javascript'], '/lines-glue.js': ['lines-glue.js', 'text/javascript'], '/lines.wasm': ['lines.wasm', 'application/wasm'] }[p];
     if (mod) {

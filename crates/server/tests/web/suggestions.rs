@@ -63,7 +63,12 @@ async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
             .unwrap()
             .contains("blob:")
     );
-    for asset in ["/suggest/desk.js", "/suggest/desk.css", "/web/lines.js"] {
+    for asset in [
+        "/suggest/desk/state.js",
+        "/suggest/desk/main.js",
+        "/suggest/desk.css",
+        "/web/lines.js",
+    ] {
         let (s, _, _) = send(&d.app, get(asset, Some(&friend))).await;
         assert_eq!(s, StatusCode::OK, "{asset}");
     }
@@ -72,7 +77,8 @@ async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
     let lines = body
         .find(r#"<script src="/web/lines.js"></script>"#)
         .expect("loads lines.js");
-    assert!(lines < body.find(r#"<script src="desk.js"></script>"#).unwrap());
+    let desk = body.find(r#"<script src="desk/state.js"></script>"#);
+    assert!(lines < desk.expect("loads the desk's scripts"));
     // The climb lists the editor needs, for a regular climber too.
     let (s, _, body) = send(&d.app, get("/suggest/api/climbs?q=crack", Some(&friend))).await;
     assert_eq!(s, StatusCode::OK, "{body}");

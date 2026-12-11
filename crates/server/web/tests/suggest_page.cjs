@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const ORIGIN = 'http://climbid.test';
@@ -45,7 +46,7 @@ async function fakeServer(page, editor) {
         .replace('<script src="lines.js"></script>', '<script src="/web/lines.js"></script>');
       return route.fulfill({ contentType: 'text/html', body: html });
     }
-    if (p === '/suggest/desk.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
+    if (deskScript(p)) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, deskScript(p))) });
     if (p === '/web/lines.js' || p === '/web/lines-glue.js') {
       return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'app', p.slice(5))) });
     }

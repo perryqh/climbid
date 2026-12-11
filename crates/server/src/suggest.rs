@@ -82,16 +82,19 @@ const MAX_LINES: usize = 60;
 const MAX_POINTS: usize = 200;
 
 pub fn routes() -> Router<Arc<Server>> {
-    Router::new()
+    let mut router = Router::new();
+    for (name, js) in crate::desk::DESK_SCRIPTS {
+        router = router.route(
+            &format!("/suggest/desk/{name}"),
+            get(move |s| asset(s, "text/javascript", js)),
+        );
+    }
+    router
         .route(
             "/suggest",
             get(|| async { Redirect::permanent("/suggest/") }),
         )
         .route("/suggest/", get(page))
-        .route(
-            "/suggest/desk.js",
-            get(|s| asset(s, "text/javascript", crate::desk::DESK_JS)),
-        )
         .route(
             "/suggest/desk.css",
             get(|s| asset(s, "text/css", crate::desk::DESK_CSS)),

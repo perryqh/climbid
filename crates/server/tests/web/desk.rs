@@ -84,7 +84,8 @@ async fn desk_is_for_editors_only() {
     let crag = signed_in(&d.app, CRAG).await;
     let friend = signed_in(&d.app, FRIEND).await;
     let reads = [
-        "/desk/desk.js",
+        "/desk/desk/state.js",
+        "/desk/desk/main.js",
         "/desk/desk.css",
         "/desk/api/photos",
         "/desk/api/photos/wall/image",
@@ -127,11 +128,11 @@ async fn desk_page_sends_strangers_to_sign_in_and_has_headers() {
     assert_eq!(h[header::LOCATION], "/desk/");
     let (s, h, body) = send(&d.app, get("/desk/", Some(&perry))).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(body.contains("desk.js"));
+    assert!(body.contains(r#"<script src="desk/main.js"></script>"#));
     let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
     assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"));
     // The desk compiles the route-line module (rock pieces to a mask, issue 183),
-    // its own scripts only, and loads the module's loader before desk.js.
+    // its own scripts only, and loads the module's loader before the desk's scripts.
     assert!(
         csp.contains("script-src 'self' 'wasm-unsafe-eval';"),
         "{csp}"
@@ -139,7 +140,8 @@ async fn desk_page_sends_strangers_to_sign_in_and_has_headers() {
     let lines = body
         .find(r#"<script src="lines.js"></script>"#)
         .expect("loads lines.js");
-    assert!(lines < body.find(r#"<script src="desk.js"></script>"#).unwrap());
+    let desk = body.find(r#"<script src="desk/state.js"></script>"#);
+    assert!(lines < desk.expect("loads the desk's scripts"));
     // From beside the page, so a desk mounted anywhere has it.
     for (asset, ty) in [
         ("/desk/lines.js", "text/javascript"),

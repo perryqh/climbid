@@ -8,8 +8,8 @@
 // never loads the extraction model.
 //
 // Used by the reference-photo offer (reference.js) and the /suggest/ editor
-// (desk.js) to turn an identify answer's drawn lines into editable ones, by
-// the share image (share.js) for its layout, by the desk (desk.js) to pick
+// (web/desk/) to turn an identify answer's drawn lines into editable ones, by
+// the share image (share.js) for its layout, by the desk (web/desk/) to pick
 // rock pieces and outline them as a rock mask (issue 183), and by Field Mode
 // and Coverage for the climb catalogue and distances (issue 181), and by the
 // desk to run the server's save checks while drawing (issue 182) and to show

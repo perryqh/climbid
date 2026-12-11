@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const ORIGIN = 'https://climbid.test';
@@ -31,7 +32,7 @@ async function fakeServer(context, signedIn) {
       if (!signedIn) return route.fulfill({ status: 303, headers: { location: '/app' } });
       return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Add or fix lines</title><body data-mode="suggest">' });
     }
-    if (p === '/suggest/desk.js') return file('desk.js', 'text/javascript');
+    if (deskScript(p)) return file(deskScript(p), 'text/javascript');
     if (p === '/suggest/desk.css') return file('desk.css', 'text/css');
     if (p === '/suggest/api/climbs/all') {
       if (!signedIn) return route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"sign in"}' });
@@ -77,9 +78,9 @@ function kept(page, paths) {
     // Signed in: the page and its files are kept at install.
     {
       const { context, page, s } = await start(browser, true);
-      const k = await kept(page, ['/suggest/', '/suggest/desk.js', '/suggest/desk.css']);
+      const k = await kept(page, ['/suggest/', '/suggest/desk/main.js', '/suggest/desk.css']);
       assert.match(k['/suggest/'], /Add or fix lines/);
-      assert.ok(k['/suggest/desk.js'] && k['/suggest/desk.js'].includes('suggestCatalog'));
+      assert.ok(k['/suggest/desk/main.js'] && k['/suggest/desk/main.js'].includes('suggestCatalog'));
       assert.ok(k['/suggest/desk.css']);
       // The climb list is kept once fetched...
       const first = await page.evaluate(() => fetch('/suggest/api/climbs/all').then((r) => r.json()));
