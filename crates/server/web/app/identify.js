@@ -134,12 +134,13 @@ function show(item, resp, secs, dark) {
   const matched = resp.status === "match";
   result.hidden = resp.climbs.length === 0;
   const when = Date.now() - item.at > 60000 ? ` (photo from ${whenText(item.at)})` : "";
+  const note = typeof offlineNote === "function" ? offlineNote(resp) : "";
   if (matched) {
     const n = resp.climbs.length;
     const wall = resp.area_name ? `${resp.area_name}: ` : "";
-    status.textContent = `${wall}${n} climb${n === 1 ? "" : "s"}${secs ? ` · ${secs} s` : ""}. Tap one to highlight it.${when}`;
+    status.textContent = `${wall}${n} climb${n === 1 ? "" : "s"}${secs ? ` · ${secs} s` : ""}. Tap one to highlight it.${when}${note}`;
   } else {
-    status.textContent = (MESSAGES[resp.status] || resp.status) + when;
+    status.textContent = (MESSAGES[resp.status] || resp.status) + when + note;
     const text = dark ? "The photo is very dark. Try again with more light on the wall, or face away from the sun." : RETAKE[resp.retake];
     if (text) { hint.textContent = text; hint.hidden = false; }
     const named = (resp.suggestions || []).filter((s) => s.name);
@@ -327,6 +328,7 @@ const scan = {
 /** Sends `item` and shows the answer. Returns the sendIdentify result's kind. */
 async function send(item) {
   const status = document.getElementById("status");
+  let bytes = null; // the features read here, if any
   const where = item.fromLibrary && item.lat != null ? ", with the photo's own location" : "";
   const started = performance.now();
   scan.start(item.blob);
@@ -336,10 +338,24 @@ async function send(item) {
     delete item.image;
     const f = await phone.extract(image);
     if (f) {
-      item.features = new Blob([f.bytes], { type: "application/octet-stream" });
-      item.photo_sha256 = await sha256Hex(item.blob);
+      bytes = f.bytes;
       item.extract_ms = f.ms;
+      // Uploaded only for accounts the server takes features from.
+      if (climbid.who.phone_features) {
+        item.features = new Blob([f.bytes], { type: "application/octet-stream" });
+        item.photo_sha256 = await sha256Hex(item.blob);
+      }
     }
+  }
+  // A downloaded crag covers where the photo was taken: answer here, and upload
+  // nothing when it's a match. Short of one, the server is asked as before: it
+  // also tries walls far from the fix, which may not be downloaded.
+  let local = typeof offline === "undefined" ? null : await offline.answer(bytes, item, false);
+  if (local && local.status === "match") {
+    scan.stop();
+    await store.remember(item, local);
+    show(item, local, ((performance.now() - started) / 1000).toFixed(1), false);
+    return "done";
   }
   status.textContent = item.features
     ? `Identifying (${Math.round(item.features.size / 1024)} KB of features, read on your phone in ${(item.extract_ms / 1000).toFixed(1)} s${where})…`
@@ -349,6 +365,16 @@ async function send(item) {
     [r, light] = await Promise.all([sendIdentify(item), brightness(item.blob)]);
   } finally {
     scan.stop();
+  }
+  if (r.kind === "offline" && typeof offline !== "undefined") {
+    // No signal: answer from the crags on this phone, if any. Anything short
+    // of a match still waits for the server, which may know more walls.
+    local = local || await offline.answer(bytes, item, true);
+    if (local) {
+      await store.remember(item, local);
+      show(item, local, ((performance.now() - started) / 1000).toFixed(1), light != null && light < TOO_DARK);
+      return local.status === "match" ? "done" : "offline_answered";
+    }
   }
   if (r.kind === "done") {
     show(item, r.resp, ((performance.now() - started) / 1000).toFixed(1), light != null && light < TOO_DARK);
@@ -371,11 +397,15 @@ async function identify(file, fromLibrary) {
   document.getElementById("status").textContent = "Preparing photo…";
   const item = await request(file, fromLibrary);
   const r = await send(item);
-  if (r !== "offline") return;
+  if (r !== "offline" && r !== "offline_answered") return;
   const status = document.getElementById("status");
-  if (!(await store.open())) { status.textContent = "No signal. Move for a bar and try again."; return; }
+  if (!(await store.open())) {
+    if (r === "offline") status.textContent = "No signal. Move for a bar and try again.";
+    return;
+  }
   await waitingQueue.add(item);
-  status.textContent = "No signal. The photo is saved and will be identified when signal is back.";
+  if (r === "offline_answered") status.textContent += " The server will also look at it when signal is back.";
+  else status.textContent = "No signal. The photo is saved and will be identified when signal is back.";
 }
 
 let identifyStarted = false;
@@ -394,6 +424,8 @@ async function startIdentify({ onWaiting } = {}) {
   document.querySelector("label[for=camera]").addEventListener("click", () => { sensors.askCompass(); phone.warm(); });
   // Ready by the time the first photo is taken, usually: cached after the first visit.
   phone.warm();
+  // Crags downloaded for offline identify, into the module (offline.js).
+  if (typeof offline !== "undefined") offline.load();
   // Auto-shoot: a live view that takes the photo once the phone is steady on rock.
   const auto = document.getElementById("autoshoot");
   if (auto && autoshoot.available()) {

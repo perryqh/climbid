@@ -23,6 +23,7 @@ ExecStart=/usr/local/bin/climbid-engine serve \
   --captures /srv/climbid-engine/captures \
   --max-inflight 1 \
   --phone-features super-admins \
+  --offline-identify super-admins \
   --pack /srv/climbid-engine/pack.db \
   --host 127.0.0.1 --port 8080 $SIGN_IN_ARGS $WEB_ARGS $MAIL_ARGS $MCP_ARGS
 Restart=on-failure

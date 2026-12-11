@@ -30,10 +30,14 @@ const phone = {
   calls: new Map(),
   seq: 0,
 
-  /** Whether this account, in this browser, reads features on the phone. */
+  /**
+   * Whether this account, in this browser, reads features on the phone: to
+   * upload them (phone_features), or to identify offline (offline_identify,
+   * offline.js).
+   */
   wanted() {
     const w = climbid.who;
-    if (!w || !w.phone_features || !w.extract_js || !w.extract_wasm || this.off) return false;
+    if (!w || !(w.phone_features || w.offline_identify) || !w.extract_js || !w.extract_wasm || this.off) return false;
     let simd = false;
     try { simd = typeof Worker !== "undefined" && typeof WebAssembly === "object" && WebAssembly.validate(SIMD_TEST); } catch (_) { /* no WebAssembly */ }
     if (!simd) { this.off = "no_simd"; return false; }

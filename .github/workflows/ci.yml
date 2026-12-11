@@ -98,7 +98,7 @@ jobs:
       - name: Offline identify parity with the native build
         run: |
           cargo build --release --locked -p climbid-engine-matcher --features testing --example offline_parity
-          dir=$(mktemp -d)
+          dir="$RUNNER_TEMP/offline"
           target/release/examples/offline_parity write "$dir"
           node crates/extract-wasm/bench/node_offline.mjs target/extract-wasm/node "$dir"
           target/release/examples/offline_parity compare "$dir"
@@ -108,6 +108,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: The identify page reads features with the real module
         run: node crates/server/web/tests/extract_real.cjs target/extract-wasm/web/pkg
+      - name: Coverage downloads a crag and Identify answers on the phone with the real module
+        run: node crates/server/web/tests/offline_real.cjs "$RUNNER_TEMP/offline" target/extract-wasm/web/pkg
       # The tool eval-identify --phone-features reads its features from.
       - name: Features read as the identify page reads them, for the eval
         run: |

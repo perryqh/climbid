@@ -27,6 +27,11 @@ struct Fixture {
 /// lines on The Flatiron) and "west" (a reference on West Bluff), with the test
 /// pack. `who` may download crags; everyone extracts on the phone.
 fn fixture(who: PhoneFeatures) -> Fixture {
+    fixture_with(who, PhoneFeatures::Everyone)
+}
+
+/// As [`fixture`], with `phone` deciding who may upload features.
+fn fixture_with(who: PhoneFeatures, phone: PhoneFeatures) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
     std::fs::create_dir_all(&photos).unwrap();
@@ -53,7 +58,7 @@ fn fixture(who: PhoneFeatures) -> Fixture {
     let st: Server = Arc::into_inner(st).expect("only reference");
     let st = st
         .with_offline_identify(who)
-        .with_phone_features(PhoneFeatures::Everyone)
+        .with_phone_features(phone)
         .with_extract_module(Some(TEST_MODULE));
     Fixture {
         app: climbid_engine_server::serve::app(Arc::new(st)),
@@ -134,6 +139,42 @@ async fn the_flag_decides_who_may_download() {
             assert_eq!(s, want, "{flag:?} {who} download");
         }
     }
+}
+
+#[tokio::test]
+async fn offline_alone_still_gets_the_module_but_uploads_no_features() {
+    let f = fixture_with(PhoneFeatures::Everyone, PhoneFeatures::Off);
+    let c = signed_in(&f.app, FRIEND).await;
+    let m = me(&f.app, &c).await;
+    assert_eq!(m["offline_identify"], true, "{m}");
+    assert!(m.get("phone_features").is_none(), "{m}");
+    // The page reads features with the module to identify offline...
+    assert!(
+        m["extract_js"]
+            .as_str()
+            .unwrap()
+            .starts_with("/web/extract/"),
+        "{m}"
+    );
+    assert!(m["extract_wasm"].as_str().is_some(), "{m}");
+    // ...but the server still takes only photos from this account.
+    let (ct, body) = form_with(&[Part::features(&features(7))], &fields(&near()));
+    let req = Request::post("/web/identify")
+        .header(header::CONTENT_TYPE, ct)
+        .header(header::COOKIE, &c)
+        .header(header::ORIGIN, ORIGIN)
+        .body(Body::from(body))
+        .unwrap();
+    let (s, _, body) = send(&f.app, req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{body}");
+    // With neither flag, no module.
+    let f = fixture_with(PhoneFeatures::Off, PhoneFeatures::Off);
+    let c = signed_in(&f.app, FRIEND).await;
+    let m = me(&f.app, &c).await;
+    assert!(
+        m.get("extract_js").is_none() && m.get("offline_identify").is_none(),
+        "{m}"
+    );
 }
 
 #[tokio::test]
