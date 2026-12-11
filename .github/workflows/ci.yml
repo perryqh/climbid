@@ -87,6 +87,12 @@ jobs:
           $parity write "$dir"
           node crates/extract-wasm/bench/node_extract.mjs target/extract-wasm/node "$dir"/*.jpg
           $parity compare "$dir"/*.jpg
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: The identify page reads features with the real module
+        run: node crates/server/web/tests/extract_real.cjs target/extract-wasm/web/pkg
 
   # Known vulnerabilities (RustSec), licenses, and crate sources (deny.toml).
   dependencies:
@@ -172,6 +178,8 @@ jobs:
         run: node crates/server/web/tests/waitlist.cjs
       - name: Identify upload and scan
         run: node crates/server/web/tests/identify_upload.cjs
+      - name: Identify reads features on the phone, else sends the photo
+        run: node crates/server/web/tests/identify_phone.cjs
       - name: New-view offer (consent before sending a reference photo)
         run: node crates/server/web/tests/new_view_offer.cjs
       - name: Keep-photo offer after no match (consent before keeping)
