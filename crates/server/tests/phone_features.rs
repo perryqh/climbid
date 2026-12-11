@@ -6,7 +6,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use climbid_engine_matcher::identify::Index;
-use climbid_engine_server::serve::{PhoneFeatures, Server, app};
+use climbid_engine_server::serve::{Server, app};
 use climbid_engine_server::testing::http::{
     FRIEND, ORIGIN, Opts, PERRY, build, get, identify_parts_req, json, send, signed_in,
 };
@@ -302,13 +302,12 @@ async fn features_draw_on_the_same_allowance_as_photos() {
     assert!(h.contains_key(header::RETRY_AFTER));
 }
 
-// ---- The web page's flag ----
+// ---- The web page ----
 
-fn web(phone_features: PhoneFeatures, keep_dir: Option<PathBuf>) -> Router {
+fn web(keep_dir: Option<PathBuf>) -> Router {
     build(Opts {
         references: true,
         keep_dir,
-        phone_features,
         ..Default::default()
     })
 }
@@ -334,45 +333,24 @@ async fn me(app: &Router, cookie: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn the_flag_decides_who_the_web_page_takes_features_from() {
+async fn the_web_page_takes_features_from_everyone() {
+    // No flag and no role check (issue 161): a super admin and a regular
+    // climber both extract on the phone, and the photo still works for both.
     let wire = features(7);
     let near = near();
-    for (flag, perry, friend) in [
-        (PhoneFeatures::Off, false, false),
-        (PhoneFeatures::SuperAdmins, true, false),
-        (PhoneFeatures::Everyone, true, true),
-    ] {
-        let app = web(flag, None);
-        for (who, on) in [(PERRY, perry), (FRIEND, friend)] {
-            let c = signed_in(&app, who).await;
-            // The page learns whether to extract from /web/me.
-            let m = me(&app, &c).await;
-            assert_eq!(
-                m["phone_features"].as_bool().unwrap_or(false),
-                on,
-                "{flag:?} {who}"
-            );
-            if !on {
-                assert!(m.get("phone_features").is_none(), "left out when off: {m}");
-            }
-            let (s, v) = web_identify(&app, &c, &[Part::features(&wire)], &fields(&near)).await;
-            if on {
-                assert_eq!(s, StatusCode::OK, "{flag:?} {who}: {v}");
-                assert_eq!(v["status"], "match");
-            } else {
-                assert_eq!(s, StatusCode::FORBIDDEN, "{flag:?} {who}: {v}");
-                assert!(
-                    v["error"]["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("isn't turned on")
-                );
-            }
-            // The photo always works: it's the fallback.
-            let (s, v) = web_identify(&app, &c, &[Part::photo(&jpeg(7))], &fields(&near)).await;
-            assert_eq!(s, StatusCode::OK, "{flag:?} {who} photo: {v}");
-            assert_eq!(v["status"], "match");
-        }
+    let app = web(None);
+    for who in [PERRY, FRIEND] {
+        let c = signed_in(&app, who).await;
+        // The page learns whether to extract from /web/me.
+        let m = me(&app, &c).await;
+        assert_eq!(m["phone_features"], true, "{who}: {m}");
+        let (s, v) = web_identify(&app, &c, &[Part::features(&wire)], &fields(&near)).await;
+        assert_eq!(s, StatusCode::OK, "{who}: {v}");
+        assert_eq!(v["status"], "match");
+        // The photo always works: it's the fallback.
+        let (s, v) = web_identify(&app, &c, &[Part::photo(&jpeg(7))], &fields(&near)).await;
+        assert_eq!(s, StatusCode::OK, "{who} photo: {v}");
+        assert_eq!(v["status"], "match");
     }
 }
 
@@ -396,7 +374,7 @@ fn keep_req(cookie: &str, photo: &[u8], rid: &str) -> Request<Body> {
 #[tokio::test]
 async fn a_miss_from_features_can_keep_the_photo_they_came_from() {
     let dir = tempfile::tempdir().unwrap();
-    let app = web(PhoneFeatures::Everyone, Some(dir.path().into()));
+    let app = web(Some(dir.path().into()));
     let c = signed_in(&app, FRIEND).await;
     let photo = jpeg(99); // not the wall
     let sha = sha256_hex(&photo);
@@ -430,7 +408,7 @@ async fn a_miss_from_features_can_keep_the_photo_they_came_from() {
 #[tokio::test]
 async fn a_miss_from_features_without_a_fingerprint_offers_no_keep() {
     let dir = tempfile::tempdir().unwrap();
-    let app = web(PhoneFeatures::Everyone, Some(dir.path().into()));
+    let app = web(Some(dir.path().into()));
     let c = signed_in(&app, FRIEND).await;
     let (s, v) = web_identify(&app, &c, &[Part::features(&features(99))], &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");

@@ -604,7 +604,7 @@ impl MeOut {
             ),
             _ => None,
         };
-        let phone_features = st.phone_features_for(w.role);
+        let phone_features = st.phone_features();
         let offline_identify = st.offline_identify_for(w.role);
         // The module reads features for both.
         let module = st.extract.filter(|_| phone_features || offline_identify);
@@ -839,7 +839,7 @@ async fn identify(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let who = web_user(&st, &headers, true)?;
-    let features_ok = st.phone_features_for(who.role);
+    let features_ok = st.phone_features();
     identify_as(st, account_key(&who), mp, true, features_ok).await
 }
 

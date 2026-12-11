@@ -229,14 +229,10 @@ pub struct ServeArgs {
     /// server refuses so test photos can't join the real reference set.
     #[arg(long)]
     pub staging: bool,
-    /// Who the identify page extracts photo features for on the phone, sending
-    /// those instead of the photo: off, super-admins or everyone.
-    #[arg(long, value_enum, default_value_t = PhoneFeatures::Off)]
-    pub phone_features: PhoneFeatures,
     /// Who may download crags to identify on the phone with no signal
     /// (issue 167): off, super-admins or everyone (every signed-in account).
-    #[arg(long, value_enum, default_value_t = PhoneFeatures::Off)]
-    pub offline_identify: PhoneFeatures,
+    #[arg(long, value_enum, default_value_t = Rollout::Off)]
+    pub offline_identify: Rollout,
     /// Days a sign-in session may go unused before it ends.
     #[arg(long, default_value_t = accounts::SESSION_MAX_IDLE.as_secs() / 86_400,
           value_parser = clap::value_parser!(u64).range(1..=3650))]
@@ -330,20 +326,20 @@ pub struct DeskArgs {
     pub port: u16,
 }
 
-/// `--phone-features`: [`climbid_engine_server::serve::PhoneFeatures`] on the command line.
+/// `--offline-identify`: [`climbid_engine_server::serve::Rollout`] on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum PhoneFeatures {
+pub enum Rollout {
     Off,
     SuperAdmins,
     Everyone,
 }
 
-impl From<PhoneFeatures> for climbid_engine_server::serve::PhoneFeatures {
-    fn from(p: PhoneFeatures) -> Self {
+impl From<Rollout> for climbid_engine_server::serve::Rollout {
+    fn from(p: Rollout) -> Self {
         match p {
-            PhoneFeatures::Off => Self::Off,
-            PhoneFeatures::SuperAdmins => Self::SuperAdmins,
-            PhoneFeatures::Everyone => Self::Everyone,
+            Rollout::Off => Self::Off,
+            Rollout::SuperAdmins => Self::SuperAdmins,
+            Rollout::Everyone => Self::Everyone,
         }
     }
 }

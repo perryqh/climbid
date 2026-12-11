@@ -401,15 +401,25 @@ async fn config_says_when_the_server_is_a_staging_copy() {
 
 // ---- Sign-in ----
 
+/// What `/web/me` and sign-in answer for `email`. The module part goes to
+/// everyone, whatever their role (issue 161).
+fn me_out(email: &str, role: &str, editor: bool) -> serde_json::Value {
+    serde_json::json!({
+        "email": email,
+        "role": role,
+        "editor": editor,
+        "phone_features": true,
+        "extract_js": TEST_MODULE.js_path(),
+        "extract_wasm": TEST_MODULE.wasm_path(),
+    })
+}
+
 #[tokio::test]
 async fn sign_in_sets_a_locked_down_cookie() {
     let app = server();
     let (s, h, body) = send(&app, sign_in_req("Perry@Example.com", Some(ORIGIN))).await;
     assert_eq!(s, StatusCode::OK, "{body}");
-    assert_eq!(
-        json(&body),
-        serde_json::json!({ "email": PERRY, "role": "super_admin", "editor": true })
-    );
+    assert_eq!(json(&body), me_out(PERRY, "super_admin", true));
     let c = h[header::SET_COOKIE].to_str().unwrap();
     assert!(c.starts_with("climbid_session="), "{c}");
     for flag in [
@@ -558,22 +568,13 @@ async fn me_reports_who_and_whether_they_edit() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let perry = signed_in(&app, PERRY).await;
     let (_, _, body) = send(&app, get("/web/me", Some(&perry))).await;
-    assert_eq!(
-        json(&body),
-        serde_json::json!({ "email": PERRY, "role": "super_admin", "editor": true })
-    );
+    assert_eq!(json(&body), me_out(PERRY, "super_admin", true));
     let crag = signed_in(&app, CRAG).await;
     let (_, _, body) = send(&app, get("/web/me", Some(&crag))).await;
-    assert_eq!(
-        json(&body),
-        serde_json::json!({ "email": CRAG, "role": "crag_admin", "editor": true })
-    );
+    assert_eq!(json(&body), me_out(CRAG, "crag_admin", true));
     let friend = signed_in(&app, FRIEND).await;
     let (_, _, body) = send(&app, get("/web/me", Some(&friend))).await;
-    assert_eq!(
-        json(&body),
-        serde_json::json!({ "email": FRIEND, "role": "regular", "editor": false })
-    );
+    assert_eq!(json(&body), me_out(FRIEND, "regular", false));
 }
 
 #[tokio::test]

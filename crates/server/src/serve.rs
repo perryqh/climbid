@@ -117,24 +117,23 @@ pub struct Server {
     /// A staging copy (`--staging`): the web app says so, and Field Mode may
     /// send photos taken at a pretend location, which the real server refuses.
     pub(crate) staging: bool,
-    /// Who the web page lets extract features on the phone and send those
-    /// instead of the photo (issue 151). The API takes features from any key.
-    pub(crate) phone_features: PhoneFeatures,
     /// The browser's extraction module the web app serves, if this build has
-    /// one (`extract_module.rs`). Phone features need it.
+    /// one (`extract_module.rs`). With it, the web page extracts features on
+    /// every phone and sends those instead of the photo (issue 151); the API
+    /// takes features from any key either way.
     pub(crate) extract: Option<crate::extract_module::ExtractModule>,
     /// Who may download crags to identify on the phone with no signal (issue
     /// 167, `offline.rs`). Needs the browser module too.
-    pub(crate) offline_identify: PhoneFeatures,
+    pub(crate) offline_identify: Rollout,
     /// Crag downloads per account.
     pub(crate) offline_limit: Limiter<i64>,
 }
 
-/// Who the web identify page extracts features for on the phone, instead of
-/// uploading the photo: a flag, so it can go to super admins first.
+/// Who gets a feature that is rolled out a step at a time (offline identify):
+/// off, super admins first, then every climber.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PhoneFeatures {
-    /// Everyone uploads the photo, as before.
+pub enum Rollout {
+    /// Nobody.
     #[default]
     Off,
     /// Super admins only, to try it out.
@@ -143,8 +142,8 @@ pub enum PhoneFeatures {
     Everyone,
 }
 
-impl PhoneFeatures {
-    /// Whether someone with `role` extracts on the phone.
+impl Rollout {
+    /// Whether someone with `role` gets it.
     #[must_use]
     pub fn allows(self, role: climbid_engine_store::accounts::Role) -> bool {
         match self {
@@ -247,8 +246,7 @@ impl Server {
             metrics: Arc::new(climbid_engine_store::metrics::Metrics::memory()),
             pack_updates: None,
             staging: false,
-            phone_features: PhoneFeatures::Off,
-            offline_identify: PhoneFeatures::Off,
+            offline_identify: Rollout::Off,
             offline_limit: Limiter::per_day(crate::offline::PER_DAY, crate::offline::BURST),
             extract: crate::extract_module::ExtractModule::built_in(),
             misses: crate::kept::Misses::default(),
@@ -464,13 +462,6 @@ impl Server {
         self
     }
 
-    /// Marks this server as a staging copy (see [`Server::staging`]).
-    #[must_use]
-    pub fn with_phone_features(mut self, who: PhoneFeatures) -> Self {
-        self.phone_features = who;
-        self
-    }
-
     /// Serves `module` instead of the one built in (tests), or none.
     #[must_use]
     pub fn with_extract_module(
@@ -488,10 +479,9 @@ impl Server {
     }
 
     /// Who may download crags for offline identify: off (the default), super
-    /// admins or every signed-in account. The same three choices as
-    /// [`Self::with_phone_features`].
+    /// admins or every signed-in account.
     #[must_use]
-    pub fn with_offline_identify(mut self, who: PhoneFeatures) -> Self {
+    pub fn with_offline_identify(mut self, who: Rollout) -> Self {
         self.offline_identify = who;
         self
     }
@@ -501,12 +491,13 @@ impl Server {
         self.extract.is_some() && self.offline_identify.allows(role)
     }
 
-    /// Whether the web page extracts on the phone for someone with `role`: the
-    /// flag allows it and there is a module to extract with.
-    pub(crate) fn phone_features_for(&self, role: climbid_engine_store::accounts::Role) -> bool {
-        self.extract.is_some() && self.phone_features.allows(role)
+    /// Whether the web page extracts on the phone: for everyone, whenever
+    /// there is a module to extract with.
+    pub(crate) fn phone_features(&self) -> bool {
+        self.extract.is_some()
     }
 
+    /// Marks this server as a staging copy (see [`Server::staging`]).
     #[must_use]
     pub fn with_staging(mut self, staging: bool) -> Self {
         self.staging = staging;
@@ -1515,7 +1506,7 @@ async fn identify_handler(
 /// and, for an answer, the matching time, for the health page. `offer_keep`:
 /// an answer that finds no wall offers to keep the photo afterwards (the web
 /// page; the key is then the account's). `features_ok`: the caller may send
-/// features instead of the photo (see [`PhoneFeatures`]).
+/// features instead of the photo (see [`Server::phone_features`]).
 pub(crate) async fn identify_as(
     st: Arc<Server>,
     key: [u8; 32],
@@ -1557,7 +1548,7 @@ async fn identify_timed(
     let form = read_form(mp).await?;
     if form.features.is_some() && !features_ok {
         return Err(ApiError::forbidden(
-            "sending features instead of the photo isn't turned on for this account",
+            "this server can't take features instead of the photo; send the photo",
         ));
     }
     let sent = if form.features.is_some() {
