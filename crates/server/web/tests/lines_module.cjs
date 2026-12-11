@@ -1,0 +1,117 @@
+// Browser test for the route-line module (lines.js + lines-glue.js +
+// lines.wasm, issue 166): the Rust code that turns an identify answer's dense
+// lines into editable ones, run in Chromium exactly as the pages run it. The
+// expected values are the ones crates/lines' unit tests check natively, so the
+// browser and the server give the same lines. The server is faked with
+// Playwright routes, so this needs only crates/server/web.
+//
+//   node crates/server/web/tests/lines_module.cjs
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const APP = path.join(__dirname, '..', 'app');
+const ORIGIN = 'http://climbid.test';
+
+async function page(browser, { failFirst = false } = {}) {
+  const p = await browser.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  const s = { glue: 0, wasm: 0, errors };
+  await p.route(`${ORIGIN}/**`, async (route) => {
+    const u = new URL(route.request().url()).pathname;
+    if (u === '/blank') {
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>t</title><script src="/web/lines.js"></script>' });
+    }
+    if (u === '/web/lines.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(APP, 'lines.js')) });
+    if (u === '/web/lines-glue.js') {
+      s.glue++;
+      return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(APP, 'lines-glue.js')) });
+    }
+    if (u === '/web/lines.wasm') {
+      s.wasm++;
+      if (failFirst && s.wasm === 1) return route.abort('internetdisconnected');
+      return route.fulfill({ contentType: 'application/wasm', body: fs.readFileSync(path.join(APP, 'lines.wasm')) });
+    }
+    return route.fulfill({ status: 404, body: 'not faked: ' + u });
+  });
+  await p.goto(`${ORIGIN}/blank`);
+  return { p, s };
+}
+
+async function conversions(browser) {
+  const { p, s } = await page(browser);
+  // Nothing is fetched until a page asks for lines.
+  assert.equal(s.glue + s.wasm, 0, 'loaded before it was needed');
+  await p.evaluate(() => climbidLines.load());
+  // Loading twice fetches once.
+  await p.evaluate(() => climbidLines.load());
+  assert.deepEqual([s.glue, s.wasm], [1, 1]);
+
+  const ed = (pts, dashed) => p.evaluate(([a, b]) => climbidLines.editable(a, b), [pts, dashed]);
+
+  // A dense straight line with a hidden end: its two ends and the switch point.
+  const pts = Array.from({ length: 11 }, (_, i) => [0.3 + i * 0.01, 0.9 - i * 0.08]);
+  assert.deepEqual(await ed(pts, Array.from({ length: 10 }, (_, i) => i >= 6)),
+    { points: [[0.3, 0.9], [0.36, 0.42], [0.4, 0.1]], hidden: [[1, 2]] });
+  // All seen: no hidden ranges.
+  assert.deepEqual(await ed(pts, []), { points: [[0.3, 0.9], [0.4, 0.1]], hidden: [] });
+  // A corner stays.
+  assert.deepEqual(await ed([[0.1, 0.9], [0.2, 0.5], [0.3, 0.1], [0.5, 0.1], [0.7, 0.1]], []),
+    { points: [[0.1, 0.9], [0.3, 0.1], [0.7, 0.1]], hidden: [] });
+  // The part off the photo is dropped, not pressed onto the bottom edge (the old
+  // JavaScript copies drew it as a stretch along the border).
+  assert.deepEqual(await ed([[0.5, 1.4], [0.5, 1.2], [0.5, 0.9], [0.5, 0.5], [0.5, 0.1]], [true, true, false, false]),
+    { points: [[0.5, 0.9], [0.5, 0.1]], hidden: [] });
+  // Fewer than two points inside: no line.
+  assert.equal(await ed([[2, 2], [3, 3]], [false]), null);
+  assert.equal(await ed([], []), null);
+
+  // A whole answer: legend-only climbs and lines wholly off the photo are left out.
+  const lines = await p.evaluate(() => climbidLines.answerLines({
+    climbs: [
+      { climb_uuid: 'c1', name: 'Easy Street', line: { points: [[0.3, 0.9], [0.3, 0.5], [0.3, 0.1]], dashed: [false, true] } },
+      { climb_uuid: 'c2', name: 'Legend Only', line: null },
+      { climb_uuid: 'c3', name: 'Off The Edge', line: { points: [[1.5, 0.5], [1.6, 0.4]], dashed: [false] } },
+      { climb_uuid: 'c4', name: 'Just A Start', line: { points: [[0.5, 0.5]], dashed: [] } },
+    ],
+  }));
+  assert.deepEqual(lines, [
+    { climb_uuid: 'c1', climb_name: 'Easy Street', points: [[0.3, 0.9], [0.3, 0.5], [0.3, 0.1]], start: 'ground', end: 'top', hidden: [[1, 2]] },
+  ]);
+  // No hidden key at all when nothing is hidden, as the annotation format writes it.
+  const plain = await p.evaluate(() => climbidLines.answerLines({
+    climbs: [{ climb_uuid: 'c1', name: 'A', line: { points: [[0.2, 0.9], [0.2, 0.1]], dashed: [false] } }],
+  }));
+  assert.equal('hidden' in plain[0], false);
+  assert.equal(await p.evaluate(() => climbidLines.hasDrawnLines({ climbs: [{ line: null }] })), false);
+  assert.equal(await p.evaluate(() => climbidLines.hasDrawnLines({ climbs: [{ line: { points: [[0, 0], [1, 1]] } }] })), true);
+  assert.deepEqual(s.errors, []);
+  await p.close();
+}
+
+async function retriesAfterNoSignal(browser) {
+  const { p, s } = await page(browser, { failFirst: true });
+  const first = await p.evaluate(() => climbidLines.load().then(() => 'ok', (e) => e.message));
+  assert.notEqual(first, 'ok', 'the first load had no signal');
+  // The next ask tries again instead of keeping the failure.
+  assert.equal(await p.evaluate(() => climbidLines.load().then(() => 'ok')), 'ok');
+  assert.equal(s.wasm, 2);
+  assert.deepEqual(await p.evaluate(() => climbidLines.editable([[0.1, 0.1], [0.2, 0.2]], [])),
+    { points: [[0.1, 0.1], [0.2, 0.2]], hidden: [] });
+  await p.close();
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    await conversions(browser);
+    await retriesAfterNoSignal(browser);
+    console.log('lines module: ok');
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => { console.error(e); process.exit(1); });

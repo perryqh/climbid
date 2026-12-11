@@ -76,7 +76,11 @@ jobs:
           v=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
           wasm-bindgen --version | grep -qF " $v" || cargo install wasm-bindgen-cli --locked --version "$v" --force
       - name: Clippy for wasm32
-        run: cargo clippy --locked --target wasm32-unknown-unknown -p climbid-engine-extract -p climbid-engine-extract-wasm -- -D warnings
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p climbid-engine-extract -p climbid-engine-extract-wasm -p climbid-engine-lines -p climbid-engine-lines-wasm -- -D warnings
+      # The route-line module is checked in (crates/server/web/app/lines.wasm and
+      # lines-glue.js); this fails when it no longer matches crates/lines.
+      - name: The checked-in route-line module matches its source
+        run: scripts/build_lines_wasm.sh --check
       - name: Build the browser module
         run: scripts/build_extract_wasm.sh
       - name: Parity with the native build
@@ -175,6 +179,8 @@ jobs:
         run: node crates/server/web/tests/header_menu.cjs
       - name: Suggest page (one photo, consent before sending) tests
         run: node crates/server/web/tests/suggest_page.cjs
+      - name: Route-line module (Rust line code in the browser) tests
+        run: node crates/server/web/tests/lines_module.cjs
       - name: Invite links (people page and /join) tests
         run: node crates/server/web/tests/invite_links.cjs
       - name: Sign-in page (/app signed out and /join) tests
