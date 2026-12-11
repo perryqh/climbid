@@ -256,10 +256,13 @@ jobs:
         run: node crates/server/web/tests/capture_coverage.cjs
       - name: Desk notes and voice clips
         run: node crates/server/web/tests/desk_notes.cjs
+      - name: Private tabs say they can't save photos
+        run: node crates/server/web/tests/private_tab.cjs
       # A few key tests again in Safari's engine, to catch Safari-only breakage in
       # the route-line module (loading under both CSPs, retry after no signal),
       # Identify reading features on the phone (and the photo going when the module
-      # won't load), the desk's carry preview and Field Mode's coverage check.
+      # won't load), the desk's carry preview, Field Mode's coverage check, and a
+      # real Private Browsing context (IndexedDB refuses photos there).
       # Kept small to save CI minutes; any test runs in WebKit the same way.
       - name: Key browser tests in WebKit (Safari's engine)
         env:
@@ -269,3 +272,4 @@ jobs:
           node crates/server/web/tests/identify_phone.cjs
           node crates/server/web/tests/desk_carry.cjs
           node crates/server/web/tests/capture_coverage.cjs
+          node crates/server/web/tests/private_tab.cjs

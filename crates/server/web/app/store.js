@@ -12,6 +12,8 @@ const RETRY_MS = 30000;
 
 const store = {
   db: null,
+  /** The id of the last answer History couldn't keep (a private tab), or null. */
+  notKept: null,
 
   async open() {
     if (this.db) return this.db;
@@ -71,7 +73,7 @@ const store = {
     } catch (_) {
       // Full: drop the oldest few and try once more.
       for (const old of (await this.all("history")).slice(0, 5)) await this.remove("history", old.id);
-      try { await this.put("history", entry); } catch (_) { return; }
+      try { await this.put("history", entry); } catch (_) { this.notKept = item.id; return; }
     }
     const all = await this.all("history");
     for (const old of all.slice(0, Math.max(0, all.length - HISTORY_MAX))) await this.remove("history", old.id);

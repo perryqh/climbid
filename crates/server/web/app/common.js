@@ -1,6 +1,12 @@
 // Shared by every page: who is signed in, and calls back to this server.
 "use strict";
 
+/**
+ * Said when the phone won't keep a photo. Safari's Private Browsing (and some
+ * other private tabs) refuses to store photos in IndexedDB, while text saves fine.
+ */
+const CANT_SAVE_PHOTOS = "This phone wouldn't save the photo. Private tabs can't save photos, so open ClimbID in a normal tab to keep them.";
+
 const climbid = {
   /** The signed-in user ({email, role, editor}), or null. role: super_admin, crag_admin or regular. */
   async me() {

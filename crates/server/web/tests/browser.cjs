@@ -43,7 +43,13 @@ async function launch(options = {}) {
       const context = await this.newContext(contextOptions);
       return context.pages()[0] || context.newPage();
     },
+    /** A real ephemeral context: what Safari's Private Browsing does. */
+    async newPrivateContext(contextOptions = {}) {
+      if (!this.ephemeral) this.ephemeral = await playwright.webkit.launch(options);
+      return this.ephemeral.newContext(contextOptions);
+    },
     async close() {
+      if (this.ephemeral) await this.ephemeral.close().catch(() => {});
       for (const c of contexts) await c.close().catch(() => {});
       for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
     },
@@ -87,4 +93,25 @@ async function sentForms(page, url) {
     Object.entries(f.parts).map(([k, v]) => [k, Buffer.from(v)])));
 }
 
-module.exports = { NAME, launch, recordForms, sentForms };
+/**
+ * A context like a private tab. In WebKit, Playwright's own ephemeral context,
+ * where IndexedDB really refuses a Blob or File. Elsewhere, a stand-in: a put of
+ * a record holding one is aborted, as WebKit's is, and anything else is stored.
+ */
+async function privateContext(browser, options) {
+  if (NAME === 'webkit') return browser.newPrivateContext(options);
+  const context = await browser.newContext(options);
+  await context.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      const blobs = value && typeof value === 'object' && Object.keys(value).filter((k) => value[k] instanceof Blob);
+      if (!blobs || !blobs.length) return put.call(this, value, ...rest);
+      const r = put.call(this, { ...value, ...Object.fromEntries(blobs.map((k) => [k, null])) }, ...rest);
+      this.transaction.abort();
+      return r;
+    };
+  });
+  return context;
+}
+
+module.exports = { NAME, launch, privateContext, recordForms, sentForms };
