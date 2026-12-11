@@ -586,6 +586,7 @@ impl Operator {
                 &config.cache,
                 config.radius_m,
                 &climbid_engine_matcher::transfer::Params::default(),
+                None, // no phone features: the server's own extraction only
             )?;
             let summary = Summary::of(&report);
             let latest = latest_report(&config.eval_dir).map(|f| {

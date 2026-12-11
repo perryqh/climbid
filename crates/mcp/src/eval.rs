@@ -265,6 +265,7 @@ mod tests {
                     verdict,
                     lines: vec![],
                 },
+                phone: None,
             }
         };
         let m = |r: &str| Verdict::Match {
