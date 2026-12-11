@@ -124,7 +124,12 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   await page.waitForSelector('#offline:not([hidden]) li.offline-crag');
   assert.deepEqual(await page.$$eval('li.offline-crag strong', (els) => els.map((e) => e.textContent)), ['Crag east', 'Crag west']);
   await page.click('li[data-crag=east] button.offline-download');
-  await page.waitForFunction(() => /downloaded/.test(document.querySelector('li[data-crag=east]').textContent));
+  // The list is redrawn after each change, so the row may be missing for a moment.
+  const row = () => page.waitForFunction(() => {
+    const li = document.querySelector('li[data-crag=east]');
+    return !!li && /downloaded/.test(li.textContent) && !li.querySelector('button.offline-update, button.offline-download');
+  });
+  await row();
   assert.deepEqual(downloads, ['east']);
   assert.ok(await page.$('li[data-crag=east] button.offline-remove'), 'a downloaded crag can be removed');
   assert.ok(!(await page.$('li[data-crag=east] button.offline-download')), 'and is not offered again');
@@ -134,7 +139,7 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   await page.waitForSelector('li[data-crag=east] button.offline-update');
   assert.match(await page.textContent('li[data-crag=east]'), /update available/);
   await page.click('li[data-crag=east] button.offline-update');
-  await page.waitForFunction(() => !document.querySelector('li[data-crag=east] button.offline-update') && /downloaded/.test(document.querySelector('li[data-crag=east]').textContent));
+  await row();
   assert.deepEqual(downloads, ['east', 'east']);
 
   // ---- Identify on the phone ----
