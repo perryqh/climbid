@@ -44,3 +44,7 @@ required-features = ["native"]
 [[example]]
 name = "wasm_parity"
 required-features = ["testing"]
+
+[[example]]
+name = "offline_parity"
+required-features = ["testing"]

@@ -93,6 +93,15 @@ jobs:
           $parity write "$dir"
           node crates/extract-wasm/bench/node_extract.mjs target/extract-wasm/node "$dir"/*.jpg
           $parity compare "$dir"/*.jpg
+      # Issue 167: offline identify in the browser build answers exactly as the
+      # native matcher does from the same bundles and features.
+      - name: Offline identify parity with the native build
+        run: |
+          cargo build --release --locked -p climbid-engine-matcher --features testing --example offline_parity
+          dir=$(mktemp -d)
+          target/release/examples/offline_parity write "$dir"
+          node crates/extract-wasm/bench/node_offline.mjs target/extract-wasm/node "$dir"
+          target/release/examples/offline_parity compare "$dir"
       - name: Install Playwright and Chromium
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0

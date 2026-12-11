@@ -4,8 +4,12 @@
 //! the module beside the timing page (`bench/index.html`). The model is inside the
 //! module, so one file (about 3 MB plus code) is all a page needs to cache.
 //!
-//! Each function returns the photo's features as `climbid_engine_extract::wire`
-//! bytes: what a phone would upload instead of the photo.
+//! Each extraction function returns the photo's features as
+//! `climbid_engine_extract::wire` bytes: what a phone would upload instead of the
+//! photo. [`offline`] identifies those features on the phone against downloaded
+//! crags, with no server (issue 167).
+
+pub mod offline;
 
 use wasm_bindgen::prelude::*;
 
@@ -13,7 +17,7 @@ use wasm_bindgen::prelude::*;
 /// a test keeps them equal).
 pub const MAX_PIXELS: u64 = 50_000_000;
 
-fn js(e: &anyhow::Error) -> JsError {
+pub(crate) fn js(e: &anyhow::Error) -> JsError {
     JsError::new(&format!("{e:#}"))
 }
 
