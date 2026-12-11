@@ -13,7 +13,8 @@
 // rock pieces and outline them as a rock mask (issue 183), and by Field Mode
 // and Coverage for the climb catalogue and distances (issue 181), and by the
 // desk to run the server's save checks while drawing (issue 182) and to show
-// where Carry by picks will put lines (issue 184).
+// where Carry by picks will put lines (issue 184), and by Identify and Field
+// Mode to read a library photo's EXIF (issue 185).
 "use strict";
 
 const climbidLines = (() => {
@@ -209,5 +210,16 @@ const climbidLines = (() => {
     };
   }
 
-  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog, checker, carryPicks };
+  /**
+   * What a photo's EXIF says, read by the server's EXIF reader
+   * (`climbid_engine_topo::exif`, issue 185): `{ orientation, gps: [lat, lng]
+   * or null, taken_at: { year, month, day, hour, minute, second, millis,
+   * offset_minutes } or null }`. `bytes` is a Uint8Array of the file's start.
+   */
+  async function exif(bytes) {
+    await load();
+    return JSON.parse(climbidLinesWasm.exif(bytes));
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog, checker, carryPicks, exif };
 })();

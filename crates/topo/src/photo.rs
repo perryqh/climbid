@@ -1,4 +1,5 @@
-//! Facts read from a photo file: upright size, hash, capture GPS.
+//! Facts read from a photo file: upright size, hash, capture GPS (from
+//! [`crate::exif`]).
 
 #[cfg(feature = "native")]
 use anyhow::{Context, Result, ensure};
@@ -50,22 +51,14 @@ impl PhotoFacts {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let size = imagesize::blob_size(bytes).context("not an image imagesize understands")?;
         let (raw_width, raw_height) = (size.width as u32, size.height as u32);
-        let exif = exif::Reader::new()
-            .read_from_container(&mut std::io::Cursor::new(bytes))
-            .ok();
-        let orientation = exif
-            .as_ref()
-            .and_then(|e| e.get_field(exif::Tag::Orientation, exif::In::PRIMARY))
-            .and_then(|f| f.value.get_uint(0))
-            .map(|v| v as u16)
-            .filter(|v| (1..=8).contains(v))
-            .unwrap_or(1);
+        let crate::exif::ExifFacts {
+            orientation, gps, ..
+        } = crate::exif::read(bytes);
         let (width, height) = if orientation >= 5 {
             (raw_height, raw_width)
         } else {
             (raw_width, raw_height)
         };
-        let gps = exif.as_ref().and_then(gps_from_exif);
         let sha256 = hex(&Sha256::digest(bytes));
         Ok(Self {
             raw_width,
@@ -77,31 +70,6 @@ impl PhotoFacts {
             gps,
         })
     }
-}
-
-#[cfg(feature = "native")]
-fn gps_from_exif(e: &exif::Exif) -> Option<[f64; 2]> {
-    let coord = |tag, reference, negative: &[u8]| -> Option<f64> {
-        let field = e.get_field(tag, exif::In::PRIMARY)?;
-        let exif::Value::Rational(parts) = &field.value else {
-            return None;
-        };
-        if parts.len() < 3 {
-            return None;
-        }
-        let deg = parts[0].to_f64() + parts[1].to_f64() / 60.0 + parts[2].to_f64() / 3600.0;
-        let sign = match e.get_field(reference, exif::In::PRIMARY).map(|f| &f.value) {
-            Some(exif::Value::Ascii(v)) if v.first().is_some_and(|s| s.as_slice() == negative) => {
-                -1.0
-            }
-            _ => 1.0,
-        };
-        Some(sign * deg)
-    };
-    let lat = coord(exif::Tag::GPSLatitude, exif::Tag::GPSLatitudeRef, b"S")?;
-    let lng = coord(exif::Tag::GPSLongitude, exif::Tag::GPSLongitudeRef, b"W")?;
-    let r = |v: f64| (v * 1e5).round() / 1e5;
-    Some([r(lat), r(lng)])
 }
 
 /// Lower-case hex of `bytes`, two digits a byte.

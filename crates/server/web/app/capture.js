@@ -208,12 +208,14 @@ function record(blob, now, library = null) {
 }
 
 /**
- * When a library photo was taken, as near as the browser says: the file's
- * time (a phone's camera roll keeps it), unless that's implausible, then now.
+ * When a library photo was taken: its EXIF time (`exif`, from exifFacts), else
+ * the file's time (a phone's camera roll keeps it), skipping either when it's
+ * implausible (before 2020, or later than now), else now.
  */
-function takenAt(file, now) {
-  const t = file.lastModified;
-  return Number.isFinite(t) && t >= Date.UTC(2020, 0, 1) && t <= now ? t : now;
+function takenAt(file, now, exif = null) {
+  const ok = (t) => Number.isFinite(t) && t >= Date.UTC(2020, 0, 1) && t <= now;
+  if (ok(exif)) return exif;
+  return ok(file.lastModified) ? file.lastModified : now;
 }
 
 function form(item) {
@@ -1050,7 +1052,8 @@ async function render(opening = false) {
     if (warned) release(warned.id, true); // a new photo instead of an answer: the last one is kept
     if (tapping) await finishStarts(); // the next photo: the last one's taps are kept
     document.getElementById("status").textContent = "Saving on this phone…";
-    const library = fromLibrary ? { gps: await exifGps(f), takenAt: takenAt(f, now) } : null;
+    const facts = fromLibrary ? await exifFacts(f) : null;
+    const library = facts ? { gps: facts.gps, takenAt: takenAt(f, now, facts.takenAt) } : null;
     const item = record(await prepare(f), now, library);
     held.add(item.id); // before it's queued, so an upload already running can't take it
     await queue.put(item);

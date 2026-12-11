@@ -361,6 +361,13 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     assert!(LINES_GLUE_JS.contains("exports.CarryPicks = CarryPicks;"));
     assert!(LINES_GLUE_JS.contains("exports.carry_min_picks = carry_min_picks;"));
     assert!(LINES_GLUE_JS.contains("exports.carry_max_picks = carry_max_picks;"));
+    // And the server's EXIF reader, for a library photo's place and time
+    // (issue 185), on every page that takes one.
+    assert!(LINES_GLUE_JS.contains("exports.exif = exif;"));
+    for html in [INDEX_HTML, IDENTIFY_HTML, CAPTURE_HTML] {
+        assert!(html.contains(r#"<script src="/web/sensors.js" defer>"#));
+        assert!(html.contains(r#"<script src="/web/lines.js" defer>"#));
+    }
     for html in [CAPTURE_HTML, COVERAGE_HTML] {
         let lines = html.find("/web/lines.js").expect("loads lines.js");
         assert!(

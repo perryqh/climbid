@@ -81,18 +81,55 @@ document.addEventListener("visibilitychange", () => {
 // ---- A library photo's own location (Identify and Field Mode) ----
 
 /**
- * The GPS position in a JPEG's EXIF, as {lat, lng}, or null if it has none.
- * A library photo was taken somewhere else, so it goes with its own location,
- * read here (re-encoding to a smaller copy drops EXIF). Reads only the first 128 KB, where EXIF lives.
+ * What a library photo's EXIF says, as {gps: {lat, lng} or null, takenAt: ms
+ * or null}. A library photo was taken somewhere else, maybe days ago, so it
+ * goes with its own place and time, read here (re-encoding to a smaller copy
+ * drops EXIF). Read by the server's own EXIF reader in the route-line module
+ * (lines.js, issue 185); if that won't load, the hand reader below gives the
+ * place only. Reads only the first 128 KB, where EXIF lives.
  */
-async function exifGps(file) {
+async function exifFacts(file) {
+  let head;
   try {
-    return parseExifGps(new DataView(await file.slice(0, 128 * 1024).arrayBuffer()));
+    head = new Uint8Array(await file.slice(0, 128 * 1024).arrayBuffer());
   } catch (_) {
-    return null;
+    return { gps: null, takenAt: null };
+  }
+  if (typeof climbidLines !== "undefined") {
+    try {
+      const f = await climbidLines.exif(head);
+      return { gps: f.gps ? { lat: f.gps[0], lng: f.gps[1] } : null, takenAt: exifTime(f.taken_at) };
+    } catch (_) {
+      // No module: the hand reader.
+    }
+  }
+  try {
+    return { gps: parseExifGps(new DataView(head.buffer)), takenAt: null };
+  } catch (_) {
+    return { gps: null, takenAt: null };
   }
 }
 
+/** The GPS position in a JPEG's EXIF, as {lat, lng}, or null if it has none. */
+async function exifGps(file) {
+  return (await exifFacts(file)).gps;
+}
+
+/**
+ * EXIF's `taken_at` (topo::exif::TakenAt) as milliseconds. With the camera's
+ * UTC offset it's exact; without one the camera's clock is taken as this
+ * phone's time zone, which it nearly always is for a photo on this phone.
+ */
+function exifTime(t) {
+  if (!t) return null;
+  const { year, month, day, hour, minute, second, millis, offset_minutes: off } = t;
+  const ms = off == null
+    ? new Date(year, month - 1, day, hour, minute, second, millis).getTime()
+    : Date.UTC(year, month - 1, day, hour, minute, second, millis) - off * 60_000;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** The hand EXIF reader, for when the route-line module won't load: GPS only. */
 function parseExifGps(v) {
   if (v.getUint16(0) !== 0xffd8) return null;
   let at = 2;

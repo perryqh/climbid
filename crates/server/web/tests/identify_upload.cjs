@@ -38,6 +38,10 @@ const FILES = {
   '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/index.js': ['index.js', 'text/javascript'],
+  // The route-line module, which reads EXIF with the server's reader (issue 185).
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
 };
 
 const ANSWER = {
@@ -54,7 +58,7 @@ const MAX_EDGE = 1600;
  * (a 500) or 'offline' (the connection fails). Each request waits until
  * `release()` is called, so the test can look at the page mid-wait.
  */
-async function fakeServer(page, { answer = 'match' } = {}) {
+async function fakeServer(page, { answer = 'match', noModule = false } = {}) {
   const s = { uploads: [] };
   let release;
   s.gate = new Promise((ok) => { release = ok; });
@@ -65,6 +69,7 @@ async function fakeServer(page, { answer = 'match' } = {}) {
     const req = route.request();
     const p = new URL(req.url()).pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (noModule && (p === '/web/lines-glue.js' || p === '/web/lines.wasm')) return route.fulfill({ status: 404, body: 'gone' });
     if (FILES[p]) {
       const [file, type] = FILES[p];
       return route.fulfill({ contentType: type, body: fs.readFileSync(path.join(APP, file)) });
@@ -172,8 +177,10 @@ async function open(browser, opts) {
 const near = (a, b) => Math.abs(a - b) < 1e-5;
 
 async function libraryPhotoShrinksAndKeepsItsLocation(browser) {
-  for (const littleEndian of [true, false]) {
-    const { context, page, errors, s } = await open(browser);
+  // Read by the server's EXIF reader in the route-line module, and by the hand
+  // reader when the module won't load: both byte orders, same answer.
+  for (const [littleEndian, noModule] of [[true, false], [false, false], [true, true], [false, true]]) {
+    const { context, page, errors, s } = await open(browser, { noModule });
     const gps = [-33.123456, -116.654321]; // south and west: the signs must survive
     const photo = await bigPhoto(page, { gps, littleEndian });
     await page.setInputFiles('#library', photo);
@@ -189,6 +196,7 @@ async function libraryPhotoShrinksAndKeepsItsLocation(browser) {
     assert.equal(up.accuracy_m, undefined, 'the phone\'s fix is not the photo\'s');
     assert.equal(up.heading_deg, undefined);
     assert.match(await page.textContent('#status'), /with the photo's own location/);
+    assert.equal(await page.evaluate(() => typeof climbidLinesWasm !== 'undefined'), !noModule, 'which reader ran');
     s.release();
     await page.waitForSelector('#result:not([hidden])');
     assert.deepEqual(errors, []);

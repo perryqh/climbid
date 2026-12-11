@@ -525,6 +525,31 @@ let climbidLinesWasm = (function(exports) {
     exports.editable = editable;
 
     /**
+     * What a photo's EXIF says (`climbid_engine_topo::exif::read`, issue 185), the
+     * reader the server uses: JSON `{"orientation", "gps": [lat, lng] | null,
+     * "taken_at": {year, month, day, hour, minute, second, millis,
+     * offset_minutes} | null}`. Give it the start of the file; EXIF sits in the
+     * first 64 KB of a JPEG.
+     * @param {Uint8Array | number[]} bytes
+     * @returns {string}
+     */
+    function exif(bytes) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.exif(ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    exports.exif = exif;
+
+    /**
      * Great-circle metres between two GPS points (`climbid_engine_topo::geo::metres`).
      * @param {number} lat_a
      * @param {number} lng_a
