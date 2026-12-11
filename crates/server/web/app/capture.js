@@ -207,6 +207,8 @@ function record(blob, now, library = null) {
     // Taken with "Pretend I'm at…": only a staging server takes it (pretend.js).
     pretend: fix && fix.pretend ? 1 : null,
     targets: [...chosen].map(([uuid, name]) => ({ uuid, type: "climb", name })),
+    // Field Mode faces (docs/faces.md): the key photo's id, its own for the key.
+    ...faceFields(`web_${at}_${client_id}`, shot ? shot.value : null),
     error: null,
   };
 }
@@ -224,7 +226,7 @@ function takenAt(file, now, exif = null) {
 
 function form(item) {
   const f = new FormData();
-  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "pitch_deg", "roll_deg", "shot_type", "pretend"]) {
+  for (const k of ["client_id", "captured_at_millis", "lat", "lng", "accuracy_m", "fix_age_ms", "heading_deg", "pitch_deg", "roll_deg", "shot_type", "pretend", "face_key", "face_name"]) {
     if (item[k] != null) f.append(k, String(item[k]));
   }
   f.append("targets", JSON.stringify(item.targets));
@@ -743,6 +745,173 @@ function startControls(id) {
   return box;
 }
 
+// ---- Faces: a head-on key photo and its angles (docs/faces.md) ----
+//
+// "Next photo is the key" marks the next photo as a face's key; every photo
+// after it goes up as an angle of that face (form field face_key) until Done.
+// The desk carries the key's lines onto the angles. Each angle is checked here
+// against the key's features as it's taken, so the admin knows on the spot
+// whether its lines will carry or need drawing by hand. The face itself (key
+// id and name) is kept across reloads; the key's features only for this visit,
+// as they're a few hundred KB.
+
+const FACE_KEY = "climbid-capture-face";
+// {armed: true, name} before the key photo; {key, name} after it; null with no face.
+let face = null;
+// The key's features this visit: a promise of XFD1 bytes or null, settled by
+// the key's photo check (keyReady).
+let keyFeatures = null;
+let keyReady = null;
+// Each photo's part in a face this visit, by photo id: "key" or "angle".
+const faceRoles = new Map();
+// Each angle's check this visit, by photo id: {verdict, outline, starts} or {verdict: "no_check", why}.
+const faceChecks = new Map();
+let faceCheckUrl = null;
+
+function loadFace() {
+  try { face = JSON.parse(localStorage.getItem(FACE_KEY) || "null"); } catch (_) { face = null; }
+  if (face && !face.armed && !face.key) face = null;
+}
+
+function saveFace() {
+  try {
+    if (face) localStorage.setItem(FACE_KEY, JSON.stringify(face));
+    else localStorage.removeItem(FACE_KEY);
+  } catch (_) { /* a private tab: it lasts this visit */ }
+}
+
+/** The face fields of a new photo's record: it becomes the key, joins as an angle, or neither. */
+function faceFields(id, shotType) {
+  // A held-out test photo keeps only hand-drawn lines: never part of a face.
+  if (!face || shotType === "test") return { face_key: null, face_name: null, face_role: null };
+  if (face.armed) return { face_key: id, face_name: face.name || null, face_role: "key" };
+  return { face_key: face.key, face_name: null, face_role: "angle" };
+}
+
+/** After a photo is recorded: a key photo turns the armed face on. */
+function faceTook(item) {
+  document.getElementById("face-check").hidden = true; // until this photo's own check, if it gets one
+  if (item.face_role) faceRoles.set(item.id, item.face_role);
+  if (item.face_role !== "key") return;
+  face = { key: item.id, name: face.name || "" };
+  saveFace();
+  keyFeatures = null; // filled by its photo check
+  renderFace();
+}
+
+function renderFace() {
+  document.getElementById("face-idle").hidden = !!face;
+  document.getElementById("face-armed").hidden = !(face && face.armed);
+  document.getElementById("face-active").hidden = !(face && face.key);
+  if (face && face.key) {
+    const n = [...faceChecks.keys()].length;
+    document.getElementById("face-banner").textContent =
+      `Adding angles to ${face.name || "this face"}. Take photos from other spots: each is checked against the key.` +
+      (n ? ` ${n} angle${n === 1 ? "" : "s"} so far.` : "");
+  }
+}
+
+function startFace() {
+  const name = document.getElementById("face-name").value.trim().slice(0, 80);
+  if (document.querySelector("input[name=shot]:checked")?.value === "test") {
+    const base = document.querySelector("input[name=shot][value=base]");
+    if (base) base.checked = true; // a key photo is a reference, never a test shot
+  }
+  face = { armed: true, name };
+  saveFace();
+  renderFace();
+}
+
+function endFace() {
+  face = null;
+  keyFeatures = null;
+  saveFace();
+  document.getElementById("face-name").value = "";
+  document.getElementById("face-check").hidden = true;
+  renderFace();
+}
+
+/** Words for an angle's check, to show the admin. */
+function faceWords(c) {
+  const deg = c.view_deg != null ? ` (about ${Math.round(c.view_deg)}° from the key)` : "";
+  return {
+    will_carry: `Lines will carry${deg}: the desk fills this angle in from the key.`,
+    partly: `Lines will partly carry${deg}: some of the key's view is outside this photo, so climbs there need drawing by hand.`,
+    same_as_key: "This is almost the key's view: step a few metres to one side for a new angle.",
+    different_face: "Lines won't carry: this doesn't match the key. It goes up, and its climbs get drawn by hand on the desk.",
+    no_key: "No live check: the key photo was taken before this page was reloaded. The desk shows whether lines carried.",
+    no_check: "No live check on this phone. The desk shows whether lines carried.",
+  }[c.verdict] || "";
+}
+
+/** Checks angle `item` against the face's key; `bytes`: the angle's features, or null. */
+async function checkAngle(item, bytes) {
+  let c;
+  const key = keyFeatures ? await keyFeatures : null;
+  if (!keyFeatures) c = { verdict: "no_key" };
+  else if (!key || !bytes) c = { verdict: "no_check" };
+  else {
+    const st = starts.get(item.face_key);
+    const taps = st ? st.starts.map((s) => s.at) : [];
+    c = (await phone.faceCheck(key, bytes, taps)) || { verdict: "no_check" };
+  }
+  faceChecks.set(item.id, c);
+  if (lastPhotoId === item.id) showFaceCheck(item, c);
+  renderFace();
+  render();
+}
+
+/** The face check panel for the last angle: its words, and where the key's view and starts land on it. */
+function showFaceCheck(item, c) {
+  const box = document.getElementById("face-check");
+  box.hidden = false;
+  box.dataset.verdict = c.verdict;
+  document.getElementById("face-check-text").textContent = faceWords(c);
+  const photo = document.getElementById("face-check-photo");
+  const svg = document.getElementById("face-check-svg");
+  svg.replaceChildren();
+  const outline = c.outline || [];
+  photo.hidden = outline.length !== 4;
+  if (photo.hidden) return;
+  if (faceCheckUrl) URL.revokeObjectURL(faceCheckUrl);
+  faceCheckUrl = URL.createObjectURL(item.blob);
+  document.getElementById("face-check-img").src = faceCheckUrl;
+  const ns = "http://www.w3.org/2000/svg";
+  const poly = document.createElementNS(ns, "polygon");
+  poly.setAttribute("points", outline.map(([x, y]) => `${x},${y}`).join(" "));
+  poly.setAttribute("fill", "rgba(47,125,79,0.12)");
+  poly.setAttribute("stroke", "#2f7d4f");
+  poly.setAttribute("stroke-width", "0.008");
+  poly.setAttribute("vector-effect", "non-scaling-stroke");
+  poly.setAttribute("class", "key-outline");
+  svg.append(poly);
+  for (const p of c.starts || []) {
+    if (!p) continue;
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("cx", p[0]);
+    dot.setAttribute("cy", p[1]);
+    dot.setAttribute("r", "0.015");
+    dot.setAttribute("fill", "#c24e2f");
+    dot.setAttribute("class", "key-start");
+    svg.append(dot);
+  }
+}
+
+/** A photo's face line in the list: key, or angle with its check. Null when it's in no face this visit. */
+function faceLine(id) {
+  const role = faceRoles.get(id);
+  if (!role) return null;
+  const el = document.createElement("div");
+  el.className = "face-line muted";
+  if (role === "key") el.textContent = "🔑 Key photo of this face";
+  else {
+    const c = faceChecks.get(id);
+    el.textContent = c ? `↗ Angle · ${faceWords(c)}` : "↗ Angle · checking against the key…";
+    if (c) el.dataset.verdict = c.verdict;
+  }
+  return el;
+}
+
 // ---- Uploading ----
 
 // An upload with no answer for this long is given up and tried again: on 2 bars a
@@ -937,6 +1106,9 @@ async function check(item, input) {
     r = null; // a photo this browser can't decode here: the server will say
   }
   lastCheck = r;
+  // The key's features, for checking its angles; an angle's check against them.
+  if (item.face_role === "key" && keyReady) { keyReady(r ? r.bytes : null); keyReady = null; }
+  if (item.face_role === "angle") checkAngle(item, r ? r.bytes : null);
   if (!held.has(item.id)) return; // removed, or kept by a newer photo, meanwhile
   if (!r || !r.verdict) { release(item.id); return; }
   warned = { id: item.id, input };
@@ -1005,6 +1177,8 @@ async function render(opening = false) {
     drop.textContent = "Remove";
     drop.addEventListener("click", () => dropPhoto(item.id));
     li.append(" ", drop);
+    const fl = faceLine(item.id);
+    if (fl) li.append(fl);
     if (!item.error && item.id !== lastPhotoId) {
       li.append(noteControls(item.id));
       const sc = startControls(item.id);
@@ -1015,6 +1189,8 @@ async function render(opening = false) {
   for (const id of saved) {
     const li = document.createElement("li");
     li.textContent = `Saved ${id}`;
+    const fl = faceLine(id);
+    if (fl) li.append(fl);
     if (id !== lastPhotoId) {
       li.append(noteControls(id));
       const sc = startControls(id);
@@ -1045,6 +1221,11 @@ async function render(opening = false) {
   document.getElementById("starts-skip").addEventListener("click", skipStart);
   document.getElementById("starts-undo").addEventListener("click", undoStart);
   document.getElementById("starts-done").addEventListener("click", finishStarts);
+  loadFace();
+  renderFace();
+  document.getElementById("face-start").addEventListener("click", startFace);
+  document.getElementById("face-cancel").addEventListener("click", endFace);
+  document.getElementById("face-done").addEventListener("click", endFace);
   loadClimbs();
   const fixLine = document.getElementById("fix");
   const pretendAt = typeof pretend === "undefined" ? null : await pretend.setup(me, "capture");
@@ -1059,6 +1240,8 @@ async function render(opening = false) {
     const facts = fromLibrary ? await exifFacts(f) : null;
     const library = facts ? { gps: facts.gps, takenAt: takenAt(f, now, facts.takenAt) } : null;
     const item = record(await prepare(f), now, library);
+    faceTook(item);
+    if (item.face_role === "key") keyFeatures = new Promise((ok) => { keyReady = ok; });
     held.add(item.id); // before it's queued, so an upload already running can't take it
     try {
       await queue.put(item);

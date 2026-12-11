@@ -2129,6 +2129,123 @@ async fn capture_saves_a_photo_for_the_desk_and_a_retry_changes_nothing() {
     assert_eq!(captured(&d), std::slice::from_ref(&id));
 }
 
+/// Uploads a capture taken at `millis` with extra form fields; the status and body.
+async fn capture_with(
+    d: &Desk,
+    cookie: &str,
+    millis: i64,
+    extra: &[(&'static str, String)],
+) -> (StatusCode, String) {
+    let mut fs = capture_fields(millis);
+    for (k, v) in extra {
+        fs.retain(|(n, _)| n != k);
+        fs.push((k, v.clone()));
+    }
+    let (s, _, body) = send(
+        &d.app,
+        capture_req(Some(cookie), Some(ORIGIN), Some(&jpeg(21)), &fs),
+    )
+    .await;
+    (s, body)
+}
+
+#[tokio::test]
+async fn field_mode_captures_join_a_face_as_key_or_angle() {
+    let d = desk_server_with(true, true);
+    let c = signed_in(&d.app, PERRY).await;
+    let m = now_ms() - 60_000;
+    let key = format!("web_{m}_{CLIENT}");
+    let face = format!("face-{key}");
+
+    // A bad key id or an over-long name is refused before anything is saved.
+    for (field, value) in [
+        ("face_key", "../etc".to_string()),
+        ("face_key", "x".repeat(121)),
+        ("face_name", "n".repeat(81)),
+    ] {
+        let (s, body) = capture_with(&d, &c, m, &[(field, value.clone())]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{field}={value}: {body}");
+    }
+    assert_eq!(captured(&d), Vec::<String>::new());
+
+    // The key photo names itself: a face is made with it as the key.
+    let named = [
+        ("face_key", key.clone()),
+        ("face_name", "Pedestal left face".to_string()),
+    ];
+    let (s, body) = capture_with(&d, &c, m, &named).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        json(&body),
+        serde_json::json!({"id": key, "created": true, "face": face})
+    );
+    let faces = faces_listed(&d, &c).await;
+    assert_eq!(faces.as_array().unwrap().len(), 1, "{faces}");
+    assert_eq!(faces[0]["id"], face.as_str());
+    assert_eq!(faces[0]["key_photo"], key.as_str());
+    assert_eq!(faces[0]["name"], "Pedestal left face");
+    assert_eq!(faces[0]["angles"], serde_json::json!([]));
+
+    // Two angles name the key and join its face.
+    let a1 = format!("web_{}_{CLIENT}", m + 1_000);
+    let a2 = format!("web_{}_{CLIENT}", m + 2_000);
+    for (at, id) in [(m + 1_000, &a1), (m + 2_000, &a2)] {
+        let (s, body) = capture_with(&d, &c, at, &[("face_key", key.clone())]).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        assert_eq!(
+            json(&body),
+            serde_json::json!({"id": id, "created": true, "face": face})
+        );
+    }
+    angle_row(&d, &c, &face, &a1).await;
+    angle_row(&d, &c, &face, &a2).await;
+
+    // A retry answers the same and adds nothing.
+    let (s, body) = capture_with(&d, &c, m + 1_000, &[("face_key", key.clone())]).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        json(&body),
+        serde_json::json!({"id": a1, "created": false, "face": face})
+    );
+    let faces = faces_listed(&d, &c).await;
+    assert_eq!(faces.as_array().unwrap().len(), 1, "{faces}");
+    assert_eq!(faces[0]["angles"].as_array().unwrap().len(), 2, "{faces}");
+
+    // A held-out test photo never joins a face, even when the page names one.
+    let t = m + 3_000;
+    let (s, body) = capture_with(
+        &d,
+        &c,
+        t,
+        &[("face_key", key.clone()), ("shot_type", "test".to_string())],
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body).get("face"), None, "{body}");
+    let faces = faces_listed(&d, &c).await;
+    assert_eq!(faces[0]["angles"].as_array().unwrap().len(), 2, "{faces}");
+
+    // An angle that arrives before its key (the queue sent them out of order)
+    // makes the face; the key joins it when it comes.
+    let late_key = format!("web_{}_{CLIENT}", m + 5_000);
+    let early = m + 4_000;
+    let (s, body) = capture_with(&d, &c, early, &[("face_key", late_key.clone())]).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let late_face = format!("face-{late_key}");
+    assert_eq!(json(&body)["face"], late_face.as_str());
+    let (s, body) = capture_with(&d, &c, m + 5_000, &[("face_key", late_key.clone())]).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body)["face"], late_face.as_str());
+    let faces = faces_listed(&d, &c).await;
+    assert_eq!(faces.as_array().unwrap().len(), 2, "{faces}");
+    angle_row(&d, &c, &late_face, &format!("web_{early}_{CLIENT}")).await;
+
+    // Plain captures (no face_key) answer as before, with no face.
+    let (s, body) = capture_with(&d, &c, m + 6_000, &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body).get("face"), None, "{body}");
+}
+
 #[tokio::test]
 async fn a_pretend_location_capture_is_refused_by_the_real_server_and_writes_nothing() {
     let d = desk_server_with(true, true);

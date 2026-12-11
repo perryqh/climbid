@@ -7,7 +7,8 @@
 // "extract", width, height, pixels} (upright RGBA, an ArrayBuffer), or the
 // offline identify ops (offline.js): "offline_add" {bytes}, "offline_remove"
 // {crag}, "offline_covers" {lat, lng}, "offline_identify" {features, lat, lng,
-// accuracy_m}. Each is
+// accuracy_m}, and Field Mode's face check (docs/faces.md): "face_check" {key,
+// angle, starts}. Each is
 // answered {id, ok: true, ...} or {id, ok: false, error}. Ops run one at a
 // time, in order: a call into the module holds this thread until it returns.
 "use strict";
@@ -58,6 +59,14 @@ self.onmessage = async (e) => {
       const d = e.data;
       const answer = module.offline_identify(new Uint8Array(d.features), d.lat ?? undefined, d.lng ?? undefined, d.accuracy_m ?? undefined);
       self.postMessage({ id, ok: true, answer, ms: performance.now() - started });
+      return;
+    }
+    // Field Mode: will the face's key lines carry onto this angle?
+    if (op === "face_check") {
+      const started = performance.now();
+      const d = e.data;
+      const check = JSON.parse(module.face_check(new Uint8Array(d.key), new Uint8Array(d.angle), JSON.stringify(d.starts || [])));
+      self.postMessage({ id, ok: true, check, ms: performance.now() - started });
       return;
     }
     throw new Error(`unknown op ${op}`);

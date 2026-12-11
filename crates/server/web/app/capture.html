@@ -37,6 +37,24 @@
     <p class="muted" id="test-shot-hint">Test: taken the way a climber would, kept out of matching. Draw its lines by hand on the desk; they score how well ClimbID does.</p>
   </fieldset>
 
+  <!-- A face: one head-on key photo and its angles (docs/faces.md). Not a shot type: it goes beside one. -->
+  <fieldset class="field" id="face-field">
+    <legend>Face</legend>
+    <div id="face-idle">
+      <p class="muted">Take one head-on key photo of a face's climbs, then more from other angles. Draw the key's lines on the desk once and they're carried to the angles. Each angle is checked against the key as you take it.</p>
+      <input id="face-name" type="text" maxlength="80" placeholder="Face name, like Pedestal left face (optional)" autocomplete="off">
+      <button type="button" id="face-start">Next photo is the key</button>
+    </div>
+    <div id="face-armed" hidden>
+      <p class="face-banner">Take the key photo now: head-on, all of the face's climbs in frame.</p>
+      <button type="button" id="face-cancel">Cancel</button>
+    </div>
+    <div id="face-active" hidden>
+      <p class="face-banner" id="face-banner" role="status"></p>
+      <button type="button" id="face-done">Done with this face</button>
+    </div>
+  </fieldset>
+
   <fieldset class="field">
     <legend>Walls near you</legend>
     <div id="near" class="chips muted"></div>
@@ -76,6 +94,11 @@
     </div>
   </section>
   <div id="last-note" class="last-note" hidden></div>
+  <!-- The last angle against its face's key: where the key's view and starts land (capture.js faceCheck). -->
+  <section id="face-check" class="face-check" hidden aria-labelledby="face-check-text">
+    <p id="face-check-text" role="status"></p>
+    <div class="starts-photo" id="face-check-photo" hidden><img id="face-check-img" alt="The angle just taken, with the key photo's view outlined"><svg id="face-check-svg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
+  </section>
   <p id="fix" class="muted">Location: asking…</p>
   <p id="status" role="status"></p>
   <ul id="queue" class="queue"></ul>

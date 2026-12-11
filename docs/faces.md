@@ -24,6 +24,23 @@ Where the matcher can't place a line (a different face, too steep an angle, the 
 
 A photo can be an angle of more than one face, and take lines from each key. It can be the key of only one face. Held-out test photos (the gold set) never join a face.
 
+## In the field
+
+On the capture page (Add reference photos), **Next photo is the key** makes the next photo a face's key photo, with an optional face name. Every photo after it goes up as an angle of that face until **Done with this face**. The face lasts a page reload. A key photo is never a Test shot: arming a face on Test switches to Base, and a Test photo taken while a face is on stays out of it.
+
+Each angle is checked against the key on the phone as soon as it's taken, from both photos' features, with the same matcher the desk carries with (`face_check` in the browser module, `matcher::face_check` in Rust):
+
+| Verdict | Means |
+| --- | --- |
+| Lines will carry | The angle matches the key and shows nearly all of its view |
+| Partly | It matches, but part of the key's view is outside it: climbs there need drawing by hand |
+| Almost the key's view | It matches, but from about the same spot: step aside for a new angle |
+| Won't carry | It doesn't match the key (another face, or too far round): it still goes up, and its climbs get drawn by hand |
+
+Where it matches, the key's outline and its start taps are drawn on the angle, so you can see which climbs it covers. The check needs the key's features from this visit and the extraction module; without them the angle still goes up and the desk shows whether lines carried.
+
+The upload names the face with two form fields on `POST /web/captures`: `face_key`, the key photo's id (its own id for the key), and `face_name`, sent with the key. The server makes the face `face-<key>` if it isn't there yet (an angle can arrive before its key), adds each angle and carries onto it, and answers with the face's id in `face`. An angle skips the usual line pre-fill, as its lines come from the key.
+
 ## Desk API
 
 All under `/desk/api`, for crag admins and super admins, within their crags (by the key photo's area; angles outside their crags are left out).
