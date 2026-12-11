@@ -1,10 +1,15 @@
 //! One photo's `XFeat` features, cached by photo hash, and matching two photos.
 
 use crate::descriptors::{self, Descriptors};
-use crate::features::{self, Match, load_upright};
+use crate::features::Match;
+#[cfg(feature = "native")]
+use crate::features::{self, load_upright};
 use crate::xfeat::{self, XFeature};
-use anyhow::{Context, Result};
+#[cfg(feature = "native")]
+use anyhow::Context;
+use anyhow::Result;
 use image::DynamicImage;
+#[cfg(feature = "native")]
 use std::path::Path;
 
 /// One photo, upright at working size, with its `XFeat` features (CVPR 2024), stored
@@ -22,11 +27,13 @@ pub struct Extracted {
 }
 
 impl Extracted {
+    #[cfg(feature = "native")]
     pub fn from_path(path: &Path) -> Result<Self> {
         Self::from_image(load_upright(path)?)
     }
 
     /// From a photo held in memory (a JPEG upload), without touching disk.
+    #[cfg(feature = "native")]
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         Self::from_image(features::load_upright_bytes(bytes)?)
     }
@@ -72,6 +79,7 @@ impl Extracted {
         }
     }
 
+    #[cfg(feature = "native")]
     /// Features from `cache` when there, else extracted from the photo and written there.
     /// The file name carries the photo's hash, so an edited photo never reuses stale
     /// features.
@@ -155,8 +163,10 @@ pub fn prescreen(a: &Extracted, b: &Extracted) -> usize {
 /// score first.
 pub const PRESCREEN_K: usize = 256;
 
+#[cfg(feature = "native")]
 const MAGIC: &[u8; 4] = b"XF01";
 
+#[cfg(feature = "native")]
 /// Cache layout (little endian): magic, width, height, count, then per feature
 /// x, y (fractions), score and the 64 descriptor floats.
 /// Descriptors are written as floats after quantizing, so reading them back gives the
@@ -177,6 +187,7 @@ fn encode(x: &Extracted) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "native")]
 fn decode(b: &[u8]) -> Option<Extracted> {
     if b.len() < 16 || &b[..4] != MAGIC {
         return None;

@@ -232,14 +232,7 @@ impl Pack {
     }
 }
 
-/// Great-circle distance in metres between two [lat, lng] points.
-pub fn metres(a: [f64; 2], b: [f64; 2]) -> f64 {
-    let (la, lb) = (a[0].to_radians(), b[0].to_radians());
-    let dlat = lb - la;
-    let dlng = (b[1] - a[1]).to_radians();
-    let h = (dlat / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dlng / 2.0).sin().powi(2);
-    2.0 * 6_371_000.0 * h.sqrt().asin()
-}
+pub use crate::geo::metres;
 
 pub fn sort_left_to_right(v: &mut [&Climb]) {
     v.sort_by(|a, b| {

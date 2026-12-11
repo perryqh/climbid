@@ -5,13 +5,18 @@
 //! The features themselves are `XFeat`'s (`crate::xfeat`). A FAST + BRIEF baseline
 //! used to live here; it was dropped once `XFeat` replaced it everywhere.
 
+#[cfg(feature = "native")]
 use anyhow::{Context, Result};
+#[cfg(feature = "native")]
 use climbid_engine_topo::photo::MAX_PIXELS;
+#[cfg(feature = "native")]
 use image::{DynamicImage, ImageReader};
+#[cfg(feature = "native")]
 use std::path::Path;
 
 pub use climbid_engine_extract::photo::WORK_SIZE;
 
+#[cfg(feature = "native")]
 /// Loads a photo upright (EXIF orientation applied) and scaled so its long side is
 /// `WORK_SIZE`. Refuses one over [`MAX_PIXELS`] before decoding it.
 pub fn load_upright(path: &Path) -> Result<DynamicImage> {
@@ -23,6 +28,7 @@ pub fn load_upright(path: &Path) -> Result<DynamicImage> {
 }
 
 /// As [`load_upright`], for a photo held in memory.
+#[cfg(feature = "native")]
 pub fn load_upright_bytes(bytes: &[u8]) -> Result<DynamicImage> {
     climbid_engine_extract::photo::upright_from_bytes(bytes, MAX_PIXELS)
 }
