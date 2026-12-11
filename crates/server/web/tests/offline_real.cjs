@@ -216,6 +216,15 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   // 3. No signal, far away: the phone answers from what it holds (the server's far fallback).
   await context.setOffline(true);
   noSignal = true;
+  // Playwright's offline WebKit also stops the page decoding a photo it holds
+  // (createImageBitmap on a File), which no phone in airplane mode does. There,
+  // the faked server refusing every request (noSignal) stands in for no signal.
+  const decodes = await page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    try { (await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))).close(); return 'yes'; } catch (e) { return `no (${e.message})`; }
+  }, fs.readFileSync(path.join(DIR, 'q-same.jpg')).toString('base64'));
+  console.log(`offline, the page decodes a photo: ${decodes}`);
+  if (browserEngine.NAME === 'webkit') await context.setOffline(false);
   await shoot('same');
   await settled();
   status = await page.textContent('#status');
