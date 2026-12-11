@@ -1,7 +1,10 @@
 //! Facts read from a photo file: upright size, hash, capture GPS.
 
+#[cfg(feature = "native")]
 use anyhow::{Context, Result, ensure};
+#[cfg(feature = "native")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "native")]
 use std::path::Path;
 
 /// Largest photo the engine will decode, in pixels (50 megapixels). Phone cameras
@@ -10,6 +13,7 @@ use std::path::Path;
 pub const MAX_PIXELS: u64 = 50_000_000;
 
 /// Refuses a `width` x `height` photo over [`MAX_PIXELS`].
+#[cfg(feature = "native")]
 pub fn check_pixels(width: u32, height: u32) -> Result<()> {
     ensure!(
         u64::from(width) * u64::from(height) <= MAX_PIXELS,
@@ -35,6 +39,7 @@ pub struct PhotoFacts {
     pub gps: Option<[f64; 2]>,
 }
 
+#[cfg(feature = "native")]
 impl PhotoFacts {
     pub fn read(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -74,6 +79,7 @@ impl PhotoFacts {
     }
 }
 
+#[cfg(feature = "native")]
 fn gps_from_exif(e: &exif::Exif) -> Option<[f64; 2]> {
     let coord = |tag, reference, negative: &[u8]| -> Option<f64> {
         let field = e.get_field(tag, exif::In::PRIMARY)?;
@@ -99,6 +105,7 @@ fn gps_from_exif(e: &exif::Exif) -> Option<[f64; 2]> {
 }
 
 /// Lower-case hex of `bytes`, two digits a byte.
+#[cfg(feature = "native")]
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -110,7 +117,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Test helper: a small JPEG, optionally with an EXIF orientation tag.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(all(any(test, feature = "testing"), feature = "native"))]
 #[doc(hidden)]
 pub mod testing {
     /// Returns JPEG bytes of a `w` x `h` image. With `orientation`, an EXIF
@@ -166,7 +173,7 @@ pub mod testing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod tests {
     use super::*;
 

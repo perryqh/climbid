@@ -166,6 +166,81 @@ let climbidLinesWasm = (function(exports) {
     exports.Catalog = Catalog;
 
     /**
+     * The desk's save checks (`climbid_engine_topo::validate`, issue 182): the
+     * checks the server runs on Save, run on each edit so problems show while
+     * drawing. Checked against the pack in the listing `/desk/api/climbs/all`
+     * sends, when the server has one; the server's checks against the photo file
+     * itself (size, hash) still happen on Save.
+     */
+    class Checker {
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            CheckerFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_checker_free(ptr, 0);
+        }
+        /**
+         * The issues in a sidecar's JSON, saved as photo `photo_id`:
+         * `[{level, at, message}]`, errors first as the server lists them. JSON
+         * that isn't a sidecar is one error at `(sidecar)`.
+         * @param {string} sidecar
+         * @param {string} photo_id
+         * @returns {string}
+         */
+        check(sidecar, photo_id) {
+            let deferred3_0;
+            let deferred3_1;
+            try {
+                let ptr0, len0, ptr1, len1;
+                try {
+                    ptr0 = passStringToWasm0(sidecar, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                    len0 = WASM_VECTOR_LEN;
+                    ptr1 = passStringToWasm0(photo_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                    len1 = WASM_VECTOR_LEN;
+                } catch (e) {
+                    if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                    if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                    throw e;
+                }
+                const ret = wasm.checker_check(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+                deferred3_0 = ret[0];
+                deferred3_1 = ret[1];
+                return getStringFromWasm0(ret[0], ret[1]);
+            } finally {
+                wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+            }
+        }
+        /**
+         * Whether climbs are checked against a pack.
+         * @returns {boolean}
+         */
+        has_pack() {
+            const ret = wasm.checker_has_pack(this.__wbg_ptr);
+            return ret !== 0;
+        }
+        /**
+         * From the listing's JSON, or empty for none. A listing with no areas is
+         * what a server without a pack sends (climbs tagged in the folder), and the
+         * server doesn't check climbs then, so neither does this.
+         * @param {string} listing
+         */
+        constructor(listing) {
+            const ptr0 = passStringToWasm0(listing, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.checker_new(ptr0, len0);
+            this.__wbg_ptr = ret;
+            CheckerFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        }
+    }
+    if (Symbol.dispose) Checker.prototype[Symbol.dispose] = Checker.prototype.free;
+    exports.Checker = Checker;
+
+    /**
      * A photo's rock pieces (`climbid_engine_lines::mask`), added a piece at a
      * time: `new RockPieces(width, height)`, `piece(points, ringLengths)` for each
      * piece in the server's order, then `at(u, v)` for the piece a tap means and
@@ -394,6 +469,9 @@ let climbidLinesWasm = (function(exports) {
     const CatalogFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_catalog_free(ptr, 1));
+    const CheckerFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_checker_free(ptr, 1));
     const RockPiecesFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_rockpieces_free(ptr, 1));

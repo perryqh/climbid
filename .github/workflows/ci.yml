@@ -186,6 +186,8 @@ jobs:
         run: node crates/server/web/tests/desk_name_order.cjs
       - name: Desk rock pieces (tap to fix, then use as the rock mask)
         run: node crates/server/web/tests/desk_pieces.cjs
+      - name: Desk checks before Save (browser)
+        run: node crates/server/web/tests/desk_precheck.cjs
       - name: App home page tests
         run: node crates/server/web/tests/home_page.cjs
       - name: Header menu (roles, Reports count, current page) tests

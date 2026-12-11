@@ -3,7 +3,7 @@
 // The browser runs the same code the server does, compiled to a small
 // WebAssembly module (crates/lines-wasm, built into lines.wasm and
 // lines-glue.js by scripts/build_lines_wasm.sh), instead of a JavaScript copy
-// that could drift from it. The module is about 280 KB (115 KB compressed) and loads only when
+// that could drift from it. The module is about 370 KB (145 KB compressed) and loads only when
 // a page first needs it: pages that never touch lines don't fetch it, and it
 // never loads the extraction model.
 //
@@ -11,7 +11,8 @@
 // (desk.js) to turn an identify answer's drawn lines into editable ones, by
 // the share image (share.js) for its layout, by the desk (desk.js) to pick
 // rock pieces and outline them as a rock mask (issue 183), and by Field Mode
-// and Coverage for the climb catalogue and distances (issue 181).
+// and Coverage for the climb catalogue and distances (issue 181), and by the
+// desk to run the server's save checks while drawing (issue 182).
 "use strict";
 
 const climbidLines = (() => {
@@ -170,5 +171,22 @@ const climbidLines = (() => {
     };
   }
 
-  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog };
+  /**
+   * The desk's save checks in Rust (`climbid_engine_topo::validate`, issue 182),
+   * the ones the server runs on Save, against the pack in `listing` (what
+   * /desk/api/climbs/all sends; null for no climb checks). Gives
+   * `{ hasPack, check(sidecar, photoId), free() }`; `check` gives the server's
+   * `[{ level, at, message }]`. Loads the module first.
+   */
+  async function checker(listing) {
+    await load();
+    const c = new climbidLinesWasm.Checker(listing ? JSON.stringify(listing) : "");
+    return {
+      hasPack: c.has_pack(),
+      check: (sidecar, photoId) => JSON.parse(c.check(JSON.stringify(sidecar), photoId || "")),
+      free: () => c.free(),
+    };
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog, checker };
 })();

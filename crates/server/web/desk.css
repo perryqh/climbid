@@ -109,6 +109,7 @@ ul.climbs li.drawn { color: var(--quiet); }
 ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
 #issues { padding-left: 18px; margin: 0; font-size: 12px; }
 #issues .error { color: var(--bad); } #issues .warning { color: var(--warn); } #issues .ok { color: var(--good); }
+#issues .note { color: var(--muted, inherit); list-style: none; margin-left: -18px; }
 #help { position: fixed; right: 340px; top: 56px; padding: 8px 16px; background: var(--panel);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
 #help td { padding: 2px 12px 2px 0; } #help td:first-child { font-weight: 600; white-space: nowrap; }

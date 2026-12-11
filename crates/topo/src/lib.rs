@@ -22,9 +22,7 @@ pub mod folder;
 pub mod format;
 pub mod geo;
 pub mod pack;
-#[cfg(feature = "native")]
 pub mod photo;
 #[cfg(feature = "native")]
 pub mod store;
-#[cfg(feature = "native")]
 pub mod validate;

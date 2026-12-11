@@ -340,10 +340,10 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     // rebuilds them and fails on a difference). Small, so pages that only handle
     // lines never pay for the extraction model.
     assert_eq!(&LINES_WASM[..4], b"\0asm");
-    // Rock pieces (issue 183), Follow tracing (issue 165) and the climb
-    // catalogue (issue 181, with serde_json) live here too; still a small
-    // fraction of the 6 MB extraction module.
-    assert!(LINES_WASM.len() < 400_000, "{} bytes", LINES_WASM.len());
+    // Rock pieces (issue 183), Follow tracing (issue 165), the climb catalogue
+    // (issue 181, with serde_json) and the save checks (issue 182) live here
+    // too; still a small fraction of the 6 MB extraction module.
+    assert!(LINES_WASM.len() < 500_000, "{} bytes", LINES_WASM.len());
     assert!(LINES_GLUE_JS.starts_with("let climbidLinesWasm = (function(exports) {"));
     assert!(LINES_GLUE_JS.contains("exports.editable = editable;"));
     // The share image's layout (issue 145) is in the same module.
@@ -354,6 +354,8 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     // Coverage load before their own scripts.
     assert!(LINES_GLUE_JS.contains("exports.Catalog = Catalog;"));
     assert!(LINES_GLUE_JS.contains("exports.metres = metres;"));
+    // And the desk's save checks (issue 182).
+    assert!(LINES_GLUE_JS.contains("exports.Checker = Checker;"));
     for html in [CAPTURE_HTML, COVERAGE_HTML] {
         let lines = html.find("/web/lines.js").expect("loads lines.js");
         assert!(

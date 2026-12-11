@@ -169,7 +169,9 @@ async function openPhoto(id) {
     // The browser shows the photo upright (EXIF applied); its natural size must match the sidecar.
     const { width: W, height: H } = cur.sidecar.photo;
     if (img.naturalWidth !== W || img.naturalHeight !== H) {
-      showIssues([{ level: 'error', at: 'photo', message: `browser shows ${img.naturalWidth}x${img.naturalHeight}, sidecar says ${W}x${H}` }]);
+      // Kept on the photo, so the checks before Save list it too.
+      cur.photoIssue = { level: 'error', at: 'photo', message: `browser shows ${img.naturalWidth}x${img.naturalHeight}, sidecar says ${W}x${H}` };
+      showIssues([cur.photoIssue]);
     }
     img.width = W; img.height = H;
     const svg = $('overlay');
@@ -181,6 +183,7 @@ async function openPhoto(id) {
   $('role-test').checked = cur.sidecar.photo.role === 'test';
   $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
   showIssues(a.json.issues, a.json.saved);
+  recheck();
   renderPhotoList(); renderClimbs(); renderSide();
   if (restored) hint(restored);
   else if (left) hint(`Your unsaved changes to ${photoName(left)} are kept on this device. Save all saves them.`);
@@ -907,6 +910,7 @@ function setDirty(d) {
       : 'Not saved yet. A copy is kept on this device until you save.';
   } else el.textContent = 'unsaved';
   $('discard').hidden = !d || SUGGEST;
+  recheck();
   if (!SUGGEST) {
     const n = unsavedPhotos().length;
     const others = unsavedPhotos().some((p) => !cur || p.id !== cur.id);
@@ -2130,13 +2134,24 @@ async function setCheck(l, on) {
   if (cur && cur.id === id && sel.line >= 0) renderCheck(lines()[sel.line]);
 }
 
-function showIssues(issues, saved) {
+/**
+ * Lists `issues` under the photo. `checked`: they come from this browser's
+ * check of unsaved changes (recheck), not from the server.
+ */
+function showIssues(issues, saved, checked = false) {
   const ul = $('issues');
   ul.replaceChildren();
+  ul.dataset.checked = checked ? '1' : '';
   if (!issues || !issues.length) {
     const li = document.createElement('li');
-    li.className = 'ok'; li.textContent = saved ? 'Saved, no issues.' : 'Not saved yet.';
+    li.className = 'ok';
+    li.textContent = saved ? 'Saved, no issues.' : checked ? 'Not saved yet. No issues found.' : 'Not saved yet.';
     ul.appendChild(li); return;
+  }
+  if (checked) {
+    const li = document.createElement('li');
+    li.className = 'note'; li.textContent = 'Not saved yet. Save would report:';
+    ul.appendChild(li);
   }
   for (const i of issues) {
     const li = document.createElement('li');
@@ -2146,6 +2161,37 @@ function showIssues(issues, saved) {
 }
 
 function hint(text) { $('hint').textContent = text; }
+
+// ---------- checks before Save (issue 182) ----------
+//
+// The server's save checks (topo's validate, the same Rust) run in this browser
+// on each edit, against the climb data the server has, so a problem shows while
+// drawing instead of after Save. The server still checks on Save, including
+// against the photo file itself.
+
+let checker = null;
+
+async function loadChecker() {
+  if (typeof climbidLines === 'undefined') return;
+  try {
+    // The suggest page has no climb list to check against; its lines still get
+    // the format checks.
+    const r = SUGGEST ? null : await api('GET', 'api/climbs/all');
+    checker = await climbidLines.checker(r && r.status === 200 ? r.json : null);
+  } catch (_) {
+    return;
+  }
+  recheck();
+}
+
+/** Shows what Save would report for the open photo's unsaved changes. */
+function recheck() {
+  if (!checker || !cur || !dirty) return;
+  const { body } = toSave(cur.sidecar);
+  // The suggest page's photo isn't one of the desk's files: no file name to match.
+  const found = checker.check(body, SUGGEST ? '' : cur.id);
+  showIssues(cur.photoIssue ? [cur.photoIssue, ...found] : found, false, true);
+}
 
 // ---------- wiring ----------
 
@@ -2465,6 +2511,7 @@ async function sendSuggestion() {
 }
 
 wire();
+loadChecker();
 if (SUGGEST) {
   // Both boxes: keeping the photo, and the licence for the lines.
   const ticked = () => $('consent-tick').checked && $('licence-tick').checked;
