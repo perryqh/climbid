@@ -181,7 +181,13 @@ async function clearLocalData() {
 /** The form the identify endpoint takes, from a kept request. */
 function identifyForm(item) {
   const form = new FormData();
-  form.append("photo", item.blob, "photo.jpg");
+  if (item.features) {
+    // Read on the phone: the photo stays here (identify.js, phone).
+    form.append("features", item.features, "features.xfd");
+    if (item.photo_sha256) form.append("photo_sha256", item.photo_sha256);
+  } else {
+    form.append("photo", item.blob, "photo.jpg");
+  }
   for (const k of ["lat", "lng", "accuracy_m", "heading_deg"]) {
     if (item[k] != null) form.append(k, String(item[k]));
   }
@@ -199,6 +205,14 @@ async function sendIdentify(item) {
     await store.remember(item, resp);
     return { kind: "done", resp };
   } catch (e) {
+    // Features the server won't take (turned off since, or a module it
+    // doesn't agree with): the photo goes instead, once.
+    if (item.features && [400, 403, 413].includes(e.status)) {
+      delete item.features;
+      delete item.photo_sha256;
+      item.features_refused = e.status;
+      return sendIdentify(item);
+    }
     if (e.status) return { kind: "refused", error: e };
     return { kind: "offline" };
   }

@@ -58,6 +58,7 @@ pub(crate) const CAPTURE_HTML: &str = include_str!("../web/app/capture.html");
 pub(crate) const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
 pub(crate) const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
 pub(crate) const PRETEND_JS: &str = include_str!("../web/app/pretend.js");
+pub(crate) const EXTRACT_WORKER_JS: &str = include_str!("../web/app/extract-worker.js");
 pub(crate) const SW_JS: &str = include_str!("../web/app/sw.js");
 pub(crate) const MANIFEST: &str = include_str!("../web/app/manifest.webmanifest");
 pub(crate) const ICON_192: &[u8] = include_bytes!("../web/app/icons/icon-192.png");
@@ -176,6 +177,10 @@ pub fn routes() -> Router<Arc<Server>> {
         .route(
             "/web/pretend.js",
             get(|s| asset(s, "text/javascript", PRETEND_JS)),
+        )
+        .route(
+            "/web/extract-worker.js",
+            get(|s| asset(s, "text/javascript", EXTRACT_WORKER_JS)),
         )
         // The service worker must be served from the root to cover every page.
         .route("/sw.js", get(service_worker))

@@ -1,0 +1,43 @@
+// Reads a photo's features on the phone (issue 151), off the page's thread so
+// the page stays smooth and can give up on a slow phone: identify.js ends this
+// worker if a photo takes longer than its budget, and uploads the photo instead.
+//
+// Messages in: {id, op: "load", js, wasm} first (the module's glue and the
+// module, from /web/me), then {id, op: "warm", width, height} or {id, op:
+// "extract", width, height, pixels} (upright RGBA, an ArrayBuffer). Each is
+// answered {id, ok: true, ...} or {id, ok: false, error}. Ops run one at a
+// time, in order: a call into the module holds this thread until it returns.
+"use strict";
+
+let module = null;
+
+self.onmessage = async (e) => {
+  const { id, op } = e.data;
+  try {
+    if (op === "load") {
+      if (!module) {
+        const m = await import(e.data.js);
+        await m.default({ module_or_path: e.data.wasm });
+        module = m;
+      }
+      self.postMessage({ id, ok: true });
+      return;
+    }
+    if (!module) throw new Error("not loaded");
+    if (op === "warm") {
+      module.warm_up_for(e.data.width, e.data.height);
+      self.postMessage({ id, ok: true });
+      return;
+    }
+    if (op === "extract") {
+      const started = performance.now();
+      const out = module.extract_rgba(e.data.width, e.data.height, new Uint8Array(e.data.pixels));
+      const features = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+      self.postMessage({ id, ok: true, features, ms: performance.now() - started }, [features]);
+      return;
+    }
+    throw new Error(`unknown op ${op}`);
+  } catch (err) {
+    self.postMessage({ id, ok: false, error: String((err && err.message) || err) });
+  }
+};
