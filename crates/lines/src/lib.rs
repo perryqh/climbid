@@ -10,7 +10,10 @@
 //!
 //! [`share`] lays out the share image (lines, badges, legend, mark) that the
 //! browser paints (issue 145).
+//!
+//! [`mask`] turns the rock pieces a person picked into a rock mask (issue 183).
 
+pub mod mask;
 pub mod share;
 
 /// A point as fractions of the photo's width and height.

@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 # No dependencies on purpose: this crate builds for wasm32 as it is, and the
-# browser module (crates/lines-wasm) stays small (about 75 KB).
+# browser module (crates/lines-wasm) stays small (about 100 KB).
 
 [lints]
 workspace = true

@@ -611,6 +611,35 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
             &at("/desk.css"),
             get(|| async { ([(header::CONTENT_TYPE, "text/css")], DESK_CSS) }),
         )
+        // The route-line module (rock pieces to a mask, issue 183), beside the
+        // page so the desk works wherever it's mounted.
+        .route(
+            &at("/lines.js"),
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    crate::web::LINES_JS,
+                )
+            }),
+        )
+        .route(
+            &at("/lines-glue.js"),
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    crate::web::LINES_GLUE_JS,
+                )
+            }),
+        )
+        .route(
+            &at("/lines.wasm"),
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/wasm")],
+                    crate::web::LINES_WASM,
+                )
+            }),
+        )
         .route(&at("/api/photos"), get(list_photos))
         .route(&at("/api/photos/{id}/image"), get(photo_image))
         .route(

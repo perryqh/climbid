@@ -515,6 +515,7 @@ dependencies = [
  "anyhow",
  "axum",
  "climbid-engine-extract",
+ "climbid-engine-lines",
  "climbid-engine-matcher",
  "climbid-engine-server",
  "climbid-engine-store",

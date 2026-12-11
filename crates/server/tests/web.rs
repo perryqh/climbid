@@ -340,14 +340,19 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     // rebuilds them and fails on a difference). Small, so pages that only handle
     // lines never pay for the extraction model.
     assert_eq!(&LINES_WASM[..4], b"\0asm");
-    assert!(LINES_WASM.len() < 100_000, "{} bytes", LINES_WASM.len());
+    // Rock pieces (issue 183) and Follow tracing (issue 165) live here too; still
+    // a small fraction of the 6 MB extraction module.
+    assert!(LINES_WASM.len() < 250_000, "{} bytes", LINES_WASM.len());
     assert!(LINES_GLUE_JS.starts_with("let climbidLinesWasm = (function(exports) {"));
     assert!(LINES_GLUE_JS.contains("exports.editable = editable;"));
     // The share image's layout (issue 145) is in the same module.
     assert!(LINES_GLUE_JS.contains("exports.ShareScene = ShareScene;"));
+    // So are the desk's rock pieces (issue 183).
+    assert!(LINES_GLUE_JS.contains("exports.RockPieces = RockPieces;"));
     // The loader fetches the glue and the module from where the server serves them.
-    assert!(LINES_JS.contains(r#"const GLUE = "/web/lines-glue.js";"#));
-    assert!(LINES_JS.contains(r#"const MODULE = "/web/lines.wasm";"#));
+    // (beside lines.js itself: /web/ here, the desk's own copy on the desk).
+    assert!(LINES_JS.contains(r#"new URL("lines-glue.js", HERE)"#));
+    assert!(LINES_JS.contains(r#"new URL("lines.wasm", HERE)"#));
     let (s, _, body) = send(&server(), get("/web/lines.wasm", None)).await;
     assert_eq!(s, StatusCode::OK);
     assert!(body.starts_with("\0asm"));
@@ -1351,6 +1356,29 @@ async fn desk_page_sends_strangers_to_sign_in_and_has_headers() {
     assert!(body.contains("desk.js"));
     let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
     assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"));
+    // The desk compiles the route-line module (rock pieces to a mask, issue 183),
+    // its own scripts only, and loads the module's loader before desk.js.
+    assert!(
+        csp.contains("script-src 'self' 'wasm-unsafe-eval';"),
+        "{csp}"
+    );
+    let lines = body
+        .find(r#"<script src="lines.js"></script>"#)
+        .expect("loads lines.js");
+    assert!(lines < body.find(r#"<script src="desk.js"></script>"#).unwrap());
+    // From beside the page, so a desk mounted anywhere has it.
+    for (asset, ty) in [
+        ("/desk/lines.js", "text/javascript"),
+        ("/desk/lines-glue.js", "text/javascript"),
+        ("/desk/lines.wasm", "application/wasm"),
+    ] {
+        let (s, h, body) = send(&d.app, get(asset, Some(&perry))).await;
+        assert_eq!(s, StatusCode::OK, "{asset}");
+        assert_eq!(h[header::CONTENT_TYPE], ty, "{asset}");
+        assert!(!body.is_empty(), "{asset}");
+    }
+    let (_, _, wasm) = send(&d.app, get("/desk/lines.wasm", Some(&perry))).await;
+    assert!(wasm.starts_with("\0asm"));
     assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
     assert_eq!(h[header::CACHE_CONTROL], "no-cache");
     // Photos may sit in the browser's cache only; lines never cached.

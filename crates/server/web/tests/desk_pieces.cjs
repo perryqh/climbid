@@ -1,7 +1,7 @@
 // Browser tests for rock pieces on the desk: the photo's pieces from the nightly
-// model, tapped to flip rock / not rock, then made into the rock mask by the
-// server. The server is faked with Playwright routes, so this needs only
-// crates/server/web.
+// model, tapped to flip rock / not rock, then made into the rock mask in the
+// browser by the route-line module (the checked-in lines.wasm, issue 183). The
+// server is faked with Playwright routes, so this needs only crates/server/web.
 //
 //   node crates/server/web/tests/desk_pieces.cjs
 //
@@ -15,6 +15,7 @@ const zlib = require('node:zlib');
 const { chromium } = require('playwright');
 
 const WEB = path.join(__dirname, '..');
+const APP = path.join(WEB, 'app');
 const W = 1200, H = 800;
 
 /** A plain grey PNG of w x h, so the browser has a real image to lay out. */
@@ -56,11 +57,21 @@ const PIECES = [
   { rings: [rect(0, 0.3, 1, 1), rect(0.6, 0.5, 0.8, 0.8)], rock: true },
   { rings: [rect(0.6, 0.5, 0.8, 0.8)], rock: false },
 ];
-const MASK = [[0, 0.3], [1, 0.3], [1, 1], [0, 1]];
+
+/** Whether `p` is inside polygon `poly` (even-odd). */
+function inside(poly, [u, v]) {
+  let c = false;
+  for (let k = 0, j = poly.length - 1; k < poly.length; j = k++) {
+    const a = poly[k], b = poly[j];
+    if ((a[1] > v) !== (b[1] > v) && u < a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])) c = !c;
+  }
+  return c;
+}
 
 /**
- * Serves the desk and fakes its API. `opts.pieces` (per photo id, or null for
- * none) and `opts.onMask(body)` -> { status, json }. Returns what was sent.
+ * Serves the desk and the route-line module, and fakes the desk's API.
+ * `opts.pieces` (per photo id, or null for none); `opts.noModule` answers the
+ * module with a 404. Returns what was sent.
  */
 async function fakeServer(page, opts = {}) {
   const sent = { masks: [], puts: [] };
@@ -72,6 +83,11 @@ async function fakeServer(page, opts = {}) {
     if (p === '/' || p === '/index.html') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(path.join(WEB, 'index.html')) });
     if (p.endsWith('/desk.js')) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
     if (p.endsWith('/desk.css')) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
+    const mod = { '/lines.js': ['lines.js', 'text/javascript'], '/lines-glue.js': ['lines-glue.js', 'text/javascript'], '/lines.wasm': ['lines.wasm', 'application/wasm'] }[p];
+    if (mod) {
+      if (opts.noModule && p !== '/lines.js') return route.fulfill({ status: 404, body: 'gone' });
+      return route.fulfill({ contentType: mod[1], body: fs.readFileSync(path.join(APP, mod[0])) });
+    }
     if (p === '/api/trash') return json([]);
     if (p === '/api/photos') {
       return json(['p1', 'p2'].map((id, i) => ({ id, rel: `${id}.jpg`, area: { name: 'Pine Wall' }, status: 'none', lines: 0, captured_at: `2026-12-0${2 + i}T16:19:23Z` })));
@@ -94,12 +110,7 @@ async function fakeServer(page, opts = {}) {
       return pieces[id] ? json({ model: 'm1', made_at: '2026-12-09T08:20:00Z', width: 1024, height: 683, pieces: pieces[id] })
         : json({ error: 'none' }, 404);
     }
-    if (rest === 'pieces/mask' && req.method() === 'POST') {
-      const body = JSON.parse(req.postData());
-      sent.masks.push(body);
-      const a = opts.onMask ? opts.onMask(body) : { json: { rock_mask: MASK, kept: 1 } };
-      return json(a.json, a.status || 200);
-    }
+    if (rest === 'pieces/mask') sent.masks.push(req.postData());
     return route.fulfill({ status: 404, body: 'not faked: ' + p });
   });
   return sent;
@@ -169,18 +180,26 @@ const tests = {
     assert.equal(await count(page), '2 of 3 pieces are rock');
     assert.equal(await page.locator('#overlay path[data-rock="1"]').count(), 2);
 
+    // The outline Use would set follows the taps: the wall with the tree in it.
+    const preview = await page.evaluate(() => pieces.preview.rock_mask);
+    assert.ok(inside(preview, [0.5, 0.6]) && inside(preview, [0.7, 0.65]) && !inside(preview, [0.5, 0.15]), JSON.stringify(preview));
+    assert.equal(await page.locator('#overlay polygon.pieces-preview').count(), 1);
+
     const depth = await page.evaluate(() => undoStack.length);
     await page.click('#pieces-use');
     await waitFor(page, async () => !(await page.isVisible('#pieces-bar')), 'piece mode to end');
-    assert.deepEqual(sent.masks, [{ rock: [false, true, true] }]);
-    assert.deepEqual(await page.evaluate(() => cur.sidecar.rock_mask), MASK);
+    assert.deepEqual(sent.masks, [], 'the mask is made here, with no round trip');
+    const mask = await page.evaluate(() => cur.sidecar.rock_mask);
+    assert.deepEqual(mask, preview);
+    assert.ok(mask.length >= 4 && mask.length <= 80, JSON.stringify(mask));
+    assert.ok(mask.every(([u, v]) => u >= 0 && u <= 1 && v >= 0 && v <= 1));
     assert.equal(await page.evaluate(() => undoStack.length), depth + 1);
     assert.match(await page.textContent('#hint'), /Rock mask set/);
     assert.equal(await page.evaluate(() => cur.sidecar.lines.length), 0, 'taps drew no line');
 
     await page.click('#save');
     await waitFor(page, async () => sent.puts.length === 1, 'the save');
-    assert.deepEqual(sent.puts[0].rock_mask, MASK);
+    assert.deepEqual(sent.puts[0].rock_mask, mask);
     await page.click('#undo');
     assert.equal(await page.evaluate(() => cur.sidecar.rock_mask), undefined, 'undo takes the mask off');
     assert.deepEqual(errors, []);
@@ -203,12 +222,18 @@ const tests = {
     await ctx.close();
   },
 
-  async 'a failed or partial mask says so'(browser) {
-    for (const [answer, want, changed] of [
-      [{ status: 422, json: { error: 'pick at least one rock piece' } }, /Couldn't make the mask: pick at least one rock piece/, false],
-      [{ json: { rock_mask: MASK, kept: 0.62 } }, /biggest group of rock pieces \(62% of what you picked\)/, true],
+  async 'no rock picked, or rock in pieces apart, says so'(browser) {
+    // Nothing flagged rock; then two rock pieces far apart (62% / 38% of the rock).
+    const none = PIECES.map((p) => ({ ...p, rock: false }));
+    const apart = [
+      { rings: [rect(0.05, 0.1, 0.45, 0.72)], rock: true },
+      { rings: [rect(0.7, 0.1, 0.95, 0.71)], rock: true },
+    ];
+    for (const [list, want, changed] of [
+      [none, /Couldn't make the mask: pick at least one rock piece/, false],
+      [apart, /biggest group of rock pieces \(6\d% of what you picked\)/, true],
     ]) {
-      const { ctx, page, errors } = await open(browser, { onMask: () => answer });
+      const { ctx, page, errors } = await open(browser, { pieces: { p1: list, p2: null } });
       await waitFor(page, () => page.isVisible('#pieces-mode'), 'the button');
       await page.click('#pieces-mode');
       await page.click('#pieces-use');
@@ -250,6 +275,16 @@ const tests = {
     for (let i = 1; i <= 6; i++) await touch('touchMove', [[x + i * 20, y + 200]]);
     await touch('touchEnd', []);
     assert.deepEqual(await flags(page), [true, true, false], 'the drag flipped nothing');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'without the route-line module there is no piece mode, and nothing breaks'(browser) {
+    const { ctx, page, sent, errors } = await open(browser, { noModule: true });
+    await page.waitForTimeout(500);
+    assert.ok(!(await page.isVisible('#pieces-mode')), 'no button');
+    assert.equal(await page.evaluate(() => pieces), null);
+    assert.equal(sent.masks.length, 0);
     assert.deepEqual(errors, []);
     await ctx.close();
   },

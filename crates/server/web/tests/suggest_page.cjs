@@ -39,9 +39,10 @@ async function fakeServer(page, editor) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (p === '/blank') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>blank</title>' });
     if (p === '/suggest/') {
-      // As the server marks it (suggest.rs SUGGEST_HTML): suggest mode, with the route-line module.
+      // As the server marks it (suggest.rs SUGGEST_HTML): suggest mode, with the
+      // web app's copy of the route-line module.
       const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('<body>', '<body data-mode="suggest">')
-        .replace('<script src="desk.js"></script>', '<script src="/web/lines.js"></script>\n<script src="desk.js"></script>');
+        .replace('<script src="lines.js"></script>', '<script src="/web/lines.js"></script>');
       return route.fulfill({ contentType: 'text/html', body: html });
     }
     if (p === '/suggest/desk.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });

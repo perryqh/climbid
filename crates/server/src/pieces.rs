@@ -11,7 +11,9 @@
 //! - `GET  /v1/batch/photos/{id}/image`: the photo as stored.
 //! - `PUT  /v1/batch/pieces/{id}`: the photo's pieces ([`PiecesIn`]).
 //!
-//! The desk reads them and turns the pieces a person picked into a rock mask:
+//! The desk reads them and turns the pieces a person picked into a rock mask,
+//! in the browser with `climbid_engine_lines::mask` (issue 183). The server keeps
+//! the same code behind a route for other clients:
 //!
 //! - `GET  /desk/api/photos/{id}/pieces`
 //! - `POST /desk/api/photos/{id}/pieces/mask` `{rock: [bool per piece]}`
@@ -32,14 +34,8 @@ pub const MAX_RINGS_PER_PIECE: usize = 50;
 pub const MAX_POINTS: usize = 40_000;
 pub const MAX_MODEL_CHARS: usize = 80;
 
-/// The mask grid's long side, in cells. Fine enough for a mask that only has to
-/// keep features off trees and sky; coarse enough to be quick on the Droplet.
-const GRID: usize = 400;
-/// Gaps up to this many cells between chosen pieces are closed, so neighbouring
-/// pieces of one wall join into one mask.
-const CLOSE_CELLS: usize = 3;
 /// The most points a mask made from pieces has.
-pub const MAX_MASK_POINTS: usize = 80;
+pub use climbid_engine_lines::mask::MAX_MASK_POINTS;
 
 /// One piece: the outlines of its area, in 0-1 fractions of the upright photo.
 /// Rings are combined even-odd, so a ring inside another is a hole.
@@ -124,303 +120,21 @@ pub struct MaskOut {
     pub kept: f64,
 }
 
-/// The rock mask for the pieces flagged in `rock`: the chosen pieces drawn on a
-/// grid with the photo's shape, small gaps closed, the biggest joined group kept
-/// with its holes filled, and its outline simplified. None when nothing is chosen
-/// or what is chosen is too small to outline.
+/// The rock mask for the pieces flagged in `rock`
+/// ([`climbid_engine_lines::mask::from_pieces`], the same code the desk runs in
+/// the browser). None when nothing is chosen or what is chosen is too small to
+/// outline.
 pub fn mask_from(width: u32, height: u32, pieces: &[Piece], rock: &[bool]) -> Option<MaskOut> {
-    let (gw, gh) = if width >= height {
-        (
-            GRID,
-            ((GRID as f64 * f64::from(height) / f64::from(width)).round() as usize).max(2),
-        )
-    } else {
-        (
-            ((GRID as f64 * f64::from(width) / f64::from(height)).round() as usize).max(2),
-            GRID,
-        )
-    };
-    let mut grid = vec![false; gw * gh];
-    for (p, _) in pieces.iter().zip(rock).filter(|(_, r)| **r) {
-        fill_even_odd(&mut grid, gw, gh, &p.rings);
-    }
-    let chosen = grid.iter().filter(|c| **c).count();
-    if chosen == 0 {
-        return None;
-    }
-    let grid = erode(&dilate(&grid, gw, gh, CLOSE_CELLS), gw, gh, CLOSE_CELLS);
-    let blob = fill_holes(&biggest_group(&grid, gw, gh), gw, gh);
-    let kept_cells = blob.iter().zip(&grid).filter(|(b, g)| **b && **g).count();
-    let outline = trace_outline(&blob, gw, gh)?;
-    let simple = simplify(&outline, 1.0, MAX_MASK_POINTS - 2);
-    // The outline is closed; RDP keeps its first point twice (start and end).
-    let mut pts: Vec<[f64; 2]> = simple
+    let chosen = pieces
         .iter()
-        .map(|p| [round5(p[0] / gw as f64), round5(p[1] / gh as f64)])
-        .collect();
-    pts.dedup();
-    if pts.len() > 1 && pts.first() == pts.last() {
-        pts.pop();
-    }
-    if pts.len() < 3 {
-        return None;
-    }
+        .zip(rock)
+        .filter(|(_, r)| **r)
+        .map(|(p, _)| p.rings.as_slice());
+    let m = climbid_engine_lines::mask::from_pieces(width, height, chosen)?;
     Some(MaskOut {
-        rock_mask: pts,
-        kept: (kept_cells as f64 / grid.iter().filter(|c| **c).count().max(1) as f64).min(1.0),
+        rock_mask: m.points,
+        kept: m.kept,
     })
-}
-
-/// Ramer-Douglas-Peucker: drops points within `eps` of the simplified outline,
-/// raising `eps` until at most `max_inner` points sit between the two ends.
-fn simplify(pts: &[[f64; 2]], eps: f64, max_inner: usize) -> Vec<[f64; 2]> {
-    // Close the ring so the last stretch back to the start is simplified too.
-    let mut ring = pts.to_vec();
-    if let Some(&f) = pts.first() {
-        ring.push(f);
-    }
-    let mut eps = eps;
-    loop {
-        let out = rdp(&ring, eps);
-        if out.len() <= max_inner + 2 {
-            return out;
-        }
-        eps *= 1.5;
-    }
-}
-
-fn rdp(pts: &[[f64; 2]], eps: f64) -> Vec<[f64; 2]> {
-    if pts.len() <= 2 {
-        return pts.to_vec();
-    }
-    let mut keep = vec![false; pts.len()];
-    keep[0] = true;
-    keep[pts.len() - 1] = true;
-    let mut stack = vec![(0, pts.len() - 1)];
-    while let Some((s, e)) = stack.pop() {
-        let (mut far, mut at) = (0.0, 0);
-        for (i, p) in pts.iter().enumerate().take(e).skip(s + 1) {
-            let d = dist_to_segment(*p, pts[s], pts[e]);
-            if d > far {
-                far = d;
-                at = i;
-            }
-        }
-        if far > eps {
-            keep[at] = true;
-            stack.push((s, at));
-            stack.push((at, e));
-        }
-    }
-    pts.iter()
-        .zip(keep)
-        .filter_map(|(p, k)| k.then_some(*p))
-        .collect()
-}
-
-fn dist_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let l2 = dx * dx + dy * dy;
-    let t = if l2 == 0.0 {
-        0.0
-    } else {
-        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
-    };
-    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
-}
-
-fn round5(v: f64) -> f64 {
-    ((v * 1e5).round() / 1e5).clamp(0.0, 1.0)
-}
-
-/// Sets every cell whose centre is inside `rings` (even-odd), flipping cells
-/// already set by other pieces only to set, never to clear.
-fn fill_even_odd(grid: &mut [bool], gw: usize, gh: usize, rings: &[Vec<[f64; 2]>]) {
-    let mut xs = Vec::new();
-    for y in 0..gh {
-        let v = (y as f64 + 0.5) / gh as f64;
-        xs.clear();
-        for r in rings {
-            for k in 0..r.len() {
-                let (a, b) = (r[k], r[(k + 1) % r.len()]);
-                if (a[1] <= v) != (b[1] <= v) {
-                    xs.push(a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
-                }
-            }
-        }
-        xs.sort_by(f64::total_cmp);
-        for pair in xs.as_chunks::<2>().0 {
-            // Cells whose centres lie between the two crossings.
-            let x0 = (pair[0] * gw as f64 - 0.5).ceil().max(0.0) as usize;
-            let x1 = ((pair[1] * gw as f64 - 0.5).floor()).min(gw as f64 - 1.0);
-            if x1 < 0.0 {
-                continue;
-            }
-            for x in x0..=(x1 as usize) {
-                grid[y * gw + x] = true;
-            }
-        }
-    }
-}
-
-fn dilate(g: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    square(g, w, h, r, true)
-}
-
-fn erode(g: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    square(g, w, h, r, false)
-}
-
-/// Dilation (any set within `r`) or erosion (all set within `r`) by a square,
-/// done as two passes. Off the grid counts as unset for dilation and set for
-/// erosion, so a mask touching the photo's edge keeps touching it.
-fn square(g: &[bool], w: usize, h: usize, r: usize, any: bool) -> Vec<bool> {
-    let pass = |src: &[bool], horizontal: bool| -> Vec<bool> {
-        let mut out = vec![false; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                let mut hit = !any;
-                for d in 0..=2 * r {
-                    let off = d as isize - r as isize;
-                    let (xx, yy) = if horizontal {
-                        (x as isize + off, y as isize)
-                    } else {
-                        (x as isize, y as isize + off)
-                    };
-                    let v = if xx < 0 || yy < 0 || xx >= w as isize || yy >= h as isize {
-                        !any
-                    } else {
-                        src[yy as usize * w + xx as usize]
-                    };
-                    if any && v {
-                        hit = true;
-                        break;
-                    }
-                    if !any && !v {
-                        hit = false;
-                        break;
-                    }
-                }
-                out[y * w + x] = hit;
-            }
-        }
-        out
-    };
-    pass(&pass(g, true), false)
-}
-
-/// The biggest 8-connected group of set cells.
-fn biggest_group(g: &[bool], w: usize, h: usize) -> Vec<bool> {
-    let mut label = vec![0u32; w * h];
-    let (mut best, mut best_n, mut next) = (0u32, 0usize, 0u32);
-    let mut stack = Vec::new();
-    for start in 0..w * h {
-        if !g[start] || label[start] != 0 {
-            continue;
-        }
-        next += 1;
-        label[start] = next;
-        stack.push(start);
-        let mut n = 0;
-        while let Some(i) = stack.pop() {
-            n += 1;
-            let (x, y) = ((i % w) as isize, (i / w) as isize);
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let (nx, ny) = (x + dx, y + dy);
-                    if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
-                        continue;
-                    }
-                    let j = ny as usize * w + nx as usize;
-                    if g[j] && label[j] == 0 {
-                        label[j] = next;
-                        stack.push(j);
-                    }
-                }
-            }
-        }
-        if n > best_n {
-            (best, best_n) = (next, n);
-        }
-    }
-    label.iter().map(|&l| l != 0 && l == best).collect()
-}
-
-/// Sets every unset cell that can't reach the grid's edge through unset cells.
-fn fill_holes(g: &[bool], w: usize, h: usize) -> Vec<bool> {
-    let mut outside = vec![false; w * h];
-    let mut stack: Vec<usize> = (0..w * h)
-        .filter(|&i| {
-            let (x, y) = (i % w, i / w);
-            (x == 0 || y == 0 || x == w - 1 || y == h - 1) && !g[i]
-        })
-        .collect();
-    for &i in &stack {
-        outside[i] = true;
-    }
-    while let Some(i) = stack.pop() {
-        let (x, y) = ((i % w) as isize, (i / w) as isize);
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let (nx, ny) = (x + dx, y + dy);
-            if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
-                continue;
-            }
-            let j = ny as usize * w + nx as usize;
-            if !g[j] && !outside[j] {
-                outside[j] = true;
-                stack.push(j);
-            }
-        }
-    }
-    outside.iter().map(|o| !o).collect()
-}
-
-/// The outer boundary of a single solid group of set cells, as cell corners in
-/// grid units, walked clockwise. None for an empty grid.
-fn trace_outline(g: &[bool], w: usize, h: usize) -> Option<Vec<[f64; 2]>> {
-    let set = |x: isize, y: isize| {
-        x >= 0 && y >= 0 && x < w as isize && y < h as isize && g[y as usize * w + x as usize]
-    };
-    // Start at the top-left corner of the first set cell (row-major), heading
-    // right along its top edge. Directions: 0 right, 1 down, 2 left, 3 up.
-    let first = g.iter().position(|c| *c)?;
-    let (sx, sy) = ((first % w) as isize, (first / w) as isize);
-    let (mut x, mut y, mut dir) = (sx, sy, 0usize);
-    let mut pts = vec![[x as f64, y as f64]];
-    let limit = 4 * (w + 1) * (h + 1);
-    for _ in 0..limit {
-        // Corner (x, y); the cells around it: a above-left, b above-right,
-        // c below-left, d below-right. Keep set cells on the right-hand side.
-        let (dx, dy) = [(1, 0), (0, 1), (-1, 0), (0, -1)][dir];
-        x += dx;
-        y += dy;
-        if (x, y) == (sx, sy) {
-            return Some(pts);
-        }
-        let ul = set(x - 1, y - 1);
-        let ur = set(x, y - 1);
-        let dl = set(x - 1, y);
-        let dr = set(x, y);
-        // The cell ahead-right and ahead-left of the corner, for each heading.
-        let (ahead_right, ahead_left) = match dir {
-            0 => (dr, ur),
-            1 => (dl, dr),
-            2 => (ul, dl),
-            _ => (ur, ul),
-        };
-        let new_dir = if ahead_left {
-            (dir + 3) % 4 // turn left
-        } else if ahead_right {
-            dir // straight on
-        } else {
-            (dir + 1) % 4 // turn right
-        };
-        if new_dir != dir {
-            pts.push([x as f64, y as f64]);
-        }
-        dir = new_dir;
-    }
-    None
 }
 
 // ---- desk routes (behind the desk's sign-in guard) ----
@@ -624,27 +338,12 @@ mod tests {
         Piece { rings, rock }
     }
 
-    /// Whether `p` is inside polygon `poly` (even-odd).
     fn inside(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
-        let mut c = false;
-        for k in 0..poly.len() {
-            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
-            if (a[1] > p[1]) != (b[1] > p[1])
-                && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
-            {
-                c = !c;
-            }
-        }
-        c
+        climbid_engine_lines::mask::inside(&[poly.to_vec()], p)
     }
 
     fn area(poly: &[[f64; 2]]) -> f64 {
-        let mut s = 0.0;
-        for k in 0..poly.len() {
-            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
-            s += a[0] * b[1] - b[0] * a[1];
-        }
-        (s / 2.0).abs()
+        climbid_engine_lines::mask::area(&[poly.to_vec()])
     }
 
     #[test]
@@ -667,109 +366,20 @@ mod tests {
     }
 
     #[test]
-    fn neighbouring_pieces_join_and_unchosen_ones_are_left_out() {
-        // Two rock pieces side by side (a hairline gap between them), sky above.
+    fn only_the_flagged_pieces_go_into_the_mask() {
+        // The geometry is tested in climbid_engine_lines::mask; this checks the
+        // flags pick the pieces, whatever the model guessed.
         let pieces = [
-            piece(vec![rect(0.0, 0.0, 1.0, 0.3)], false),
-            piece(vec![rect(0.0, 0.3, 0.495, 1.0)], true),
-            piece(vec![rect(0.5, 0.3, 1.0, 1.0)], true),
+            piece(vec![rect(0.0, 0.0, 1.0, 0.3)], true),
+            piece(vec![rect(0.0, 0.3, 1.0, 1.0)], false),
         ];
-        let flags: Vec<bool> = pieces.iter().map(|p| p.rock).collect();
-        let m = mask_from(1000, 1000, &pieces, &flags).unwrap();
-        assert!(inside(&m.rock_mask, [0.25, 0.6]) && inside(&m.rock_mask, [0.75, 0.6]));
-        assert!(inside(&m.rock_mask, [0.497, 0.6]), "the gap is closed");
-        assert!(!inside(&m.rock_mask, [0.5, 0.15]), "sky stays out");
-        assert!((area(&m.rock_mask) - 0.7).abs() < 0.01);
-        assert!(m.kept > 0.99);
-    }
-
-    #[test]
-    fn flipping_a_piece_changes_the_mask() {
-        let pieces = [
-            piece(vec![rect(0.0, 0.0, 1.0, 0.3)], false),
-            piece(vec![rect(0.0, 0.3, 1.0, 1.0)], true),
-        ];
-        let rock_only = mask_from(1000, 800, &pieces, &[false, true]).unwrap();
-        let both = mask_from(1000, 800, &pieces, &[true, true]).unwrap();
-        assert!(!inside(&rock_only.rock_mask, [0.5, 0.1]));
-        assert!(inside(&both.rock_mask, [0.5, 0.1]));
+        let m = mask_from(1000, 800, &pieces, &[false, true]).unwrap();
+        assert!(inside(&m.rock_mask, [0.5, 0.6]));
+        assert!(!inside(&m.rock_mask, [0.5, 0.1]));
         assert!(mask_from(1000, 800, &pieces, &[false, false]).is_none());
-    }
-
-    #[test]
-    fn apart_pieces_keep_the_biggest_and_say_how_much() {
-        let pieces = [
-            piece(vec![rect(0.05, 0.1, 0.55, 0.9)], true),
-            piece(vec![rect(0.8, 0.4, 0.95, 0.6)], true),
-        ];
-        let m = mask_from(1000, 1000, &pieces, &[true, true]).unwrap();
-        assert!(inside(&m.rock_mask, [0.3, 0.5]));
-        assert!(!inside(&m.rock_mask, [0.87, 0.5]));
-        let expect = 0.4 / (0.4 + 0.03);
-        assert!((m.kept - expect).abs() < 0.02, "{} vs {expect}", m.kept);
-    }
-
-    #[test]
-    fn a_hole_in_the_chosen_rock_is_filled_but_a_ring_hole_is_cut_while_drawing() {
-        // A piece with a hole (even-odd ring inside), the hole being a tree piece.
-        let pieces = [
-            piece(
-                vec![rect(0.1, 0.1, 0.9, 0.9), rect(0.4, 0.4, 0.6, 0.6)],
-                true,
-            ),
-            piece(vec![rect(0.4, 0.4, 0.6, 0.6)], false),
-        ];
-        let m = mask_from(1000, 1000, &pieces, &[true, false]).unwrap();
-        // The mask is one outline, so the hole is filled.
-        assert!(inside(&m.rock_mask, [0.5, 0.5]));
-        assert!((area(&m.rock_mask) - 0.64).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_wiggly_outline_is_simplified_to_at_most_the_point_cap() {
-        // A comb: many teeth along the top edge.
-        let mut ring = vec![[0.05, 0.95]];
-        for k in 0..60 {
-            let x = 0.05 + f64::from(k) * 0.015;
-            ring.push([x, 0.3]);
-            ring.push([x + 0.0075, 0.1]);
-        }
-        ring.push([0.95, 0.3]);
-        ring.push([0.95, 0.95]);
-        let m = mask_from(4000, 3000, &[piece(vec![ring], true)], &[true]).unwrap();
-        assert!(
-            m.rock_mask.len() <= MAX_MASK_POINTS,
-            "{}",
-            m.rock_mask.len()
-        );
-        assert!(m.rock_mask.len() >= 4);
-        for p in &m.rock_mask {
-            assert!((0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]));
-        }
-        for w in m.rock_mask.windows(2) {
-            assert_ne!(w[0], w[1]);
-        }
-    }
-
-    #[test]
-    fn a_mask_reaching_the_photo_edge_keeps_reaching_it() {
-        let pieces = [piece(vec![rect(0.0, 0.4, 1.0, 1.0)], true)];
-        let m = mask_from(1600, 1200, &pieces, &[true]).unwrap();
-        let (min_x, max_x, max_y) = m.rock_mask.iter().fold((1.0f64, 0.0f64, 0.0f64), |a, p| {
-            (a.0.min(p[0]), a.1.max(p[0]), a.2.max(p[1]))
-        });
-        assert!(
-            min_x < 0.005 && max_x > 0.995 && max_y > 0.995,
-            "{:?}",
-            m.rock_mask
-        );
-    }
-
-    #[test]
-    fn portrait_photos_use_a_portrait_grid() {
-        let pieces = [piece(vec![rect(0.25, 0.25, 0.75, 0.75)], true)];
-        let m = mask_from(3000, 4000, &pieces, &[true]).unwrap();
-        assert!((area(&m.rock_mask) - 0.25).abs() < 0.01);
+        // Fewer flags than pieces: the rest count as not rock.
+        let m = mask_from(1000, 800, &pieces, &[true]).unwrap();
+        assert!(inside(&m.rock_mask, [0.5, 0.1]) && !inside(&m.rock_mask, [0.5, 0.6]));
     }
 
     #[test]
@@ -822,18 +432,5 @@ mod tests {
             let e = p.check().unwrap_err();
             assert!(e.contains(want), "{want}: {e}");
         }
-    }
-
-    #[test]
-    fn outline_of_a_single_cell_and_of_an_l_shape() {
-        let g = vec![false, false, false, false, true, false, false, false, false];
-        let o = trace_outline(&g, 3, 3).unwrap();
-        assert_eq!(o, vec![[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 2.0]]);
-        // L: cells (0,0), (0,1), (1,1).
-        let g = vec![true, false, true, true];
-        let o = trace_outline(&g, 2, 2).unwrap();
-        assert_eq!(o.len(), 6, "{o:?}");
-        assert!((area(&o) - 3.0).abs() < 1e-9);
-        assert!(trace_outline(&[false; 4], 2, 2).is_none());
     }
 }
