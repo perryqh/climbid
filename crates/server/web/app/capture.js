@@ -41,6 +41,7 @@ const queue = {
       const r = fn(t.objectStore("queue"));
       t.oncomplete = () => ok(r && r.result);
       t.onerror = () => fail(t.error);
+      t.onabort = () => fail(t.error);
     });
   },
   async put(item) { if (this.db) await this.tx("readwrite", (s) => s.put(item)); else this.mem.set(item.id, item); },
@@ -1059,7 +1060,14 @@ async function render(opening = false) {
     const library = facts ? { gps: facts.gps, takenAt: takenAt(f, now, facts.takenAt) } : null;
     const item = record(await prepare(f), now, library);
     held.add(item.id); // before it's queued, so an upload already running can't take it
-    await queue.put(item);
+    try {
+      await queue.put(item);
+    } catch (_) {
+      // A private tab: the photo can't wait here for its upload, so it's gone.
+      held.delete(item.id);
+      document.getElementById("status").textContent = CANT_SAVE_PHOTOS;
+      return;
+    }
     lastPhotoId = item.id;
     const climbs = startOrder(item.targets);
     if (climbs.length) keepShot(item.id, item.blob, climbs);

@@ -134,7 +134,8 @@ function show(item, resp, secs, dark) {
   const matched = resp.status === "match";
   result.hidden = resp.climbs.length === 0;
   const when = Date.now() - item.at > 60000 ? ` (photo from ${whenText(item.at)})` : "";
-  const note = typeof offlineNote === "function" ? offlineNote(resp) : "";
+  let note = typeof offlineNote === "function" ? offlineNote(resp) : "";
+  if (store.notKept === item.id) note += ` Not kept in History: ${CANT_SAVE_PHOTOS}`;
   if (matched) {
     const n = resp.climbs.length;
     const wall = resp.area_name ? `${resp.area_name}: ` : "";
@@ -403,7 +404,14 @@ async function identify(file, fromLibrary) {
     if (r === "offline") status.textContent = "No signal. Move for a bar and try again.";
     return;
   }
-  await waitingQueue.add(item);
+  try {
+    await waitingQueue.add(item);
+  } catch (_) {
+    // A private tab: nothing waits for signal, so say so instead of "saved".
+    if (r === "offline_answered") status.textContent += ` The server can't look at it later: ${CANT_SAVE_PHOTOS}`;
+    else status.textContent = `No signal. ${CANT_SAVE_PHOTOS} Or move for a bar and try again.`;
+    return;
+  }
   if (r === "offline_answered") status.textContent += " The server will also look at it when signal is back.";
   else status.textContent = "No signal. The photo is saved and will be identified when signal is back.";
 }
