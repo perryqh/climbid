@@ -22,8 +22,12 @@ echo "WEB_ARGS=\"--google-client-id $CLIENT --allowed-emails /etc/climbid-stagin
 chown root:climbid-staging /etc/climbid-staging/web.env
 chmod 640 /etc/climbid-staging/web.env
 install -m 644 "$DIR/climbid-staging.service" /etc/systemd/system/climbid-staging.service
+# Follows main: every 5 minutes, installs main's newest build if it's new.
+install -m 755 "$DIR/box-autoupdate.sh" /usr/local/sbin/climbid-staging-update
+install -m 644 "$DIR/climbid-staging-update.service" "$DIR/climbid-staging-update.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable climbid-staging.service >/dev/null
+systemctl enable --now climbid-staging-update.timer >/dev/null
 
 if [ -n "$TOKEN" ]; then
   if ! command -v cloudflared >/dev/null; then
