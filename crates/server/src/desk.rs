@@ -105,6 +105,9 @@ pub struct State {
     on_remove: Option<RemoveHook>,
     /// Set once the server around this desk exists.
     on_edit: Mutex<Option<EditHook>>,
+    /// Carries a face's key lines onto its angles. Set once the server exists;
+    /// the local desk has none, so faces there only group photos.
+    on_face: Mutex<Option<crate::faces::FaceHook>>,
     /// Deleted photos, by id: off the list and out of matching, kept for a restore.
     trash: RwLock<BTreeMap<String, (PhotoEntry, Trashed)>>,
     /// Display names by id, as saved in the store.
@@ -169,6 +172,7 @@ impl State {
             writes: Mutex::default(),
             edits: Mutex::default(),
             on_edit: Mutex::default(),
+            on_face: Mutex::default(),
             statuses: Mutex::default(),
         })
     }
@@ -192,6 +196,28 @@ impl State {
             .on_edit
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Sets (or replaces) the hook that carries a face's key lines onto its angles.
+    pub fn set_on_face(&self, hook: crate::faces::FaceHook) {
+        *self
+            .on_face
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Asks for face `face`'s key lines to be carried onto its angles (see
+    /// [`crate::faces::FaceHook`]). Whether anything will carry them.
+    pub fn face_changed(&self, face: &str, only: Option<Vec<String>>, replace_drawn: bool) -> bool {
+        let hook = self
+            .on_face
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        hook.is_some_and(|h| {
+            h(face.to_string(), only, replace_drawn);
+            true
+        })
     }
 
     #[must_use]
@@ -698,6 +724,23 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
             put(put_alias).delete(delete_alias),
         )
         .route(&at("/api/lines/{climb}"), get(climb_lines))
+        .route(
+            &at("/api/faces"),
+            get(crate::faces::list_faces).post(crate::faces::create_face),
+        )
+        .route(
+            &at("/api/faces/{id}"),
+            put(crate::faces::update_face).delete(crate::faces::delete_face),
+        )
+        .route(&at("/api/faces/{id}/angles"), post(crate::faces::add_angle))
+        .route(
+            &at("/api/faces/{id}/angles/{photo}"),
+            axum::routing::delete(crate::faces::remove_angle),
+        )
+        .route(
+            &at("/api/faces/{id}/recarry"),
+            post(crate::faces::recarry_face),
+        )
         .with_state(state)
 }
 
@@ -706,6 +749,9 @@ pub struct ApiError(StatusCode, String);
 impl ApiError {
     pub(crate) fn not_found(m: String) -> Self {
         Self(StatusCode::NOT_FOUND, m)
+    }
+    pub(crate) fn conflict(m: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, m.into())
     }
     fn forbidden(m: String) -> Self {
         Self(StatusCode::FORBIDDEN, m)
@@ -1144,6 +1190,24 @@ async fn put_annotation(
                 && !changed.is_empty()
             {
                 hook(id.clone(), changed);
+            }
+            // Climbs taken off a face's key come off its angles too.
+            let removed: Vec<String> = before
+                .iter()
+                .flat_map(|b| b.lines.iter())
+                .filter(|l| l.points.len() >= 2)
+                .filter(|l| {
+                    !sidecar
+                        .lines
+                        .iter()
+                        .any(|n| n.climb_uuid == l.climb_uuid && n.points.len() >= 2)
+                })
+                .map(|l| l.climb_uuid.clone())
+                .collect();
+            if !removed.is_empty() {
+                for face in crate::faces::faces_keyed_by(&st, &id) {
+                    st.face_changed(&face, Some(removed.clone()), false);
+                }
             }
             Ok((
                 StatusCode::OK,

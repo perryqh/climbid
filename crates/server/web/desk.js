@@ -14,6 +14,9 @@ const MARKER_LETTER = { bolt: 'B', anchor: 'A', belay: 'L', piton: 'P', crux: '!
 
 let photos = [];
 let trash = [];             // deleted photos, newest first
+// Faces (docs/faces.md): a key photo drawn by hand and its angles, whose lines
+// the server carries from the key. As GET api/faces lists them.
+let faces = [];
 let cur = null;            // { id, sidecar, saved, version }
 let origins = new Map();   // climb uuid -> where this photo's line came from (server's view, as saved)
 // How each line was drawn, by photo id then climb uuid, sent with each save so
@@ -99,7 +102,9 @@ function failText(r) {
 }
 
 async function loadPhotos() {
-  const [p, t, a] = await Promise.all([api('GET', 'api/photos'), api('GET', 'api/trash'), api('GET', 'api/areas')]);
+  const [p, t, a, f] = await Promise.all([api('GET', 'api/photos'), api('GET', 'api/trash'), api('GET', 'api/areas'),
+    SUGGEST ? Promise.resolve({ status: 0 }) : api('GET', 'api/faces')]);
+  if (f.status === 200 && Array.isArray(f.json?.faces)) faces = f.json.faces;
   // A failed reload keeps the list already on screen rather than emptying it.
   if (p.status === 200 && Array.isArray(p.json)) photos = p.json;
   else if (p.status !== 200) hint(`Couldn't refresh the photo list: ${failText(p)}`);
@@ -265,7 +270,7 @@ async function confirmGuesses(uuids) {
 const MIN_PICKS = 4, MAX_PICKS = 12;
 let carry = null;  // { from, picks: [{from, to}], waiting: [x, y] | null }
 
-function openCarry() {
+function openCarry(from) {
   if (!cur || SUGGEST) return;
   if (dirty) { hint('Save or discard this photo\'s changes first, then carry lines onto it.'); return; }
   const here = currentRow();
@@ -279,7 +284,9 @@ function openCarry() {
     return o;
   }));
   $('carry-dst').querySelector('img').src = `api/photos/${encodeURIComponent(cur.id)}/image`;
-  setCarrySource(sources[0].id);
+  const first = typeof from === 'string' && sources.some((p) => p.id === from) ? from : sources[0].id;
+  sel.value = first;
+  setCarrySource(first);
   $('carry').hidden = false;
 }
 
@@ -1906,6 +1913,7 @@ function renderPhotoProps() {
     : 'No wall yet: only super admins see it until it has one.';
   $('photo-uploader').textContent = uploaderText(row);
   renderNote(row);
+  renderFaceProps();
 }
 
 /** Who uploaded the photo, or that nobody recorded it (older photos, field imports, deleted data). */
@@ -2058,7 +2066,51 @@ function listLines(p) {
 function renderPhotoList() {
   const nav = $('photos');
   nav.replaceChildren();
-  for (const p of photos) {
+  // Each face as a group: its key photo, then its angles with what's left to
+  // check or draw. A photo in two faces is listed under both. The rest follow.
+  const byId = new Map(photos.map((p) => [p.id, p]));
+  const grouped = new Set();
+  for (const f of faces) {
+    const key = byId.get(f.key_photo);
+    if (!key) continue;
+    const g = document.createElement('div');
+    g.className = 'face-group';
+    const head = document.createElement('div');
+    head.className = 'face-head';
+    head.textContent = `Face: ${faceName(f)}`;
+    g.appendChild(head);
+    const kb = photoButton(key);
+    kb.classList.add('face-key');
+    kb.appendChild(faceTag(`key photo · ${f.key_climbs.length} line${f.key_climbs.length === 1 ? '' : 's'}`));
+    g.appendChild(kb);
+    grouped.add(key.id);
+    for (const a of f.angles) {
+      const p = byId.get(a.photo);
+      if (!p) continue;
+      const b = photoButton(p);
+      b.classList.add('face-angle');
+      const t = faceTag(angleSummary(a));
+      if (a.carried.length || a.to_draw.length) t.classList.add('todo');
+      b.appendChild(t);
+      g.appendChild(b);
+      grouped.add(p.id);
+    }
+    nav.appendChild(g);
+  }
+  for (const p of photos) if (!grouped.has(p.id)) nav.appendChild(photoButton(p));
+  if (trash.length) nav.appendChild(trashList());
+}
+
+function faceTag(text) {
+  const t = document.createElement('span');
+  t.className = 'face-status';
+  t.textContent = text;
+  return t;
+}
+
+/** One photo's row on the photo list. */
+function photoButton(p) {
+  {
     const b = document.createElement('button');
     b.className = 'photo' + (cur && cur.id === p.id ? ' current' : '');
     const name = photoName(p);
@@ -2084,9 +2136,181 @@ function renderPhotoList() {
       b.appendChild(n);
     }
     b.onclick = () => openPhoto(p.id);
-    nav.appendChild(b);
+    return b;
   }
-  if (trash.length) nav.appendChild(trashList());
+}
+
+// ---- Faces: draw the key photo once, carry its lines to the angles ----
+
+/** A face's name, else its key photo's. */
+function faceName(f) {
+  if (f.name) return f.name;
+  const key = photos.find((p) => p.id === f.key_photo);
+  return key ? photoName(key) : f.key_photo;
+}
+
+/** What's left on an angle, in words: "2 to check · 1 to draw", or "all checked". */
+function angleSummary(a) {
+  const parts = [];
+  if (a.carried.length) parts.push(`${a.carried.length} to check`);
+  if (a.to_draw.length) parts.push(`${a.to_draw.length} to draw`);
+  if (!parts.length) return a.pinned.length ? `all checked · ${a.pinned.length} fixed here` : 'all checked';
+  return parts.join(' · ');
+}
+
+/** The open photo's place in faces: the face it is the key of, and the faces it is an angle of. */
+function faceRoles(id) {
+  return {
+    key: faces.find((f) => f.key_photo === id) || null,
+    angles: faces.flatMap((f) => f.angles.filter((a) => a.photo === id).map((a) => ({ face: f, angle: a }))),
+  };
+}
+
+async function faceCall(method, url, body) {
+  const r = await api(method, url, body ? JSON.stringify(body) : undefined);
+  if (r.status !== 200) {
+    showIssues([{ level: 'error', at: '(face)', message: failText(r) }]);
+    return null;
+  }
+  return r.json;
+}
+
+/**
+ * Carrying runs on the server in the background: look again in a few seconds.
+ * The open photo reopens with its new lines if it's the one being carried onto
+ * and has no unsaved changes.
+ */
+function refreshFacesSoon(reopen) {
+  for (const ms of [2500, 8000]) {
+    setTimeout(async () => {
+      await loadPhotos();
+      renderFaceProps();
+      if (reopen && cur && cur.id === reopen && !dirty && !saving) openPhoto(reopen);
+    }, ms);
+  }
+}
+
+async function makeKey() {
+  if (!cur) return;
+  const f = await faceCall('POST', 'api/faces', { key_photo: cur.id });
+  if (!f) return;
+  hint('This is now a key photo. Draw its lines here; add other photos of this face as angles and they get the lines.');
+  await loadPhotos();
+  renderFaceProps();
+}
+
+async function addToFace() {
+  if (!cur) return;
+  const face = $('face-add').value;
+  if (!face) return;
+  const replace = $('face-replace').checked;
+  const id = cur.id;
+  const f = await faceCall('POST', `api/faces/${encodeURIComponent(face)}/angles`, { photo: id, replace_drawn: replace });
+  if (!f) return;
+  hint(`Added to ${faceName(f)}. Its key photo's lines are being carried onto this photo.`);
+  await loadPhotos();
+  renderFaceProps();
+  refreshFacesSoon(id);
+}
+
+function renderFaceProps() {
+  const box = $('face-props');
+  if (!box) return;
+  box.hidden = !cur || SUGGEST;
+  if (box.hidden) return;
+  const { key, angles } = faceRoles(cur.id);
+  const roles = $('face-roles');
+  roles.replaceChildren();
+  if (key) roles.appendChild(keyBlock(key));
+  for (const { face, angle } of angles) roles.appendChild(angleBlock(face, angle));
+  $('face-make-key').hidden = !!key;
+  const open = faces.filter((f) => f.key_photo !== cur.id && !f.angles.some((a) => a.photo === cur.id));
+  const sel = $('face-add');
+  const was = sel.value;
+  sel.replaceChildren(...open.map((f) => new Option(faceName(f), f.id)));
+  if (open.some((f) => f.id === was)) sel.value = was;
+  $('face-add-row').hidden = !open.length;
+  // Only a photo with lines of its own has anything for the key's lines to replace.
+  $('face-replace-label').hidden = !lines().some((l) => l.points.length >= 2);
+}
+
+function faceButton(text, onclick, cls) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  if (cls) b.className = cls;
+  b.onclick = onclick;
+  return b;
+}
+
+function keyBlock(f) {
+  const div = document.createElement('div');
+  div.className = 'face-block';
+  const p = document.createElement('p');
+  const todo = f.angles.filter((a) => a.carried.length || a.to_draw.length).length;
+  p.textContent = `Key photo of ${faceName(f)}. Lines drawn here are carried to its ${f.angles.length} angle${f.angles.length === 1 ? '' : 's'}`
+    + (todo ? `; ${todo} need${todo === 1 ? 's' : ''} a look.` : '.');
+  div.appendChild(p);
+  const name = document.createElement('input');
+  name.type = 'text'; name.maxLength = 80; name.placeholder = 'Face name, e.g. Gill\'s Nose east face';
+  name.value = f.name; name.id = 'face-name';
+  name.onchange = async () => {
+    if (await faceCall('PUT', `api/faces/${encodeURIComponent(f.id)}`, { name: name.value })) { await loadPhotos(); renderFaceProps(); }
+  };
+  const label = document.createElement('label');
+  label.append('Face name ', name);
+  div.appendChild(label);
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.append(
+    faceButton('Carry to angles again', async () => {
+      if (dirty) { hint('Save this photo first: the angles get its saved lines.'); return; }
+      if (await faceCall('POST', `api/faces/${encodeURIComponent(f.id)}/recarry`, {})) {
+        hint('Carrying the lines to the angles again.');
+        refreshFacesSoon(null);
+      }
+    }),
+    faceButton('Delete face', async () => {
+      if (!confirm(`Delete the face ${faceName(f)}? Its photos and lines stay.`)) return;
+      if (await faceCall('DELETE', `api/faces/${encodeURIComponent(f.id)}`)) { await loadPhotos(); renderFaceProps(); }
+    }, 'link danger'),
+  );
+  div.appendChild(row);
+  return div;
+}
+
+function angleBlock(f, a) {
+  const div = document.createElement('div');
+  div.className = 'face-block';
+  const p = document.createElement('p');
+  p.textContent = `Angle of ${faceName(f)}: its lines come from the key photo. ${angleSummary(a)}.`
+    + (a.pinned.length ? ` Lines fixed here stay as they are.` : '');
+  div.appendChild(p);
+  if (a.to_draw.length) {
+    const names = new Map(f.key_climbs.map((k) => [k.climb_uuid, k.climb_name]));
+    const h = document.createElement('p');
+    h.className = 'muted';
+    h.textContent = "Couldn't be carried here. Draw by hand:";
+    div.appendChild(h);
+    const row = document.createElement('div');
+    row.className = 'row face-draw';
+    for (const uuid of a.to_draw) {
+      const name = names.get(uuid) || uuid;
+      row.appendChild(faceButton(name, () => pickClimb(findListedClimb(uuid) || { uuid, name })));
+    }
+    div.appendChild(row);
+  }
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.append(faceButton('Open key photo', () => openPhoto(f.key_photo)));
+  if (a.to_draw.length) row.append(faceButton('Carry by spots…', () => openCarry(f.key_photo)));
+  row.append(faceButton('Take out of this face', async () => {
+    if (await faceCall('DELETE', `api/faces/${encodeURIComponent(f.id)}/angles/${encodeURIComponent(a.photo)}`)) {
+      await loadPhotos(); renderFaceProps();
+    }
+  }, 'link'));
+  div.appendChild(row);
+  return div;
 }
 
 /**
@@ -2392,7 +2616,9 @@ function wire() {
     if (e.key === 'Escape') { e.target.value = currentRow()?.name || ''; e.target.blur(); }
   };
   $('delete-photo').onclick = deletePhoto;
-  $('carry-open').onclick = openCarry;
+  $('carry-open').onclick = () => openCarry();
+  $('face-make-key').onclick = makeKey;
+  $('face-add-go').onclick = addToFace;
   $('carry-from').onchange = (e) => setCarrySource(e.target.value);
   $('carry-src').querySelector('img').onclick = (e) => tapCarry('src', e);
   $('carry-dst').querySelector('img').onclick = (e) => tapCarry('dst', e);

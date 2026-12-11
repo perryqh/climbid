@@ -214,3 +214,13 @@ body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr) 320px; }
 #order-pairs li { padding: 3px 0; }
 #order-pairs .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
 #order-pairs .muted { color: var(--quiet); font-weight: 400; font-style: italic; }
+
+/* Faces: a key photo and its angles, grouped on the photo list. */
+nav#photos .face-group { border-top: 1px solid var(--line, #8884); padding-top: 2px; }
+nav#photos .face-head { font-size: 12px; font-weight: 600; padding: 4px 10px 0; opacity: .8; }
+nav#photos .face-angle { padding-left: 24px; }
+nav#photos .face-status { display: block; font-size: 12px; opacity: .75; }
+nav#photos .face-status.todo { opacity: 1; color: #d98200; }
+#face-props .face-block { margin: 6px 0 10px; }
+#face-props .face-block p { margin: 4px 0; }
+#face-props .face-draw button { margin: 2px; }
