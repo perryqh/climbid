@@ -587,6 +587,9 @@ async function aHistoryFromBeforeSendsStillOpens(browser) {
   // A phone that last ran the version-2 database (waiting + history) upgrades
   // to version 3 without losing its history.
   const { context, page, errors } = await open(browser, { url: '/sends' });
+  // The page opens its database after it shows who is signed in; let that land
+  // first, or there's nothing yet to close (a race CI's slower runners lose).
+  await page.waitForFunction(() => store.db !== null);
   await page.evaluate(async () => {
     store.db.close();
     store.db = null;

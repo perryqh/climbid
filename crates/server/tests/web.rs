@@ -3850,9 +3850,13 @@ fn the_home_page_offers_delete_my_data_and_clears_the_phone_on_sign_out() {
     // Both sign-outs and the delete clear what the phone keeps.
     assert_eq!(js.matches("await clearLocalData();").count(), 2);
     assert!(STORE_JS.contains(r#"indexedDB.deleteDatabase("climbid-identify")"#));
-    assert!(STORE_JS.contains(r#"const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all"];"#));
+    assert!(STORE_JS.contains(
+        r#"const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];"#
+    ));
     // What the service worker keeps per person is what sign-out clears.
-    assert!(SW_JS.contains(r#"const DATA = ["/web/me", "/desk/api/climbs/all"];"#));
+    assert!(SW_JS.contains(
+        r#"const DATA = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];"#
+    ));
 }
 
 #[tokio::test]
