@@ -36,6 +36,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         no_digest,
         staging,
         phone_features,
+        offline_identify,
         session_max_idle_days,
         session_max_age_days,
         min_free_mb,
@@ -268,9 +269,13 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     if phone_features != crate::cli::PhoneFeatures::Off {
         println!("phone features: the identify page extracts on the phone for {phone_features:?}");
     }
+    if offline_identify != crate::cli::PhoneFeatures::Off {
+        println!("offline identify: crags can be downloaded to the phone by {offline_identify:?}");
+    }
     let server = server
         .with_staging(staging)
-        .with_phone_features(phone_features.into());
+        .with_phone_features(phone_features.into())
+        .with_offline_identify(offline_identify.into());
     if mcp {
         println!(
             "operator MCP tools at /mcp, for crag admins and super admins with a session token"

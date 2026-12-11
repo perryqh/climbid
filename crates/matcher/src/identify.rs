@@ -40,6 +40,7 @@ pub struct Reference {
 }
 
 /// Every reference photo with at least one drawn line, with its features.
+#[derive(Default)]
 pub struct Index {
     pub references: Vec<Reference>,
 }

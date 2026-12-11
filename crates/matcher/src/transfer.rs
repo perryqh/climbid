@@ -9,9 +9,11 @@ use crate::features::Match;
 use crate::homography::{Homography, P2, RansacFit, Warp, ransac};
 use crate::matcher::{Extracted, match_pair};
 use climbid_engine_topo::format::Line;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone)]
+/// Serialized into offline bundles (issue 167), so the phone decides with the
+/// server's thresholds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Params {
     /// Photo-wide RANSAC threshold, in working-image pixels (long side 1600).
     pub global_px: f64,
