@@ -23,7 +23,13 @@ if [ "$have" != "$want" ]; then
   exit 1
 fi
 
-cargo build --locked --profile wasm --target wasm32-unknown-unknown -p climbid-engine-lines-wasm
+# Panic messages hold source paths. Dependencies' paths start with the cargo
+# home, which differs between machines (/root/.cargo here, /home/runner/.cargo
+# in CI), so map it to one name: the module must build byte for byte the same
+# everywhere for --check. (Adds to .cargo/config.toml's rustflags.)
+registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+cargo build --locked --profile wasm --target wasm32-unknown-unknown -p climbid-engine-lines-wasm \
+  --config "target.wasm32-unknown-unknown.rustflags=[\"--remap-path-prefix=$registry=/registry\"]"
 wasm=target/wasm32-unknown-unknown/wasm/climbid_engine_lines_wasm.wasm
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
