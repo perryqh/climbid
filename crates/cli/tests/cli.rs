@@ -39,6 +39,34 @@ fn serve_needs_photos_and_fills_in_the_defaults() {
         PhoneFeatures::Off,
         "photos, until turned on"
     );
+    assert_eq!(
+        a.offline_identify,
+        PhoneFeatures::Off,
+        "no crag downloads until turned on"
+    );
+}
+
+#[test]
+fn serve_takes_who_may_download_crags() {
+    for (arg, want) in [
+        ("off", PhoneFeatures::Off),
+        ("super-admins", PhoneFeatures::SuperAdmins),
+        ("everyone", PhoneFeatures::Everyone),
+    ] {
+        let Command::Serve(a) = parse(&["serve", "--photos", "p", "--offline-identify", arg])
+            .unwrap()
+            .command
+        else {
+            panic!("not serve");
+        };
+        assert_eq!(a.offline_identify, want, "{arg}");
+        assert_eq!(
+            a.phone_features,
+            PhoneFeatures::Off,
+            "{arg}: separate flags"
+        );
+    }
+    assert!(parse(&["serve", "--photos", "p", "--offline-identify", "climbers"]).is_err());
 }
 
 #[test]

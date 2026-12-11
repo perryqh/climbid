@@ -98,6 +98,68 @@ impl Extracted {
         Ok(x)
     }
 
+    /// The features exactly as held, for an offline bundle (issue 167): width,
+    /// height and count as `u32`, then per feature x, y (fractions), score and
+    /// descriptor scale as `f32`, then every feature's [`descriptors::DIM`] `i8`
+    /// values. Little endian. 80 bytes a feature. Unlike the wire format, which
+    /// rounds positions to pixels, this gives back the very same numbers, so a
+    /// phone matches against exactly what the server does.
+    pub fn to_exact_bytes(&self) -> Vec<u8> {
+        let n = self.len();
+        let (q, scales) = self.descriptors.raw();
+        let mut out = Vec::with_capacity(12 + n * (16 + descriptors::DIM));
+        for v in [self.width, self.height, n as u32] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in 0..n {
+            let [x, y] = self.points[i];
+            for v in [x, y, self.scores[i], scales[i]] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        out.extend(q.iter().map(|v| v.to_le_bytes()[0]));
+        out
+    }
+
+    /// Reads [`Self::to_exact_bytes`]. None when the bytes aren't that layout.
+    pub fn from_exact_bytes(b: &[u8]) -> Option<Self> {
+        let u = |i: usize| {
+            b.get(i..i + 4)
+                .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+        };
+        let (width, height, n) = (u(0)?, u(4)?, u(8)? as usize);
+        let rows = n.checked_mul(16)?;
+        let values = n.checked_mul(descriptors::DIM)?;
+        if b.len() != 12usize.checked_add(rows)?.checked_add(values)? {
+            return None;
+        }
+        let floats: Vec<f32> = b[12..12 + rows]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+        let rows = floats.as_chunks::<4>().0;
+        if rows
+            .iter()
+            .any(|r| r.iter().any(|v| !v.is_finite()) || r[3] < 0.0)
+        {
+            return None;
+        }
+        let q: Vec<i8> = b[12 + n * 16..]
+            .iter()
+            .map(|&v| i8::from_le_bytes([v]))
+            .collect();
+        Some(Self {
+            image: None,
+            width,
+            height,
+            points: rows.iter().map(|r| [r[0], r[1]]).collect(),
+            scores: rows.iter().map(|r| r[2]).collect(),
+            descriptors: Descriptors::from_quantized(q, rows.iter().map(|r| r[3]).collect()),
+        })
+    }
+
     /// Keeps only the features whose position (fractions of the image) passes `keep`.
     pub fn retain(&mut self, keep: impl Fn([f64; 2]) -> bool) {
         let mask: Vec<bool> = (0..self.len()).map(|i| keep(self.point(i))).collect();
@@ -248,6 +310,45 @@ mod tests {
             assert_eq!(match_pair(&sent, &other), match_pair(&here, &other));
             assert_eq!(prescreen(&sent, &other), prescreen(&here, &other));
         }
+    }
+
+    #[test]
+    fn exact_bytes_give_back_the_very_same_features() {
+        let mut x =
+            Extracted::from_image(crate::features::tests_support::texture(320, 256, 8)).unwrap();
+        x.retain(|p| p[0] < 0.7);
+        let b = x.to_exact_bytes();
+        assert_eq!(b.len(), 12 + x.len() * 80);
+        let y = Extracted::from_exact_bytes(&b).unwrap();
+        assert_eq!((y.width, y.height), (x.width, x.height));
+        assert_eq!(y.points, x.points);
+        assert_eq!(y.scores, x.scores);
+        assert_eq!(y.descriptors, x.descriptors);
+        let other =
+            Extracted::from_image(crate::features::tests_support::texture(320, 256, 9)).unwrap();
+        assert_eq!(match_pair(&y, &other), match_pair(&x, &other));
+        assert!(y.image.is_none());
+    }
+
+    #[test]
+    fn exact_bytes_refuse_anything_else() {
+        let x =
+            Extracted::from_image(crate::features::tests_support::texture(200, 160, 4)).unwrap();
+        let b = x.to_exact_bytes();
+        assert!(Extracted::from_exact_bytes(&b[..b.len() - 1]).is_none());
+        assert!(Extracted::from_exact_bytes(&[b.as_slice(), &[0]].concat()).is_none());
+        assert!(Extracted::from_exact_bytes(&b[..8]).is_none());
+        assert!(Extracted::from_exact_bytes(&[]).is_none());
+        // A count that would overflow the length check.
+        let mut huge = b[..12].to_vec();
+        huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Extracted::from_exact_bytes(&huge).is_none());
+        // A scale that isn't a number.
+        let mut nan = b.clone();
+        nan[12 + 12..12 + 16].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Extracted::from_exact_bytes(&nan).is_none());
+        let empty = Extracted::from_exact_bytes(&[0u8; 12]).unwrap();
+        assert!(empty.is_empty());
     }
 
     #[test]

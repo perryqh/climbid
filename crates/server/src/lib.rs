@@ -33,6 +33,7 @@ pub mod health;
 pub mod invites;
 pub mod kept;
 pub mod limit;
+pub mod offline;
 pub mod operator_http;
 pub mod pack_update;
 pub mod pieces;

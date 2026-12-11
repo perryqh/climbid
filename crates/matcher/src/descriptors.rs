@@ -54,6 +54,11 @@ impl Descriptors {
         self.scale.len()
     }
 
+    /// The quantized values ([`DIM`] per descriptor, row after row) and the scales.
+    pub fn raw(&self) -> (&[i8], &[f32]) {
+        (&self.q, &self.scale)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.scale.is_empty()
     }

@@ -7,6 +7,7 @@
 //! evaluation, the command line) the rest builds for the browser, which runs
 //! [`identify::identify`] on a downloaded crag (issue 167).
 
+pub mod answer;
 pub mod canonical;
 pub mod descriptors;
 #[cfg(feature = "native")]
@@ -17,6 +18,7 @@ pub mod features;
 pub mod homography;
 pub mod identify;
 pub mod matcher;
+pub mod offline;
 #[cfg(feature = "native")]
 pub mod trace;
 pub mod transfer;

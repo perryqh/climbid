@@ -233,6 +233,10 @@ pub struct ServeArgs {
     /// those instead of the photo: off, super-admins or everyone.
     #[arg(long, value_enum, default_value_t = PhoneFeatures::Off)]
     pub phone_features: PhoneFeatures,
+    /// Who may download crags to identify on the phone with no signal
+    /// (issue 167): off, super-admins or everyone (every signed-in account).
+    #[arg(long, value_enum, default_value_t = PhoneFeatures::Off)]
+    pub offline_identify: PhoneFeatures,
     /// Days a sign-in session may go unused before it ends.
     #[arg(long, default_value_t = accounts::SESSION_MAX_IDLE.as_secs() / 86_400,
           value_parser = clap::value_parser!(u64).range(1..=3650))]

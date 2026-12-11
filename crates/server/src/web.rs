@@ -242,6 +242,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .merge(crate::digest::routes())
         .merge(crate::health::routes())
         .merge(crate::coverage::routes())
+        .merge(crate::offline::routes())
 }
 
 /// The desk at `/desk/`, when the server has one: editors only. Reads need an
@@ -575,6 +576,10 @@ struct MeOut {
     extract_js: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     extract_wasm: Option<String>,
+    /// May download crags and identify on the phone with no signal (issue
+    /// 167, `/web/offline/crags`). Left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    offline_identify: bool,
 }
 
 impl MeOut {
@@ -598,6 +603,7 @@ impl MeOut {
         Self {
             editor: w.can_edit(),
             phone_features: module.is_some(),
+            offline_identify: st.offline_identify_for(w.role),
             extract_js: module.map(|m| m.js_path()),
             extract_wasm: module.map(|m| m.wasm_path()),
             role: w.role,
