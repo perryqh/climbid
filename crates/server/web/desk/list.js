@@ -228,9 +228,11 @@ function renderPhotoList() {
       wall = it.wall;
       d.appendChild(it.el);
     }
-    d.ontoggle = () => {
+    // Kept as the click happens, not on the toggle event that follows it, so a
+    // rebuild of the list in between (a save, a photo opening) keeps the choice.
+    sum.onclick = () => {
       if (searching || todoOnly) return;
-      sectorOpen.set(g.key, d.open);
+      sectorOpen.set(g.key, !d.open);
       localSet(SECTOR_OPEN_KEY, JSON.stringify(Object.fromEntries(sectorOpen)));
     };
     nav.appendChild(d);

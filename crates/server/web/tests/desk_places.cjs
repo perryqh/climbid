@@ -181,11 +181,15 @@ const tests = {
     const { page, errors } = await open(browser, { ctx, list: many });
     const openState = async () => Object.fromEntries((await listed(page)).map((g) => [g.sector, g.open]));
     assert.deepEqual(await openState(), { 'East Bluff 04 - East Rampart': true, 'East Bluff 06 - Balanced Rock': false });
+    const balancedOpen = () => page.waitForFunction(() => document.querySelector('nav#photos .sector-group[data-key="dl/eb6"]')?.open);
     await page.click('nav#photos .sector-group:has-text("Balanced Rock") > summary');
+    await balancedOpen();
+    // A rebuild of the list keeps it open.
+    await page.evaluate(() => renderPhotoList());
     assert.equal((await openState())['East Bluff 06 - Balanced Rock'], true);
     await page.reload();
     await page.waitForSelector('nav#photos .photo.current');
-    assert.equal((await openState())['East Bluff 06 - Balanced Rock'], true);
+    await balancedOpen();
     assert.deepEqual(errors, []);
     await ctx.close();
   },
