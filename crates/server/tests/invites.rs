@@ -68,10 +68,18 @@ async fn a_friend_joins_through_a_link_and_lands_signed_in() {
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, h, body) = send(&app, join_req(NEW, &code)).await;
     assert_eq!(s, StatusCode::OK, "{body}");
+    let m = json(&body);
     assert_eq!(
-        json(&body),
-        serde_json::json!({ "email": NEW, "role": "regular", "editor": false })
+        (&m["email"], &m["role"], &m["editor"]),
+        (
+            &serde_json::json!(NEW),
+            &serde_json::json!("regular"),
+            &serde_json::json!(false)
+        ),
+        "{m}"
     );
+    // A newcomer extracts on the phone like everyone else (issue 161).
+    assert_eq!(m["phone_features"], true, "{m}");
     let c = session_cookie(&h);
     let (s, _, _) = send(&app, get("/web/me", Some(&c))).await;
     assert_eq!(s, StatusCode::OK);

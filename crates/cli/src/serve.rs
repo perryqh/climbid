@@ -35,7 +35,6 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         digest_hour,
         no_digest,
         staging,
-        phone_features,
         offline_identify,
         session_max_idle_days,
         session_max_age_days,
@@ -266,15 +265,18 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     if staging {
         println!("staging: Staging badge on, pretend locations allowed in Field Mode");
     }
-    if phone_features != crate::cli::PhoneFeatures::Off {
-        println!("phone features: the identify page extracts on the phone for {phone_features:?}");
+    match server.extract_module() {
+        Some(m) => println!(
+            "phone features: every phone extracts its photo's features (module {})",
+            m.version
+        ),
+        None => println!("phone features: off, this build has no browser module"),
     }
-    if offline_identify != crate::cli::PhoneFeatures::Off {
+    if offline_identify != crate::cli::Rollout::Off {
         println!("offline identify: crags can be downloaded to the phone by {offline_identify:?}");
     }
     let server = server
         .with_staging(staging)
-        .with_phone_features(phone_features.into())
         .with_offline_identify(offline_identify.into());
     if mcp {
         println!(

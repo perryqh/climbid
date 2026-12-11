@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use climbid_engine_matcher::identify::Index;
 use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_matcher::offline::{FORMAT, Offline, decode};
-use climbid_engine_server::serve::{PhoneFeatures, Server};
+use climbid_engine_server::serve::{Rollout, Server};
 use climbid_engine_server::testing::health::*;
 use climbid_engine_server::testing::http::*;
 use climbid_engine_server::testing::photos::*;
@@ -25,8 +25,8 @@ struct Fixture {
 
 /// Desk photos "flat" (a reference on the Flatiron, at East Bluff, one of its
 /// lines on The Flatiron) and "west" (a reference on West Bluff), with the test
-/// pack. `who` may download crags; everyone extracts on the phone.
-fn fixture(who: PhoneFeatures) -> Fixture {
+/// pack. `who` may download crags.
+fn fixture(who: Rollout) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
     std::fs::create_dir_all(&photos).unwrap();
@@ -53,7 +53,6 @@ fn fixture(who: PhoneFeatures) -> Fixture {
     let st: Server = Arc::into_inner(st).expect("only reference");
     let st = st
         .with_offline_identify(who)
-        .with_phone_features(PhoneFeatures::Everyone)
         .with_extract_module(Some(TEST_MODULE));
     Fixture {
         app: climbid_engine_server::serve::app(Arc::new(st)),
@@ -105,9 +104,9 @@ async fn me(app: &Router, cookie: &str) -> serde_json::Value {
 #[tokio::test]
 async fn the_flag_decides_who_may_download() {
     for (flag, perry, friend) in [
-        (PhoneFeatures::Off, false, false),
-        (PhoneFeatures::SuperAdmins, true, false),
-        (PhoneFeatures::Everyone, true, true),
+        (Rollout::Off, false, false),
+        (Rollout::SuperAdmins, true, false),
+        (Rollout::Everyone, true, true),
     ] {
         let f = fixture(flag);
         for (who, allowed) in [(PERRY, perry), (FRIEND, friend)] {
@@ -138,7 +137,7 @@ async fn the_flag_decides_who_may_download() {
 
 #[tokio::test]
 async fn signed_out_gets_nothing() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     for path in [
         "/web/offline/crags".to_string(),
         format!("/web/offline/crags/{PARK}"),
@@ -151,7 +150,7 @@ async fn signed_out_gets_nothing() {
 
 #[tokio::test]
 async fn crags_are_listed_with_their_version_count_and_size() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     let c = signed_in(&f.app, FRIEND).await;
     let v = crags(&f.app, &c).await;
     let list = v["crags"].as_array().unwrap();
@@ -186,7 +185,7 @@ async fn crags_are_listed_with_their_version_count_and_size() {
 
 #[tokio::test]
 async fn a_bundle_holds_what_identify_reads_and_nothing_private() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     let c = signed_in(&f.app, FRIEND).await;
     let (s, _, b) = fetch(
         &f.app,
@@ -234,7 +233,7 @@ async fn a_bundle_holds_what_identify_reads_and_nothing_private() {
 
 #[tokio::test]
 async fn a_phone_that_has_the_version_gets_not_modified_for_free() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     let c = signed_in(&f.app, FRIEND).await;
     let path = format!("/web/offline/crags/{PARK}");
     let (_, h, _) = fetch(&f.app, &path, Some(&c), None).await;
@@ -252,7 +251,7 @@ async fn a_phone_that_has_the_version_gets_not_modified_for_free() {
 
 #[tokio::test]
 async fn downloads_past_the_allowance_are_refused_with_a_wait() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     let (friend, perry) = (
         signed_in(&f.app, FRIEND).await,
         signed_in(&f.app, PERRY).await,
@@ -272,7 +271,7 @@ async fn downloads_past_the_allowance_are_refused_with_a_wait() {
 
 #[tokio::test]
 async fn an_unknown_crag_is_not_found() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     let c = signed_in(&f.app, FRIEND).await;
     // A wall, not a crag; a crag with no reference photos; nonsense.
     for uuid in [FLATIRON, "00000000-0000-4000-8000-00000000dead", "nope"] {
@@ -308,7 +307,7 @@ async fn server_answer(
 
 #[tokio::test]
 async fn the_phone_answers_from_a_bundle_exactly_as_the_server_does() {
-    let f = fixture(PhoneFeatures::Everyone);
+    let f = fixture(Rollout::Everyone);
     let c = signed_in(&f.app, FRIEND).await;
     let mut off = Offline::default();
     for crag in [PARK, WEST_BLUFF] {

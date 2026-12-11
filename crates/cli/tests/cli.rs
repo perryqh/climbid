@@ -1,7 +1,7 @@
 //! The command line itself: flags, defaults and the values each flag refuses.
 
 use clap::{CommandFactory, Parser};
-use climbid_engine::cli::{Cli, Command, PhoneFeatures, UsersAction};
+use climbid_engine::cli::{Cli, Command, Rollout, UsersAction};
 use climbid_engine_server::serve;
 use climbid_engine_store::accounts::Role;
 
@@ -35,23 +35,22 @@ fn serve_needs_photos_and_fills_in_the_defaults() {
     assert!(a.keep_dir.is_none(), "no photo is kept unless asked");
     assert!(!a.no_digest);
     assert_eq!(
-        a.phone_features,
-        PhoneFeatures::Off,
-        "photos, until turned on"
-    );
-    assert_eq!(
         a.offline_identify,
-        PhoneFeatures::Off,
+        Rollout::Off,
         "no crag downloads until turned on"
     );
 }
 
 #[test]
 fn serve_takes_who_may_download_crags() {
-    for (arg, want) in [
-        ("off", PhoneFeatures::Off),
-        ("super-admins", PhoneFeatures::SuperAdmins),
-        ("everyone", PhoneFeatures::Everyone),
+    for (arg, want, server) in [
+        ("off", Rollout::Off, serve::Rollout::Off),
+        (
+            "super-admins",
+            Rollout::SuperAdmins,
+            serve::Rollout::SuperAdmins,
+        ),
+        ("everyone", Rollout::Everyone, serve::Rollout::Everyone),
     ] {
         let Command::Serve(a) = parse(&["serve", "--photos", "p", "--offline-identify", arg])
             .unwrap()
@@ -60,44 +59,18 @@ fn serve_takes_who_may_download_crags() {
             panic!("not serve");
         };
         assert_eq!(a.offline_identify, want, "{arg}");
-        assert_eq!(
-            a.phone_features,
-            PhoneFeatures::Off,
-            "{arg}: separate flags"
-        );
+        assert_eq!(serve::Rollout::from(a.offline_identify), server, "{arg}");
     }
     assert!(parse(&["serve", "--photos", "p", "--offline-identify", "climbers"]).is_err());
 }
 
 #[test]
-fn serve_takes_who_extracts_on_the_phone() {
-    for (arg, want, server) in [
-        ("off", PhoneFeatures::Off, serve::PhoneFeatures::Off),
-        (
-            "super-admins",
-            PhoneFeatures::SuperAdmins,
-            serve::PhoneFeatures::SuperAdmins,
-        ),
-        (
-            "everyone",
-            PhoneFeatures::Everyone,
-            serve::PhoneFeatures::Everyone,
-        ),
-    ] {
-        let Command::Serve(a) = parse(&["serve", "--photos", "p", "--phone-features", arg])
-            .unwrap()
-            .command
-        else {
-            panic!("not serve");
-        };
-        assert_eq!(a.phone_features, want, "{arg}");
-        assert_eq!(
-            serve::PhoneFeatures::from(a.phone_features),
-            server,
-            "{arg}"
-        );
+fn serve_has_no_phone_features_flag() {
+    // Issue 161: phone matching is on for everyone whenever the build has the
+    // browser module, so the rollout flag is gone and a stale unit fails loudly.
+    for arg in ["off", "super-admins", "everyone"] {
+        assert!(parse(&["serve", "--photos", "p", "--phone-features", arg]).is_err());
     }
-    assert!(parse(&["serve", "--photos", "p", "--phone-features", "admins"]).is_err());
 }
 
 #[test]
@@ -268,7 +241,7 @@ fn unit_args(unit: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_production_unit_parses_and_extracts_on_the_phone_for_super_admins() {
+fn the_production_unit_parses() {
     let unit = include_str!("../../../deploy/climbid-engine.service");
     let args = unit_args(unit);
     assert_eq!(args[0], "serve");
@@ -276,7 +249,9 @@ fn the_production_unit_parses_and_extracts_on_the_phone_for_super_admins() {
     let Command::Serve(a) = parse(&refs).unwrap().command else {
         panic!("not serve");
     };
-    // Issue 151: super admins first, then everyone once timed on other phones.
-    assert_eq!(a.phone_features, PhoneFeatures::SuperAdmins);
+    assert!(
+        !unit.contains("--phone-features"),
+        "the flag is gone (issue 161)"
+    );
     assert_eq!(a.max_inflight, 1);
 }

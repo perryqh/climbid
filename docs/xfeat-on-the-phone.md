@@ -10,6 +10,12 @@ it is issue 151: the upload route behind a flag, a fallback to the photo on slow
 compression and service-worker caching, the eval run, and timing on a mid-range phone and
 an iPhone before it's on for everyone.
 
+**On for everyone** (Perry, 2026-12-11, issue 161). The eval run gave 48 of 48 answers
+unchanged. Mid-range Android and iPhone timings were skipped, since there was no such
+phone to hand: a phone that can't extract within 3 seconds sends the photo instead, so a
+slow phone costs time, not answers. There is no flag any more; any build with the browser
+module extracts on every phone.
+
 ## What was built
 
 | Piece | Where |

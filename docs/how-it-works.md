@@ -2,11 +2,11 @@
 
 A climber at the crag takes a photo of a wall. ClimbID has to answer, in a few seconds on a one-CPU server, two questions: which wall is this, and where on this photo does each climb go? And it has to know when it doesn't know, because a confident wrong answer sends someone up the wrong route.
 
-This page walks through the pipeline in `crates/matcher`, from the uploaded JPEG to the lines drawn on it. Every number below is a constant in the code, named so you can find it.
+This page walks through the pipeline in `crates/matcher`, from the climber's photo to the lines drawn on it. Every number below is a constant in the code, named so you can find it.
 
 ```mermaid
 flowchart LR
-    A[Photo + GPS fix] --> B[Upright, fit to a fixed size]
+    A[Photo + GPS fix] --> B[Upright, fit to a fixed size, on the phone]
     B --> C[XFeat keypoints and descriptors]
     C --> D{References within 150 m}
     D -->|compare each| E[Mutual nearest neighbours]
@@ -28,6 +28,8 @@ Each reference photo's features are computed once and cached on disk by the phot
 ## 2. Features: XFeat, in pure Rust
 
 Local features come from [XFeat](https://github.com/verlab/accelerated_features) (CVPR 2024), a small network built for fast matching on modest hardware. ClimbID runs its ONNX export with [tract](https://github.com/sonos/tract), a pure-Rust inference engine, so there's no Python, no ONNX Runtime and no GPU on the server (`crates/extract/src/xfeat.rs`, its own crate so the same code also builds for the browser).
+
+For a climber's photo this step runs on the phone. The Identify page extracts with the browser build of that crate (`crates/extract-wasm`, served gzipped and cached by the service worker) and sends the features, about 300 KB in the `XFD1` format (`crates/extract/src/wire.rs`), instead of the photo. The server checks them and goes straight to matching. On a phone too slow to finish within 3 seconds, or one without WebAssembly SIMD, the page uploads the photo and the server extracts as before. Run over the full eval set, features read in a browser gave the same answer as the server's own on every query ([xfeat-on-the-phone.md](xfeat-on-the-phone.md)).
 
 - Each photo is turned upright from its EXIF orientation, capped at 1600 px (`WORK_SIZE`) and fitted to one of four network input sizes (`INPUT_SIZES`: 4:3 and 16:9, portrait and landscape). Fixed sizes mean the model is compiled at most four times, however varied the phones.
 - Everything after the network (non-maximum suppression, the top 4,096 keypoints by score, sampling a 64-value descriptor at each) mirrors XFeat's Python `detectAndCompute`. `examples/xfeat_parity.rs` checks the Rust output against the Python original.
@@ -82,4 +84,4 @@ Accuracy is measured with commands in [command-line.md](command-line.md), run ag
 
 ## On the server
 
-`crates/server` wraps this in the identify endpoint. The photo never touches disk unless the climber opts in to keeping it. The live server runs one identification at a time (`--max-inflight 1`), because it has one CPU, and the others wait up to 8 s before getting a "busy, retry" answer. Uploads are capped and rate limited per account. The reference index is held in memory and updated in place as crag admins add photos and lines, so a new reference counts from the next identify on, with no restart.
+`crates/server` wraps this in the identify endpoint. Usually the photo never leaves the phone; when it is uploaded, it never touches disk unless the climber opts in to keeping it. The live server runs one identification at a time (`--max-inflight 1`), because it has one CPU, and the others wait up to 8 s before getting a "busy, retry" answer. Uploads are capped and rate limited per account. The reference index is held in memory and updated in place as crag admins add photos and lines, so a new reference counts from the next identify on, with no restart.

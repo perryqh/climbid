@@ -28,7 +28,6 @@ pub struct Opts {
     pub rate_per_hour: Option<u32>,
     pub references: bool,
     pub storage: Option<climbid_engine_store::storage::Storage>,
-    pub phone_features: crate::serve::PhoneFeatures,
     /// The extraction module served: [`TEST_MODULE`] unless set.
     pub extract: Option<crate::extract_module::ExtractModule>,
 }
@@ -50,7 +49,6 @@ impl Default for Opts {
             rate_per_hour: None,
             references: false,
             storage: None,
-            phone_features: crate::serve::PhoneFeatures::Off,
             extract: Some(TEST_MODULE),
         }
     }
@@ -74,7 +72,6 @@ pub fn build(o: Opts) -> Router {
         Some((verifier(), accounts)),
     )
     .unwrap()
-    .with_phone_features(o.phone_features)
     .with_extract_module(o.extract);
     let s = match o.storage {
         Some(st) => s.with_storage(st, climbid_engine_store::storage::Retention::default()),

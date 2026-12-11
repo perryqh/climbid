@@ -599,7 +599,7 @@ impl MeOut {
             ),
             _ => None,
         };
-        let module = st.extract.filter(|_| st.phone_features_for(w.role));
+        let module = st.extract.filter(|_| st.phone_features());
         Self {
             editor: w.can_edit(),
             phone_features: module.is_some(),
@@ -831,7 +831,7 @@ async fn identify(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let who = web_user(&st, &headers, true)?;
-    let features_ok = st.phone_features_for(who.role);
+    let features_ok = st.phone_features();
     identify_as(st, account_key(&who), mp, true, features_ok).await
 }
 

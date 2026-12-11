@@ -28,6 +28,7 @@ Everything else exists to make that answer right:
 - **Cheap to run**: one $6 DigitalOcean Droplet, with merge to main deploying it. That is a hard limit until real usage outgrows it: a feature that needs a bigger server, a GPU or a paid service doesn't get built before then.
 - **Invite-only for now**, through Google sign-in or an emailed link. No passwords, and nothing that needs a paid Apple developer account. The installable web app is good enough for iPhone users for now; no iOS app.
 - **The code is public, the data is not.** All of ClimbID, matcher included, is source available under PolyForm Noncommercial 1.0.0 (decided 2026-12-10). Reference photos, drawn lines and anything climbers send stay on the server.
+- **The phone reads the photo, the server matches it.** The Identify page extracts the photo's features on the phone (the server's own extraction code, built for the browser) and sends those, about 300 KB, instead of the photo. The photo is uploaded only when the climber opts in to keeping it, or as the fallback when the phone can't extract within 3 seconds. Matching, and the reference photos, stay on the server.
 - **Climbers' photos are not kept** unless they opt in on that photo (sharing a report, sending a suggestion, or keeping a photo Identify found no wall in). Logs carry no GPS and no image data.
 - **Open data in, links out.** Areas and climbs come from OpenBeta through climbid-data's `pack.db`. Mountain Project owns photos, comments and community; ClimbID links to it instead of competing with it.
 
