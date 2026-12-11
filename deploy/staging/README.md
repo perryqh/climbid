@@ -16,7 +16,21 @@ whenever you want a clean start.
 | Once: set up the box (asks for the token and your sudo password) | `GOOGLE_CLIENT_ID=... deploy/staging/setup.sh <user@box> staging.climbid.app` |
 | Once: add `https://staging.climbid.app` to the Google OAuth web client's JavaScript origins | |
 | Copy production's data in (again any time) | `deploy/staging/refresh.sh <droplet-ip> <user@box>` |
-| Run main's latest build | `deploy/staging/update.sh <user@box>` |
+| Run main's latest build now (the box does it by itself within 5 minutes of each build) | `deploy/staging/update.sh <user@box>` |
+
+Staging follows main on its own: `climbid-staging-update.timer` checks the
+public `server-latest` release every 5 minutes and installs a new build, with
+the same database snapshot and rollback as the Droplet's deploy. A build that
+fails its health check is put back and skipped until main makes another. See
+what it did with `sudo journalctl -u climbid-staging-update`.
+
+Production waits for it: after publishing a build, the server workflow waits
+up to 12 minutes for staging's `/v1/health` to report that commit before
+deploying to the Droplet (`deploy/wait-for-staging.sh`). If staging answers but
+kept its old build (the new one wasn't healthy there), production isn't
+deployed and the run fails. If staging doesn't answer at all, the run warns and
+deploys anyway, so a home outage never holds production up. Set the repo
+variable `STAGING_GATE=off` to skip the wait.
 
 On the box: `sudo systemctl status climbid-staging`, logs with
 `sudo journalctl -u climbid-staging -f`. Data is in `/srv/climbid-staging`,

@@ -4,6 +4,8 @@
 #   deploy/staging/update.sh <user@box>
 # Fetches the same binary deploy.sh ships to the Droplet, so staging runs what
 # production will once it deploys. Asks for your sudo password on the box.
+# The box does this by itself within 5 minutes of a build (box-autoupdate.sh);
+# this is for right now, or for a build the box skipped as unhealthy.
 set -euo pipefail
 BOX=${1:?user@box, e.g. <user@box>}
 TMP=$(mktemp -d)

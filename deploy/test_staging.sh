@@ -121,4 +121,78 @@ if PATH="$T/stub:$PATH" bash "$T/deploy/staging/box-refresh.sh" "$B/climbid-stag
   fail "passed with staging down"
 fi
 
+echo "-- box-autoupdate.sh follows main's builds"
+A="$T/auto"; R="$A/release"
+mkdir -p "$A/stub" "$R" "$A/srv" "$A/state"
+export A
+# curl: release URLs read $A/release; health is fine unless the installed
+# binary is a broken build or $A/down exists.
+cat > "$A/stub/curl" <<'STUB'
+#!/usr/bin/env bash
+out=; url=
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out=$2; shift ;; --max-time) shift ;; -*) ;; *) url=$1 ;; esac
+  shift
+done
+case "$url" in
+  */v1/health) [ -e "$A/down" ] && exit 7; grep -q broken "$A/bin" && exit 7; exit 0 ;;
+  https://release.test/*) f="$A/release/${url#https://release.test/}"; [ -f "$f" ] || exit 22
+    if [ -n "$out" ]; then cp "$f" "$out"; else cat "$f"; fi ;;
+  *) exit 6 ;;
+esac
+STUB
+# systemctl: a broken build migrates the database when it starts.
+cat > "$A/stub/systemctl" <<'STUB'
+#!/bin/sh
+echo "$@" >> "$A/systemctl.log"
+[ "$1" = start ] && grep -q broken "$A/bin" && echo "db migrated" > "$A/srv/climbid.db"
+exit 0
+STUB
+printf '#!/bin/sh\nexit 0\n' > "$A/stub/journalctl"
+chmod +x "$A"/stub/*
+# A build is a script whose backup-db copies the database, plus its name.
+build() {
+  printf '#!/bin/sh\n# %s\n[ "$1" = backup-db ] && cp "$2" "$3"\nexit 0\n' "$1" > "$R/climbid-engine-x86_64-linux"
+  chmod +x "$R/climbid-engine-x86_64-linux"
+  (cd "$R" && sha256sum climbid-engine-x86_64-linux > climbid-engine-x86_64-linux.sha256)
+}
+auto() {
+  PATH="$A/stub:$PATH" STAGING_RELEASE=https://release.test STAGING_BIN="$A/bin" \
+    STAGING_SRV="$A/srv" STAGING_STATE="$A/state" STAGING_HEALTH_TRIES=2 \
+    bash "$HERE/staging/box-autoupdate.sh"
+}
+build v1; cp "$R/climbid-engine-x86_64-linux" "$A/bin"
+echo "db v1" > "$A/srv/climbid.db"
+
+: > "$A/systemctl.log"
+auto >/dev/null || fail "update with nothing new failed"
+[ -s "$A/systemctl.log" ] && fail "restarted with nothing new"
+
+build v2
+auto >/dev/null || fail "a new build wasn't installed"
+grep -q v2 "$A/bin" || fail "still on the old build"
+[ "$(cat "$A/systemctl.log")" = "$(printf 'stop climbid-staging\nstart climbid-staging')" ] || fail "not stopped then started: $(cat "$A/systemctl.log")"
+[ "$(cat "$A/state/climbid.db")" = "db v1" ] || fail "database not snapshotted before the new build"
+
+echo "-- an unhealthy build is rolled back and skipped"
+build broken-v3
+if auto >/dev/null 2>&1; then fail "an unhealthy build passed"; fi
+grep -q v2 "$A/bin" || fail "the previous build wasn't put back"
+[ "$(cat "$A/srv/climbid.db")" = "db v1" ] || fail "database not put back"
+: > "$A/systemctl.log"
+auto >/dev/null 2>&1 || fail "a skipped build should be a quiet no-op"
+[ -s "$A/systemctl.log" ] && fail "retried a build that failed"
+build v4
+auto >/dev/null || fail "the build after a broken one wasn't installed"
+grep -q v4 "$A/bin" || fail "not on the newest build"
+
+echo "-- a release that can't be reached or doesn't match changes nothing"
+rm "$R/climbid-engine-x86_64-linux.sha256"
+: > "$A/systemctl.log"
+auto >/dev/null 2>&1 || fail "an unreachable release should wait for the next run"
+build v5; echo tampered >> "$R/climbid-engine-x86_64-linux"
+auto >/dev/null 2>&1 || true
+grep -q v4 "$A/bin" || fail "installed a download that didn't match its checksum"
+[ -s "$A/systemctl.log" ] && fail "restarted for a bad download"
+
 echo "all staging tests passed"
