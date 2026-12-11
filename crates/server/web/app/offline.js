@@ -259,3 +259,79 @@ async function renderOfflineCrags(box) {
     list.append(li);
   }
 }
+
+// ---- Field Mode: is the wall already covered from here? (issue 168) ----
+//
+// The crag admin points the phone at a wall and takes a photo just for this
+// check; it isn't kept or added. Identify's own answer decides, so "covered"
+// means exactly what Identify will do for a climber standing here: a match
+// with a wide spread is well covered, a match that only just verified (the
+// answer's new_view) is only just covered, a miss with references nearby is
+// not covered, and no_coverage means nothing is here yet. A downloaded crag
+// answers on the phone (offline.answer); otherwise the server does, through
+// the identify route, and keeps nothing.
+
+const coverageCheck = {
+  /** The verdict an identify answer gives: "well", "just", "not" or "none". */
+  verdict(resp) {
+    if (!resp) return null;
+    if (resp.status === "match") return resp.new_view ? "just" : "well";
+    if (resp.status === "no_coverage") return "none";
+    return "not";
+  },
+
+  /** Words for a verdict and its answer, to show the admin. */
+  words(verdict, resp) {
+    const text = {
+      well: "Well covered from here. Identify matches this view with room to spare, so another reference photo from here adds little.",
+      just: "Only just covered from here. Identify matches this view, but barely: a reference photo from here would help.",
+      not: "Not covered from here. There are reference photos nearby, but none matches this view: a reference photo from here is needed.",
+      none: "Nothing here yet. No reference photos are near this spot, so photos from here start this wall.",
+      no_signal: "No signal, and no downloaded crag covers this spot, so coverage can't be checked here. Download the crag on Coverage first.",
+      failed: "Couldn't check coverage just now. Try again in a moment.",
+    }[verdict] || "";
+    const names = resp && resp.climbs ? resp.climbs.map((c) => c.name).filter(Boolean) : [];
+    const lines = names.length ? ` Lines already here: ${names.join(", ")}.` : "";
+    const where = resp && resp.area_name ? ` (${resp.area_name})` : "";
+    const how = resp && resp.on_phone ? " Checked on your phone." : "";
+    return text + (verdict === "well" || verdict === "just" ? where : "") + lines + how;
+  },
+
+  /**
+   * Checks a photo (a Blob) taken at `at` ({lat, lng, accuracy_m}):
+   * {verdict, resp}. Reads its features on the phone when it can.
+   */
+  async run(blob, at) {
+    const bmp = await createImageBitmap(blob);
+    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    const small = await new Promise((ok) => canvas.toBlob(ok, "image/jpeg", 0.8));
+    let bytes = null;
+    if (typeof phone !== "undefined" && phone.wanted()) {
+      const f = await phone.extract(ctx.getImageData(0, 0, canvas.width, canvas.height));
+      if (f) bytes = f.bytes;
+    }
+    const local = await offline.answer(bytes, at, false);
+    if (local && local.status === "match") return { verdict: this.verdict(local), resp: local };
+    const form = new FormData();
+    if (bytes && climbid.who && climbid.who.phone_features) form.append("features", new Blob([bytes]), "features.xfd");
+    else form.append("photo", small || blob, "photo.jpg");
+    for (const k of ["lat", "lng", "accuracy_m"]) if (at[k] != null) form.append(k, String(at[k]));
+    try {
+      const resp = await climbid.call("/web/identify", { method: "POST", body: form });
+      return { verdict: this.verdict(resp), resp };
+    } catch (e) {
+      if (e.status) return { verdict: "failed", resp: null, error: e.message };
+      const held = local || (await offline.answer(bytes, at, true));
+      return held ? { verdict: this.verdict(held), resp: held } : { verdict: "no_signal", resp: null };
+    }
+  },
+};
+
+if (typeof module !== "undefined") module.exports = { coverageCheck, offlineAge, offlineNote, offlineSize }; // node unit tests

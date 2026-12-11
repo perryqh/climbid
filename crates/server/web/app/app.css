@@ -368,6 +368,7 @@ body.vf-open { overflow: hidden; }
 /* Coverage: the help-draw queue for crag admins. */
 .help-draw { margin: 14px 0; }
 .offline { margin: 14px 0; }
+.coverage-result { margin: 10px 0; padding: 10px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
 .offline-crags { list-style: none; padding: 0; margin: 8px 0; }
 .offline-crag { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .help-list { padding-left: 22px; }

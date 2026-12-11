@@ -976,6 +976,28 @@ async function check(item, input) {
 // The last check's numbers: shown nowhere, read by tests.
 let lastCheck = null;
 
+/**
+ * Checks whether the wall is already covered from where the admin stands, from
+ * a photo taken just for that: it isn't kept or added (issue 168).
+ */
+async function checkCoverage(file) {
+  const box = document.getElementById("coverage-result");
+  box.hidden = false;
+  box.dataset.verdict = "";
+  box.textContent = "Checking coverage from here…";
+  const fix = sensors.fix;
+  const at = fix ? { lat: fix.lat, lng: fix.lng, accuracy_m: fix.accuracy_m } : {};
+  let r;
+  try {
+    r = await coverageCheck.run(file, at);
+  } catch (_) {
+    r = { verdict: "failed", resp: null };
+  }
+  box.dataset.verdict = r.verdict;
+  box.textContent = coverageCheck.words(r.verdict, r.resp);
+  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 async function render(opening = false) {
   // Redrawing would close the keyboard under a note being typed.
   if (editingNote && !opening) return;
@@ -1081,6 +1103,15 @@ async function render(opening = false) {
   // The features are read with the extraction module where it's on: load it now,
   // so the first photo doesn't wait for it.
   phone.warm();
+  // Is the wall already covered from here? (offline.js, issue 168)
+  if (typeof coverageCheck !== "undefined") {
+    if (typeof offline !== "undefined") offline.load();
+    document.getElementById("coverage-camera").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      e.target.value = "";
+      if (f) await checkCoverage(f);
+    });
+  }
   for (const id of ["camera", "library"]) {
     document.getElementById(id).addEventListener("change", async (e) => {
       const f = e.target.files[0];

@@ -15,6 +15,7 @@
 <script src="/web/pretend.js" defer></script>
 <script src="/web/phone.js" defer></script>
 <script src="/web/photo-check.js" defer></script>
+<script src="/web/offline.js" defer></script>
 <script src="/web/capture.js" defer></script>
 </head>
 <body>
@@ -52,6 +53,10 @@
   <!-- A library photo was taken somewhere else, so it goes with its own EXIF location, never this phone's fix. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
   <input id="library" type="file" accept="image/jpeg,image/*" hidden>
+  <!-- Is this wall already covered from here? A photo just for the check, never kept (offline.js, issue 168). -->
+  <label class="button" for="coverage-camera">Check coverage here</label>
+  <input id="coverage-camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
+  <p id="coverage-result" class="coverage-result" role="status" hidden></p>
   <!-- After a photo: advice when it looks poor (photo-check.js). Its upload waits for an answer; a new photo keeps it. -->
   <section id="photo-warning" class="photo-warning" hidden role="alert" aria-labelledby="photo-warning-text">
     <p id="photo-warning-text"></p>
