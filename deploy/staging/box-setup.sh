@@ -15,7 +15,10 @@ install -d -o climbid-staging -g climbid-staging -m 750 \
   /srv/climbid-staging /srv/climbid-staging/photos /srv/climbid-staging/captures \
   /srv/climbid-staging/kept /srv/climbid-staging/cache
 install -d -o root -g climbid-staging -m 750 /etc/climbid-staging
-echo "WEB_ARGS=\"--google-client-id $CLIENT --web-origin https://$DOMAIN\"" > /etc/climbid-staging/web.env
+# Google sign-in needs an invite list. Staging's people come from production's
+# database (refresh.sh), so the list stays empty; it only seeds a new database.
+[ -e /etc/climbid-staging/allowed-emails ] || install -o root -g climbid-staging -m 640 /dev/null /etc/climbid-staging/allowed-emails
+echo "WEB_ARGS=\"--google-client-id $CLIENT --allowed-emails /etc/climbid-staging/allowed-emails --web-origin https://$DOMAIN\"" > /etc/climbid-staging/web.env
 chown root:climbid-staging /etc/climbid-staging/web.env
 chmod 640 /etc/climbid-staging/web.env
 install -m 644 "$DIR/climbid-staging.service" /etc/systemd/system/climbid-staging.service
