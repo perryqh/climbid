@@ -68,6 +68,7 @@ async function run() {
   });
   if (!file) {
     log("Pick a photo first.");
+    document.title = "done";
     return;
   }
   $("run").disabled = true;
