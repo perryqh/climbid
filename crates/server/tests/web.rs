@@ -343,6 +343,8 @@ async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     assert!(LINES_WASM.len() < 100_000, "{} bytes", LINES_WASM.len());
     assert!(LINES_GLUE_JS.starts_with("let climbidLinesWasm = (function(exports) {"));
     assert!(LINES_GLUE_JS.contains("exports.editable = editable;"));
+    // The share image's layout (issue 145) is in the same module.
+    assert!(LINES_GLUE_JS.contains("exports.ShareScene = ShareScene;"));
     // The loader fetches the glue and the module from where the server serves them.
     assert!(LINES_JS.contains(r#"const GLUE = "/web/lines-glue.js";"#));
     assert!(LINES_JS.contains(r#"const MODULE = "/web/lines.wasm";"#));
@@ -903,6 +905,11 @@ async fn auto_shoot_share_and_sends_are_served_and_wired_in() {
     assert!(IDENTIFY_JS.contains("slot.append(shareButton(entry))"));
     assert!(IDENTIFY_JS.contains("addSendToggles(resp,"));
     assert!(HISTORY_HTML.contains("<script src=\"/web/share.js\""));
+    // The share image's layout comes from the route-line module (issue 145).
+    assert!(SHARE_JS.contains("climbidLines.shareScene("));
+    for html in [INDEX_HTML, IDENTIFY_HTML, HISTORY_HTML] {
+        assert!(html.contains("<script src=\"/web/lines.js\" defer>"));
+    }
     assert!(HISTORY_JS.contains("shareButton(e)") && HISTORY_JS.contains("addSendToggles("));
     for src in ["/web/common.js", "/web/store.js", "/web/sends.js"] {
         assert!(

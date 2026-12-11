@@ -1,13 +1,13 @@
 [package]
 name = "climbid-engine-lines"
-description = "Route-line geometry shared by the server and the browser: projected lines to editable ones"
+description = "Route-line geometry shared by the server and the browser: projected lines to editable ones, and the share image's layout"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
 # No dependencies on purpose: this crate builds for wasm32 as it is, and the
-# browser module (crates/lines-wasm) stays a few kilobytes.
+# browser module (crates/lines-wasm) stays small (about 75 KB).
 
 [lints]
 workspace = true
