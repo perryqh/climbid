@@ -827,42 +827,6 @@ pub struct Drawable {
     pub captured_at: Option<String>,
 }
 
-impl State {
-    /// The climb lists for a photo that isn't on the desk: the climbs already on
-    /// it, then by formation, as `GET api/photos/{id}/climbs` gives them. With no
-    /// `area`, the formation nearest `gps` (within [`NEAREST_AREA_M`]) stands in.
-    pub fn climbs_for(
-        &self,
-        area: Option<&str>,
-        gps: Option<[f64; 2]>,
-        on_photo: &[String],
-    ) -> PhotoClimbs {
-        let pack = self.pack();
-        let Some(pack) = pack.as_deref() else {
-            return PhotoClimbs {
-                area_name: None,
-                tagged: vec![],
-                areas: vec![],
-            };
-        };
-        pack.photo_climbs(area, gps, on_photo)
-    }
-
-    /// Every climb and area in the pack, as `GET api/climbs/all` gives them,
-    /// for a page that searches and lists climbs in the browser. `None` with no
-    /// pack.
-    pub fn listing(&self) -> Option<AllClimbs> {
-        self.pack().as_deref().map(Pack::listing)
-    }
-
-    /// Climbs by name, as the desk's search gives them. Empty with no pack.
-    pub fn search(&self, q: &str) -> Vec<ClimbOut> {
-        self.pack()
-            .as_deref()
-            .map_or_default(|p| p.search(q, 30).into_iter().map(ClimbOut::from).collect())
-    }
-}
-
 pub use climbid_engine_topo::pack::{
     AreaClimbs, ClimbRow as ClimbOut, ListedClimb, Listing as AllClimbs, NEAREST_AREA_M,
     PhotoClimbs,
