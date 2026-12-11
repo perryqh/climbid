@@ -5,6 +5,66 @@ let climbidLinesWasm = (function(exports) {
     }
 
     /**
+     * A photo's crack and edge map, for tracing desk segments along the rock
+     * (`climbid_engine_lines::trace::EdgeMap`): `new EdgeMap(width, height, rgba)`
+     * with a canvas's pixels at working size, then `trace(...)` per segment.
+     */
+    class EdgeMap {
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            EdgeMapFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_edgemap_free(ptr, 0);
+        }
+        /**
+         * Builds the map of a `width` x `height` image from its RGBA pixels.
+         *
+         * # Errors
+         *
+         * When the image is empty or `rgba` doesn't hold `width * height * 4` bytes.
+         * @param {number} width
+         * @param {number} height
+         * @param {Uint8Array | number[]} rgba
+         */
+        constructor(width, height, rgba) {
+            const val2 = +width;
+            const val3 = +height;
+            const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.edgemap_new(val2, val3, ptr0, len0);
+            if (ret[2]) {
+                throw takeFromExternrefTable0(ret[1]);
+            }
+            this.__wbg_ptr = ret[0];
+            EdgeMapFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        }
+        /**
+         * Traces the segment from `(fx, fy)` to `(tx, ty)`, in photo fractions.
+         * Gives `[followed, x0, y0, x1, y1, ...]`: 1 when the segment follows a
+         * crack or edge (0 when it stays straight, and the points are just the
+         * two ends), then the points, ends exactly as given (after clamping to 0-1).
+         * @param {number} fx
+         * @param {number} fy
+         * @param {number} tx
+         * @param {number} ty
+         * @returns {Float64Array}
+         */
+        trace(fx, fy, tx, ty) {
+            const ret = wasm.edgemap_trace(this.__wbg_ptr, fx, fy, tx, ty);
+            var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+            return v1;
+        }
+    }
+    if (Symbol.dispose) EdgeMap.prototype[Symbol.dispose] = EdgeMap.prototype.free;
+    exports.EdgeMap = EdgeMap;
+
+    /**
      * The share image's layout (`climbid_engine_lines::share`), built a climb at
      * a time: `new ShareScene(width, height, area)`, `climb(...)` for each climb in
      * the answer's order, then `json()`.
@@ -118,6 +178,11 @@ let climbidLinesWasm = (function(exports) {
             __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
                 throw new Error(getStringFromWasm0(arg0, arg1));
             },
+            __wbindgen_generic_0000000000000001: function(arg0, arg1) {
+                // Cast intrinsic for `Ref(String) -> Externref`.
+                const ret = getStringFromWasm0(arg0, arg1);
+                return ret;
+            },
             __wbindgen_init_externref_table: function() {
                 const table = wasm.__wbindgen_externrefs;
                 table.set(0, undefined);
@@ -133,6 +198,9 @@ let climbidLinesWasm = (function(exports) {
         };
     }
 
+    const EdgeMapFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_edgemap_free(ptr, 1));
     const ShareSceneFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_sharescene_free(ptr, 1));
@@ -212,6 +280,12 @@ let climbidLinesWasm = (function(exports) {
 
         WASM_VECTOR_LEN = offset;
         return ptr;
+    }
+
+    function takeFromExternrefTable0(idx) {
+        const value = wasm.__wbindgen_externrefs.get(idx);
+        wasm.__externref_table_dealloc(idx);
+        return value;
     }
 
     let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });

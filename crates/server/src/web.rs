@@ -55,6 +55,8 @@ pub(crate) const REFERENCE_JS: &str = include_str!("../web/app/reference.js");
 pub(crate) const LINES_JS: &str = include_str!("../web/app/lines.js");
 pub(crate) const LINES_GLUE_JS: &str = include_str!("../web/app/lines-glue.js");
 pub(crate) const LINES_WASM: &[u8] = include_bytes!("../web/app/lines.wasm");
+/// The desk's Follow tool runs the route-line module here, off the page's thread (issue 165).
+pub(crate) const TRACE_WORKER_JS: &str = include_str!("../web/app/trace-worker.js");
 pub(crate) const SENDS_HTML: &str = include_str!("../web/app/sends.html");
 pub(crate) const SENDS_JS: &str = include_str!("../web/app/sends.js");
 pub(crate) const SHARE_JS: &str = include_str!("../web/app/share.js");
@@ -153,6 +155,10 @@ pub fn routes() -> Router<Arc<Server>> {
             get(|s| asset(s, "text/javascript", LINES_GLUE_JS)),
         )
         .route("/web/lines.wasm", get(lines_wasm))
+        .route(
+            "/web/trace-worker.js",
+            get(|s| asset(s, "text/javascript", TRACE_WORKER_JS)),
+        )
         .route(
             "/web/reference.js",
             get(|s| asset(s, "text/javascript", REFERENCE_JS)),

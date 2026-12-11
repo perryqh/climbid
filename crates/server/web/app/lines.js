@@ -3,7 +3,7 @@
 // The browser runs the same code the server does, compiled to a small
 // WebAssembly module (crates/lines-wasm, built into lines.wasm and
 // lines-glue.js by scripts/build_lines_wasm.sh), instead of a JavaScript copy
-// that could drift from it. The module is about 75 KB and loads only when
+// that could drift from it. The module is about 100 KB and loads only when
 // a page first needs it: pages that never touch lines don't fetch it, and it
 // never loads the extraction model.
 //

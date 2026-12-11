@@ -9,9 +9,11 @@
 //! One copy, so the two can't drift apart (issue 166).
 //!
 //! [`share`] lays out the share image (lines, badges, legend, mark) that the
-//! browser paints (issue 145).
+//! browser paints (issue 145). [`trace`] routes a desk segment along the cracks
+//! and edges between two taps (issue 165).
 
 pub mod share;
+pub mod trace;
 
 /// A point as fractions of the photo's width and height.
 pub type Pt = [f64; 2];
