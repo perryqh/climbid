@@ -35,6 +35,11 @@ enum Command {
         /// held-out test photos, against the test lines a person drew.
         #[arg(long)]
         gold: bool,
+        /// Use only lines a person drew, on both photos of every pair: leaves out
+        /// lines that were carried, pre-filled as guesses, or confirmed as guessed,
+        /// which would agree with a carry by construction.
+        #[arg(long)]
+        hand_only: bool,
     },
     /// Identify the wall in a photo: match it against the annotated reference photos taken
     /// nearby and draw their route lines onto it. Writes identify.json and overlay.jpg.
@@ -99,10 +104,17 @@ fn main() -> anyhow::Result<()> {
             annotations,
             out,
             gold,
+            hand_only,
         } => {
             let params = climbid_engine_matcher::transfer::Params::default();
-            let report =
-                climbid_engine_matcher::eval::run(&photos, &annotations, &out, &params, gold)?;
+            let report = climbid_engine_matcher::eval::run(
+                &photos,
+                &annotations,
+                &out,
+                &params,
+                gold,
+                hand_only,
+            )?;
             print!(
                 "{}",
                 climbid_engine_matcher::eval::markdown(&report)
