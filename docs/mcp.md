@@ -73,7 +73,7 @@ Remove the file and restart to turn it off. `--mcp` needs Google sign-in (`--goo
 Each request sends a session token as `Authorization: Bearer <token>`. Make one on the server for an invited crag admin or super admin:
 
 ```sh
-climbid-engine sessions new you@example.com --db /srv/climbid-engine/climbid.db
+climbid-engine sessions --db /srv/climbid-engine/climbid.db new you@example.com
 ```
 
 It prints the token once (only its hash is kept). It is a session like a web sign-in: the same role, read fresh on every request, the same idle and age limits (90 days), and `sessions revoke <email>` ends it. Then:
