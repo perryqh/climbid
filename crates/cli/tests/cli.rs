@@ -218,3 +218,37 @@ fn mcp_reads_the_data_folders_layout_and_writes_stay_off_by_default() {
     assert!(c.allow_writes);
     assert_eq!(c.radius_m, 80.0);
 }
+
+/// The arguments the production unit starts the server with, without the
+/// environment-filled ones (`$SIGN_IN_ARGS` and the like).
+fn unit_args(unit: &str) -> Vec<String> {
+    let start = unit.find("ExecStart=").expect("ExecStart");
+    let mut line = String::new();
+    for l in unit[start + "ExecStart=".len()..].lines() {
+        let l = l.trim();
+        line.push(' ');
+        line.push_str(l.trim_end_matches('\\'));
+        if !l.ends_with('\\') {
+            break;
+        }
+    }
+    line.split_whitespace()
+        .skip(1) // the binary
+        .filter(|a| !a.starts_with('$'))
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn the_production_unit_parses_and_extracts_on_the_phone_for_super_admins() {
+    let unit = include_str!("../../../deploy/climbid-engine.service");
+    let args = unit_args(unit);
+    assert_eq!(args[0], "serve");
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Command::Serve(a) = parse(&refs).unwrap().command else {
+        panic!("not serve");
+    };
+    // Issue 151: super admins first, then everyone once timed on other phones.
+    assert_eq!(a.phone_features, PhoneFeatures::SuperAdmins);
+    assert_eq!(a.max_inflight, 1);
+}
