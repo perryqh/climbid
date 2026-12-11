@@ -263,6 +263,7 @@ jobs:
         env:
           CLIMBID_BROWSER: webkit
         run: |
+          node crates/server/web/tests/idb_probe.cjs || true
           node crates/server/web/tests/lines_module.cjs
           node crates/server/web/tests/identify_phone.cjs
           node crates/server/web/tests/desk_carry.cjs
