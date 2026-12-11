@@ -329,6 +329,17 @@ static LANDING_SIGNED_IN: std::sync::LazyLock<String> =
 /// visitor whose cookie holds a live session sees "Open `ClimbID`" where the
 /// Sign in buttons are. Decided here, from the cookie, so the page's script
 /// never asks the server who is visiting.
+/// The landing page as a staging copy serves it: `class="staging"` on `<html>`
+/// (landing.css shows a Staging badge by the logo) and "Staging · " in the title.
+fn mark_staging(html: &str) -> String {
+    html.replacen(
+        "<html lang=\"en\">",
+        "<html lang=\"en\" class=\"staging\">",
+        1,
+    )
+    .replacen("<title>", "<title>Staging · ", 1)
+}
+
 async fn landing(State(st): State<Arc<Server>>, headers: HeaderMap) -> Response {
     if web(&st).is_none() {
         return not_found();
@@ -343,11 +354,14 @@ async fn landing(State(st): State<Arc<Server>>, headers: HeaderMap) -> Response 
     } else {
         LANDING_HTML
     };
-    let mut r = with_headers(
-        html.to_owned().into_response(),
-        "text/html; charset=utf-8",
-        true,
-    );
+    // A staging copy says so here too (common.js does it on the app's pages).
+    // Marked by the server, so the landing page still makes no requests.
+    let html = if st.staging {
+        mark_staging(html)
+    } else {
+        html.to_owned()
+    };
+    let mut r = with_headers(html.into_response(), "text/html; charset=utf-8", true);
     // The page depends on the cookie: no shared cache may hand one visitor's
     // copy to another.
     let h = r.headers_mut();

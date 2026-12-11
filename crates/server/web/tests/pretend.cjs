@@ -18,9 +18,6 @@ const APP = path.join(__dirname, '..', 'app');
 const ORIGIN = 'http://climbid.test';
 
 const FILES = {
-  '/': ['landing.html', 'text/html'],
-  '/web/landing.css': ['landing.css', 'text/css'],
-  '/web/landing.js': ['landing.js', 'text/javascript'],
   '/identify': ['identify.html', 'text/html'],
   '/capture': ['capture.html', 'text/html'],
   '/web/app.css': ['app.css', 'text/css'],
@@ -190,23 +187,6 @@ async function fieldModeOnStagingFilesPhotosAtTheWall(browser) {
   await context.close();
 }
 
-async function theLandingPageSaysStagingToo(browser) {
-  for (const staging of [true, false]) {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const page = await context.newPage();
-    await fakeServer(page, { role: 'regular', staging });
-    await page.goto(`${ORIGIN}/`);
-    if (staging) {
-      await page.waitForSelector('header .staging-badge');
-      assert.match(await page.title(), /^Staging · /);
-    } else {
-      await page.waitForTimeout(500);
-      assert.equal(await page.$('.staging-badge'), null, 'no badge on the real server');
-    }
-    await context.close();
-  }
-}
-
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -214,7 +194,6 @@ async function theLandingPageSaysStagingToo(browser) {
     await othersGetNoSwitchOnTheRealServer(browser);
     await fieldModeOnTheRealServerIgnoresAPretendWall(browser);
     await fieldModeOnStagingFilesPhotosAtTheWall(browser);
-    await theLandingPageSaysStagingToo(browser);
     console.log('pretend: ok');
   } finally {
     await browser.close();

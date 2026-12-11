@@ -1095,5 +1095,5 @@ footer strong { color: var(--ink); font-weight: 650; }
   .phone { box-shadow: var(--shadow), 0 0 0 1px var(--line); }
 }
 
-/* A staging copy (landing.js). */
-.staging-badge { margin-left: 8px; padding: 0 8px; border-radius: 999px; background: #c24e2f; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; }
+/* A staging copy: the server marks <html class="staging">. */
+.staging header .logo::after { content: "Staging"; margin-left: 8px; padding: 0 8px; border-radius: 999px; background: #c24e2f; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; }

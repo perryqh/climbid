@@ -37,19 +37,3 @@
     }
   }, { threshold: [0, 0.35] }).observe(body.querySelector(".phone") || body);
 })();
-
-// A staging copy says so here too (common.js does it on the app's pages), so
-// it's never taken for the real ClimbID.
-(async function () {
-  let staging = false;
-  try {
-    const r = await fetch("/web/config", { credentials: "same-origin" });
-    staging = r.ok && !!(await r.json()).staging;
-  } catch (_) { return; }
-  if (!staging) return;
-  if (!document.title.startsWith("Staging")) document.title = `Staging · ${document.title}`;
-  const logo = document.querySelector("header .logo");
-  if (logo && !logo.querySelector(".staging-badge")) {
-    logo.append(Object.assign(document.createElement("span"), { className: "staging-badge", textContent: "Staging" }));
-  }
-})();
