@@ -13,13 +13,15 @@
 <script src="/web/common.js" defer></script>
 <script src="/web/sensors.js" defer></script>
 <script src="/web/pretend.js" defer></script>
+<script src="/web/phone.js" defer></script>
+<script src="/web/photo-check.js" defer></script>
 <script src="/web/capture.js" defer></script>
 </head>
 <body>
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
   <h1>Add reference photos</h1>
-  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back. Add a note or a voice clip to any photo, to tell which rock it is at the desk. After a photo, tap where each climb starts while you can see it; the desk draws up from there.</p>
+  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back. Add a note or a voice clip to any photo, to tell which rock it is at the desk. Each photo is checked as it's taken, and a blurry one, or one with little rock in it, gets a warning while you can still retake it. After a photo, tap where each climb starts while you can see it; the desk draws up from there.</p>
   <p id="my-crags" class="muted" hidden></p>
 
   <fieldset class="field">
@@ -50,6 +52,14 @@
   <!-- A library photo was taken somewhere else, so it goes with its own EXIF location, never this phone's fix. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
   <input id="library" type="file" accept="image/jpeg,image/*" hidden>
+  <!-- After a photo: advice when it looks poor (photo-check.js). Its upload waits for an answer; a new photo keeps it. -->
+  <section id="photo-warning" class="photo-warning" hidden role="alert" aria-labelledby="photo-warning-text">
+    <p id="photo-warning-text"></p>
+    <div class="starts-buttons">
+      <button type="button" id="photo-retake" class="primary">Retake</button>
+      <button type="button" id="photo-keep">Keep it</button>
+    </div>
+  </section>
   <section id="starts" class="starts" hidden aria-labelledby="starts-ask">
     <p id="starts-ask" class="starts-ask" role="status"></p>
     <div class="starts-photo"><img id="starts-img" alt="The photo just taken: tap where the climb starts"><div id="starts-dots"></div></div>

@@ -51,6 +51,8 @@ async fn every_web_route_is_404_when_the_web_app_is_off() {
         "/web/sensors.js",
         "/web/pretend.js",
         "/web/extract-worker.js",
+        "/web/phone.js",
+        "/web/photo-check.js",
         "/sw.js",
         "/manifest.webmanifest",
         "/web/icon-192.png",
@@ -165,7 +167,7 @@ async fn the_service_worker_keeps_the_pages_and_nothing_private_or_written() {
     }
     // The worker that reads features on the phone too: a photo taken with no
     // signal can still be read, and its features wait for signal.
-    assert!(IDENTIFY_JS.contains(r#"new Worker("/web/extract-worker.js")"#));
+    assert!(PHONE_JS.contains(r#"new Worker("/web/extract-worker.js")"#));
     assert!(shell.iter().any(|p| p == "/web/extract-worker.js"));
     // Every file the pages load is kept, and every kept path exists.
     for html in [
@@ -309,6 +311,8 @@ async fn assets_have_their_types() {
         ("/web/identify.js", "text/javascript"),
         ("/web/reference.js", "text/javascript"),
         ("/web/extract-worker.js", "text/javascript"),
+        ("/web/phone.js", "text/javascript"),
+        ("/web/photo-check.js", "text/javascript"),
         ("/sw.js", "text/javascript"),
         ("/manifest.webmanifest", "application/manifest+json"),
         ("/web/icon-192.png", "image/png"),

@@ -26,6 +26,8 @@ const FILES = {
   '/web/autoshoot.js': ['autoshoot.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
   '/web/pretend.js': ['pretend.js', 'text/javascript'],
+  '/web/phone.js': ['phone.js', 'text/javascript'],
+  '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/capture.js': ['capture.js', 'text/javascript'],
 };
@@ -133,10 +135,11 @@ function exifApp1([lat, lng], littleEndian) {
   return Buffer.concat([head, body]);
 }
 
-/** A small JPEG with EXIF GPS if given. */
+/** A small textured JPEG with EXIF GPS if given. */
 function photo(gps, lastModified) {
   // SOI, then (optionally) the EXIF segment, then a tiny JPEG's remaining bytes.
-  const tiny = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==', 'base64');
+  // 32 x 32 noise: enough texture that Field Mode's photo check lets it go as is.
+  const tiny = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCGxgkmSJp555naJQJcOBCQGPlkt94hmXGcEMo27iprQn+zfb2svIL3Us6rhAqyxKwBX5ycZwhzuzk55INRRRwmMTz/AGZiZIgfLhVo2RW5iUM3K42HAAIwM5amBGtlk+0qFW3hG8CJYyFKOxQoBtB3HOOnG7kDkAbO1tfzvFfXaylFCo5LgSfKqTBe28sOvIIKgDljUV5LLBB/Z0aK7JOYmMnlxxtwM7QpyFx3xlemc4CzoslvqV3PLJPIFjOxLdgWiXeA6EdcjaAG4ACKeQWAS5i8y3htgyQ3KSlpmSJXaSRFUB8AknvwBg5OQvGQBzray4CBoJYofPdm3EW0aMG2gdgchRwVymQvIqC3REjtLR4njmCq88vmOHEgU7ed/UFSAB94ofu7Rh91/aETXMN4xmt5EJUtZHDBvnbZuKqPVjuHT5QNnEu24S7t47y6ighgeONp5VWNtqLuEirgEZZz1GF77j0AMkSrDrHlWsVtsukAZBcbV2sxbaS33SvAIbPUjBDAC9FcKsJjhvPLQKqSQxKUQZY7CuVMiAhmy3YkDJ4FV51j+0NeyTxWy+RI1vDMN7ywvksT8wB4c7QCQxGDzuJmmunXU7iaQKkgDb/JLnzMZXjt5hVQck4PHygqQQD/2Q==', 'base64');
   const buf = gps ? Buffer.concat([tiny.subarray(0, 2), exifApp1(gps, true), tiny.subarray(2)]) : tiny;
   return { name: 'old.jpg', mimeType: 'image/jpeg', buffer: buf, lastModified };
 }
