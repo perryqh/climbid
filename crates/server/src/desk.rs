@@ -1406,6 +1406,13 @@ impl State {
         pack.photo_climbs(area, gps, on_photo)
     }
 
+    /// Every climb and area in the pack, as `GET api/climbs/all` gives them,
+    /// for a page that searches and lists climbs in the browser. `None` with no
+    /// pack.
+    pub fn listing(&self) -> Option<AllClimbs> {
+        self.pack().as_deref().map(Pack::listing)
+    }
+
     /// Climbs by name, as the desk's search gives them. Empty with no pack.
     pub fn search(&self, q: &str) -> Vec<ClimbOut> {
         self.pack()

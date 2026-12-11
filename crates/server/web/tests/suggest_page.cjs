@@ -31,7 +31,7 @@ const RESP = {
 };
 
 async function fakeServer(page, editor) {
-  const s = { posts: [], near: [] };
+  const s = { posts: [], near: [], searches: [], listing: null, down: false };
   await page.route(`${ORIGIN}/**`, async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -56,6 +56,12 @@ async function fakeServer(page, editor) {
     }
     if (p === '/suggest/desk.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
     if (p === '/web/me') return json({ email: 'friend@example.com', role: editor ? 'crag_admin' : 'regular', editor });
+    if (s.down && p.startsWith('/suggest/api/')) return route.abort('internetdisconnected');
+    if (p === '/suggest/api/climbs/all') {
+      s.listed = (s.listed || 0) + 1;
+      // A server with no climb data answers an empty list.
+      return json(s.listing || { climbs: [], areas: [] });
+    }
     if (p === '/suggest/api/near') {
       s.near.push(Object.fromEntries(url.searchParams));
       return json({
@@ -64,7 +70,7 @@ async function fakeServer(page, editor) {
         areas: [],
       });
     }
-    if (p === '/suggest/api/climbs') return json([]);
+    if (p === '/suggest/api/climbs') { s.searches.push(url.searchParams.get('q')); return json([]); }
     if (p === '/web/suggestions' && req.method() === 'POST') {
       s.posts.push(req.postDataBuffer().toString('latin1'));
       return json({ id: 'web_1_x', state: editor ? 'applied' : 'pending', issues: [] }, 201);
@@ -185,6 +191,82 @@ async function run(browser, editor) {
   await page.close();
 }
 
+// The climb list a pack gives (/suggest/api/climbs/all): the photo's wall with
+// a climb not on the photo, a wall next to it, and one far away.
+const PARK = 'a0000000-0000-4000-8000-000000000001';
+const OAK = 'a0000000-0000-4000-8000-000000000002';
+const FAR = 'a0000000-0000-4000-8000-000000000003';
+const LISTING = {
+  climbs: [
+    { uuid: 'c-left', name: 'Left Crack', grade: '5.6', left_right_index: 0, area_uuid: RESP.area_uuid },
+    { uuid: 'c-middle', name: 'Middle Way', grade: '5.8', left_right_index: 1, area_uuid: RESP.area_uuid },
+    { uuid: 'c-right', name: 'Right Face', grade: '5.9', left_right_index: 2, area_uuid: RESP.area_uuid },
+    { uuid: 'c-oak', name: 'Oak Arete', grade: '5.7', left_right_index: 0, area_uuid: OAK },
+    { uuid: 'c-far', name: 'Far Off Crack', grade: '5.10a', left_right_index: 0, area_uuid: FAR },
+  ],
+  areas: [
+    { uuid: PARK, name: 'Test Park', parent_uuid: null, lat: 43.41, lng: -89.71 },
+    { uuid: RESP.area_uuid, name: 'Pine Wall', parent_uuid: PARK, lat: 43.4101, lng: -89.7101 },
+    { uuid: OAK, name: 'Oak Wall', parent_uuid: PARK, lat: 43.4106, lng: -89.7104 },
+    { uuid: FAR, name: 'Far Wall', parent_uuid: PARK, lat: 44.5, lng: -90.5 },
+  ],
+};
+
+/**
+ * With the climb list from the server, the page offers climbs and searches
+ * them in this browser (the server's Rust catalogue in lines.wasm): no call to
+ * the server's near or search routes, and search still answers with no signal.
+ */
+async function runWithCatalog(browser) {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const s = await fakeServer(page, false);
+  s.listing = LISTING;
+  await seedHistory(page);
+  await page.goto(`${ORIGIN}/suggest/?h=e1`);
+  await page.waitForFunction(() => document.querySelectorAll('#lines li').length > 0);
+  assert.equal(s.listed, 1);
+  assert.deepEqual(s.near, [], 'nearby climbs came from the catalogue here');
+  const offered = await page.evaluate(() => climbs);
+  assert.equal(offered.area_name, 'Pine Wall');
+  assert.deepEqual(offered.tagged.map((c) => c.name), ['Left Crack', 'Right Face']);
+  const groups = offered.areas.map((a) => [a.name, a.reason, a.climbs.map((c) => c.name)]);
+  assert.deepEqual(groups[0], ['Pine Wall', 'photo', ['Middle Way']]);
+  assert.ok(groups.some(([n, r, cs]) => n === 'Oak Wall' && r === 'nearby' && cs[0] === 'Oak Arete'), JSON.stringify(groups));
+  // Nearest first, as the server lists them.
+  const names = groups.map(([n]) => n);
+  assert.ok(names.indexOf('Oak Wall') < names.indexOf('Far Wall') || !names.includes('Far Wall'), JSON.stringify(names));
+  // The offered climbs show on the page, ready to pick.
+  assert.match(await page.locator('aside').textContent(), /Middle Way/);
+
+  // Signal gone: search still answers, from the catalogue.
+  s.down = true;
+  await page.fill('#search', 'crack');
+  await page.waitForFunction(() => document.querySelectorAll('#search-results li').length === 2);
+  const found = await page.locator('#search-results li').allTextContents();
+  assert.match(found[0], /Far Off Crack/);
+  assert.match(found[1], /Left Crack/);
+  assert.deepEqual(s.searches, [], 'search never asked the server');
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+/** A server with no climb data: the page asks the server's routes, as before. */
+async function runWithoutCatalog(browser) {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const s = await fakeServer(page, false);
+  await seedHistory(page);
+  await page.goto(`${ORIGIN}/suggest/?h=e1`);
+  await page.waitForFunction(() => document.querySelectorAll('#lines li').length > 0);
+  assert.equal(s.listed, 1);
+  assert.equal(s.near.length, 1);
+  await page.fill('#search', 'crack');
+  await page.waitForTimeout(400);
+  assert.deepEqual(s.searches, ['crack']);
+  await page.close();
+}
+
 /** With no signal for the route-line module, the editor still opens, to draw from scratch. */
 async function runWithoutModule(browser) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
@@ -208,6 +290,8 @@ async function runWithoutModule(browser) {
     await run(browser, false);
     await run(browser, true);
     await runWithoutModule(browser);
+    await runWithCatalog(browser);
+    await runWithoutCatalog(browser);
     console.log('suggest page: ok');
   } finally {
     await browser.close();

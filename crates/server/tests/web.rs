@@ -189,9 +189,27 @@ async fn the_service_worker_keeps_the_pages_and_nothing_private_or_written() {
         let (s, _, _) = send(&app, get(path, None)).await;
         assert_eq!(s, StatusCode::OK, "{path}");
     }
-    // Answers kept: who is signed in and the climb list. Never photos, the
+    // The suggest page, kept only for a signed-in browser: fetched without
+    // following the sign-in redirect, and never a redirected page.
+    assert_eq!(
+        sw_list("SIGNED_IN"),
+        ["/suggest/", "/suggest/desk.js", "/suggest/desk.css"]
+    );
+    assert!(SW_JS.contains(r#"redirect: "manual""#));
+    assert!(SW_JS.contains("res.ok && !res.redirected"));
+    // Answers kept: who is signed in and the climb lists. Never photos, the
     // identify API, uploads or the desk's photos.
-    assert_eq!(sw_list("DATA"), ["/web/me", "/desk/api/climbs/all"]);
+    assert_eq!(
+        sw_list("DATA"),
+        ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"]
+    );
+    // Each one is forgotten on sign-out (store.js).
+    for path in sw_list("DATA") {
+        assert!(
+            STORE_JS.contains(&format!("\"{path}\"")),
+            "not cleared on sign-out: {path}"
+        );
+    }
     assert!(SW_JS.contains(r#"if (req.method !== "GET") return;"#));
     // The one write: capture photos the page queued, sent from the
     // Background Sync handler at the end, never cached.
@@ -3281,6 +3299,57 @@ async fn the_suggest_page_is_the_desk_cut_down_for_anyone_signed_in() {
     // ...but not the desk's own.
     let (s, _, _) = send(&d.app, get("/desk/api/photos", Some(&friend))).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _, _) = send(&d.app, get("/desk/api/climbs/all", Some(&friend))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_suggest_page_gets_the_whole_climb_list_for_searching_offline() {
+    let (d, _) = suggest_server_full(true, &[("wall", 7)], true);
+    let friend = signed_in(&d.app, FRIEND).await;
+    let perry = signed_in(&d.app, PERRY).await;
+    // Signed out: refused, like the page's other climb lists.
+    let (s, _, _) = send(&d.app, get("/suggest/api/climbs/all", None)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // A regular climber gets the same listing the desk gives editors, so the
+    // page's Rust catalogue answers as the server's routes do.
+    let (s, h, mine) = send(&d.app, get("/suggest/api/climbs/all", Some(&friend))).await;
+    assert_eq!(s, StatusCode::OK, "{mine}");
+    assert_eq!(h[header::CACHE_CONTROL], "no-store");
+    let (s, _, desk) = send(&d.app, get("/desk/api/climbs/all", Some(&perry))).await;
+    assert_eq!(s, StatusCode::OK, "{desk}");
+    assert_eq!(json(&mine), json(&desk));
+    let listing = json(&mine);
+    let climbs = listing["climbs"].as_array().unwrap();
+    assert!(climbs.iter().any(
+        |c| c["uuid"] == climbid_engine_topo::pack::testing::PEDESTAL_CLIMB
+            && c["area_uuid"].is_string()
+    ));
+    assert!(listing["areas"].as_array().is_some_and(|a| a.len() > 1));
+    // Only what the pack holds: names, grades and places, nothing about photos.
+    let keys: std::collections::BTreeSet<&str> = climbs
+        .iter()
+        .flat_map(|c| c.as_object().unwrap().keys().map(String::as_str))
+        .collect();
+    assert_eq!(
+        keys,
+        ["area_uuid", "grade", "left_right_index", "name", "uuid"].into()
+    );
+}
+
+#[tokio::test]
+async fn the_suggest_climb_list_is_empty_with_no_pack_and_absent_without_suggestions() {
+    // No pack: an empty listing, and the page asks the server's routes instead.
+    let (d, _) = suggest_server(true);
+    let friend = signed_in(&d.app, FRIEND).await;
+    let (s, _, body) = send(&d.app, get("/suggest/api/climbs/all", Some(&friend))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(json(&body), serde_json::json!({"climbs": [], "areas": []}));
+    // A server without suggestions has no suggest page, nor its climb list.
+    let d = desk_server(true);
+    let friend = signed_in(&d.app, FRIEND).await;
+    let (s, _, _) = send(&d.app, get("/suggest/api/climbs/all", Some(&friend))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 /// Rebuilds `d` around the same folders with `storage`'s free-space floor.

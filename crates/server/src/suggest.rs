@@ -25,6 +25,11 @@
 //!   from the phone's identify history, so nothing is uploaded until Send.
 //! - `GET /suggest/api/climbs?q=` and `GET /suggest/api/near?area=&lat=&lng=&on=`
 //!   (anyone signed in): the climb lists the editor offers.
+//! - `GET /suggest/api/climbs/all` (anyone signed in): every climb and area in
+//!   the pack (names, grades, places; what an offline crag bundle carries too),
+//!   so the page searches and lists climbs in the browser with the server's
+//!   own Rust code and works with no signal. Empty with no pack; the page then
+//!   asks the two routes above.
 //! - `POST /web/suggestions` (anyone signed in): photo, lines and consent.
 //! - `GET /web/suggestions` (editors): pending ones; `?all=true` adds decided ones.
 //! - `GET /web/suggestions/{id}/photo` (editors): a pending suggestion's photo.
@@ -93,6 +98,7 @@ pub fn routes() -> Router<Arc<Server>> {
         )
         .route("/suggest/api/climbs", get(search_climbs))
         .route("/suggest/api/near", get(near_climbs))
+        .route("/suggest/api/climbs/all", get(all_climbs))
         .route("/web/suggestions", post(create).get(list))
         .route("/web/suggestions/{id}/photo", get(photo))
         .route("/web/suggestions/{id}/approve", post(approve))
@@ -146,6 +152,21 @@ async fn search_climbs(
     web_user(&st, &headers, false)?;
     let desk = st.desk.as_ref().expect("store() checked");
     Ok(no_store(Json(desk.search(&q.q)).into_response()))
+}
+
+async fn all_climbs(
+    State(st): State<Arc<Server>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if store(&st).is_none() {
+        return Ok(not_found());
+    }
+    web_user(&st, &headers, false)?;
+    let desk = st.desk.as_ref().expect("store() checked");
+    let listing = desk.listing().unwrap_or_default();
+    // The service worker keeps a copy for this browser (sw.js DATA); the
+    // browser's own HTTP cache doesn't, since it outlives sign-out.
+    Ok(no_store(Json(listing).into_response()))
 }
 
 #[derive(Deserialize)]

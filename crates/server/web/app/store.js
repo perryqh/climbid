@@ -152,7 +152,7 @@ async function addSendToggles(resp, list) {
 }
 
 /** Answers the service worker keeps for offline use that belong to whoever is signed in. */
-const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all"];
+const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];
 
 /**
  * Forgets everything this phone keeps for the signed-in climber: the identify
