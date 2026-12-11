@@ -1,7 +1,9 @@
 // Browser tests for carrying lines from another photo by matching spots: the
 // dialog takes taps in pairs (left photo, then this one), sends them once there
-// are four, and reopens the photo with the guessed lines. The server is faked
-// with Playwright routes, so this needs only crates/server/web.
+// are four, and reopens the photo with the guessed lines. Once the spots are
+// enough, the dialog shows where the lines will land, worked out in the browser
+// by the server's own carry code (the checked-in lines.wasm, issue 184). The
+// server is faked with Playwright routes, so this needs only crates/server/web.
 //
 //   node crates/server/web/tests/desk_carry.cjs
 //
@@ -15,13 +17,14 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const WEB = path.join(__dirname, '..');
+const APP = path.join(WEB, 'app');
 const W = 400, H = 300;
 // A picture big enough to tap on.
 const IMAGE = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="${W}" height="${H}" fill="#776"/></svg>`;
 
 const line = (uuid, name) => ({ climb_uuid: uuid, climb_name: name, points: [[0.2, 0.9], [0.3, 0.1]] });
 
-async function fakeServer(page) {
+async function fakeServer(page, opts = {}) {
   const s = {
     photos: [
       { id: 'steep', rel: 'steep.jpg', area: { uuid: 'a', name: 'Pine Wall' }, name: 'Steep shot', status: 'none', lines: 0 },
@@ -43,6 +46,11 @@ async function fakeServer(page) {
     if (p === '/') return file('index.html', 'text/html');
     if (p === '/desk.js') return file('desk.js', 'text/javascript');
     if (p === '/desk.css') return file('desk.css', 'text/css');
+    const mod = { '/lines.js': ['lines.js', 'text/javascript'], '/lines-glue.js': ['lines-glue.js', 'text/javascript'], '/lines.wasm': ['lines.wasm', 'application/wasm'] }[p];
+    if (mod) {
+      if (opts.noModule && p !== '/lines.js') return route.fulfill({ status: 404, body: 'gone' });
+      return route.fulfill({ contentType: mod[1], body: fs.readFileSync(path.join(APP, mod[0])) });
+    }
     if (p === '/api/photos') return json(s.photos);
     if (p === '/api/trash') return json([]);
     if (p === '/api/areas') return json([]);
@@ -72,13 +80,13 @@ async function fakeServer(page) {
   return s;
 }
 
-async function open(browser) {
+async function open(browser, opts = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => d.dismiss());
-  const server = await fakeServer(page);
+  const server = await fakeServer(page, opts);
   await page.goto('http://desk.test/');
   await page.click('nav#photos .photo >> text=Steep shot');
   await page.waitForFunction(() => document.querySelector('#lines li')?.textContent.includes('Old line'));
@@ -107,6 +115,10 @@ async function openDialog(page) {
 }
 
 const status = (page) => page.textContent('#carry-status');
+// The preview's lines on one side of the dialog, as [[x, y], ...] per line.
+const drawn = (page, side, cls) => page.$$eval(`#carry-${side} svg.${cls} polyline`,
+  (ls) => ls.map((l) => l.getAttribute('points').split(' ').map((q) => q.split(',').map(Number))));
+const ready = (page) => page.waitForFunction(() => carry && carry.rust);
 const close = (a, b) => Math.abs(a - b) < 0.02;
 
 const tests = {
@@ -182,6 +194,103 @@ const tests = {
     await page.waitForSelector('#carry', { state: 'hidden' });
     assert.deepEqual(errors, []);
     await ctx.close();
+  },
+
+  async 'the lines show where they will land before anything is sent'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    await openDialog(page);
+    await ready(page);
+    // The source photo's two lines are drawn on the left, nothing on the right yet.
+    const src = await drawn(page, 'src', 'carry-lines');
+    assert.equal(src.length, 2);
+    assert.deepEqual(src[0], [[0.2, 0.9], [0.3, 0.1]]);
+    assert.equal((await drawn(page, 'dst', 'carry-preview')).length, 0);
+
+    // Spots that halve the picture and move it right and down: each line lands
+    // halved and moved the same way, before any request goes out.
+    await pickAll(page, SPOTS.slice(0, 3));
+    assert.equal((await drawn(page, 'dst', 'carry-preview')).length, 0, 'three spots show nothing');
+    await pickAll(page, SPOTS.slice(3));
+    const out = await drawn(page, 'dst', 'carry-preview');
+    assert.equal(out.length, 2);
+    for (const l of out) {
+      assert.ok(l.length >= 2);
+      const [x0, y0] = l[0], [x1, y1] = l[l.length - 1];
+      assert.ok(close(x0, 0.25 + 0.2 / 2) && close(y0, 0.2 + 0.9 / 2), JSON.stringify(l[0]));
+      assert.ok(close(x1, 0.25 + 0.3 / 2) && close(y1, 0.2 + 0.1 / 2), JSON.stringify(l[l.length - 1]));
+    }
+    assert.match(await status(page), /^4 spots\. 2 of 2 lines land on this photo \(shown on the right\)/);
+    assert.equal(await page.isDisabled('#carry-go'), false);
+    // A waiting spot hides the preview until it has its pair.
+    await tap(page, 'src', 0.5, 0.5);
+    assert.equal((await drawn(page, 'dst', 'carry-preview')).length, 0);
+    await page.click('#carry-undo');
+    assert.equal((await drawn(page, 'dst', 'carry-preview')).length, 2);
+    assert.deepEqual(server.carries, [], 'the preview sends nothing');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'spots the server would refuse are refused here first'(browser) {
+    const { ctx, page, server, errors } = await open(browser);
+    await openDialog(page);
+    await ready(page);
+    // Four spots nearly in a line: the server's own check says no, Go stays off.
+    await pickAll(page, [[0.1, 0.1], [0.3, 0.31], [0.5, 0.5], [0.7, 0.71]]);
+    assert.match(await status(page), /^These spots won't carry: .+\. Undo a spot and try again\.$/);
+    assert.equal(await page.getAttribute('#carry-status', 'class'), 'bad');
+    assert.equal(await page.isDisabled('#carry-go'), true);
+    assert.equal((await drawn(page, 'dst', 'carry-preview')).length, 0);
+    // Undo and spread the spots: the preview comes back and Go turns on.
+    for (let i = 0; i < 2; i++) await page.click('#carry-undo');
+    await pickAll(page, [[0.9, 0.15], [0.15, 0.85]]);
+    assert.match(await status(page), /^4 spots\. 2 of 2 lines land/);
+    assert.equal(await page.isDisabled('#carry-go'), false);
+    assert.deepEqual(server.carries, []);
+
+    // A line that would land off this photo is counted out.
+    await page.selectOption('#carry-from', 'far');
+    await ready(page);
+    await page.waitForFunction(() => carry.from === 'far' && carry.srcLines.length === 1);
+    // Spots close together on the left, spread out on the right: everything is
+    // blown up 2.5 times about the middle, so the line near the left edge lands
+    // off this photo.
+    for (const [x, y] of [[0.35, 0.35], [0.65, 0.37], [0.63, 0.65], [0.37, 0.63]]) {
+      await tap(page, 'src', x, y);
+      await tap(page, 'dst', 0.5 + (x - 0.5) * 2.5, 0.5 + (y - 0.5) * 2.5);
+    }
+    assert.match(await status(page), /^4 spots\. 0 of 1 line land on this photo/);
+    assert.equal((await drawn(page, 'dst', 'carry-preview')).length, 0);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'the limits match the server and it works without the module'(browser) {
+    const { ctx, page, errors } = await open(browser);
+    await openDialog(page);
+    await ready(page);
+    assert.deepEqual(await page.evaluate(() => [MIN_PICKS, MAX_PICKS]),
+      await page.evaluate(() => [climbidLinesWasm.carry_min_picks(), climbidLinesWasm.carry_max_picks()]));
+    // Switching photos frees the old module object and loads the new lines.
+    await page.selectOption('#carry-from', 'far');
+    await page.waitForFunction(() => carry.from === 'far' && carry.srcLines.length === 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => carry), null);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+
+    // No module: the dialog works as before, with no preview.
+    const b = await open(browser, { noModule: true });
+    await openDialog(b.page);
+    await pickAll(b.page);
+    assert.match(await status(b.page), /^4 spots\. Add more for a better fit/);
+    assert.equal(await b.page.isDisabled('#carry-go'), false);
+    assert.equal(await b.page.$$eval('#carry-dst svg.carry-preview polyline', (xs) => xs.length), 0);
+    await b.page.click('#carry-go');
+    await b.page.waitForSelector('#carry', { state: 'hidden' });
+    assert.equal(b.server.carries.length, 1);
+    assert.deepEqual(b.errors, []);
+    await b.ctx.close();
   },
 
   async 'not while the photo has unsaved changes'(browser) {

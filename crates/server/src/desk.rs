@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use climbid_engine_store::accounts::Crags;
 use climbid_engine_topo::folder::{self, Folder, PhotoEntry};
 use climbid_engine_topo::format::Sidecar;
-use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
+use climbid_engine_topo::pack::{Climb, Pack};
 use climbid_engine_topo::photo::PhotoFacts;
 use climbid_engine_topo::store::{
     Alias, CLIENT_LINE_METHODS, Check, Note, Origin, Store, Trashed, VoiceInfo, line_hash,
@@ -319,7 +319,7 @@ impl State {
             .iter()
             .find_map(|c| pack.climbs.get(*c))
             .map(|c| c.area_uuid.clone())
-            .or_else(|| nearest_area(&pack, gps?))
+            .or_else(|| pack.nearest_area(gps?))
     }
 
     /// The photo, if `crags` covers it. A photo outside them is refused, not
@@ -535,7 +535,7 @@ fn infer_area(
                 .find_map(|l| of_climb(&l.climb_uuid))
                 .map(|a| (a, AreaFrom::Lines))
         })
-        .or_else(|| nearest_area(pack, gps?).map(|a| (a, AreaFrom::Gps)))?;
+        .or_else(|| pack.nearest_area(gps?).map(|a| (a, AreaFrom::Gps)))?;
     Some((area_tag(Some(pack), &uuid), from))
 }
 
@@ -1403,22 +1403,7 @@ impl State {
                 areas: vec![],
             };
         };
-        let area = area
-            .filter(|a| pack.areas.contains_key(*a))
-            .map(str::to_string)
-            .or_else(|| nearest_area(pack, gps?));
-        let mut tagged: Vec<&Climb> = on_photo.iter().filter_map(|u| pack.climbs.get(u)).collect();
-        sort_left_to_right(&mut tagged);
-        let tagged: Vec<ClimbOut> = tagged.into_iter().map(ClimbOut::from).collect();
-        let areas = groups(pack, area.as_deref(), gps, on_photo, &tagged);
-        PhotoClimbs {
-            area_name: area
-                .as_deref()
-                .and_then(|a| pack.areas.get(a))
-                .map(|a| a.name.clone()),
-            tagged,
-            areas,
-        }
+        pack.photo_climbs(area, gps, on_photo)
     }
 
     /// Climbs by name, as the desk's search gives them. Empty with no pack.
@@ -1427,22 +1412,6 @@ impl State {
             .as_deref()
             .map_or_default(|p| p.search(q, 30).into_iter().map(ClimbOut::from).collect())
     }
-}
-
-/// How far from a photo a formation can be and still be offered as its own.
-pub const NEAREST_AREA_M: f64 = 400.0;
-
-/// The formation holding climbs whose position is nearest `gps`, within [`NEAREST_AREA_M`].
-fn nearest_area(pack: &Pack, gps: [f64; 2]) -> Option<String> {
-    pack.areas
-        .values()
-        .filter_map(|a| {
-            let d = climbid_engine_topo::pack::metres(gps, [a.lat?, a.lng?]);
-            (d <= NEAREST_AREA_M).then_some((a, d))
-        })
-        .filter(|(a, _)| pack.climbs.values().any(|c| c.area_uuid == a.uuid))
-        .min_by(|x, y| x.1.total_cmp(&y.1).then(x.0.uuid.cmp(&y.0.uuid)))
-        .map(|(a, _)| a.uuid.clone())
 }
 
 #[derive(Deserialize)]
@@ -2364,49 +2333,10 @@ async fn list_areas(AxState(st): Shared, scope: Option<Extension<Scope>>) -> Jso
     })
 }
 
-#[derive(Serialize, Clone, PartialEq, Debug)]
-pub struct ClimbOut {
-    uuid: String,
-    name: String,
-    grade: Option<String>,
-    left_right_index: Option<i64>,
-}
-
-impl From<&Climb> for ClimbOut {
-    fn from(c: &Climb) -> Self {
-        Self {
-            uuid: c.uuid.clone(),
-            name: c.name.clone(),
-            grade: c.grade.clone(),
-            left_right_index: c.left_right_index,
-        }
-    }
-}
-
-/// How many neighbouring formations to offer besides the photo's own.
-const NEIGHBOURS: usize = 8;
-
-#[derive(Serialize)]
-pub struct PhotoClimbs {
-    area_name: Option<String>,
-    /// Climbs Edit Mode tagged on this photo, left to right where `OpenBeta` knows the order.
-    tagged: Vec<ClimbOut>,
-    /// Other climbs, by formation: the photo's area, formations that already have a
-    /// tagged or drawn climb, then the nearest neighbours (needs --pack). At Devil's
-    /// Lake one photo often spans several formations.
-    areas: Vec<AreaClimbs>,
-}
-
-#[derive(Serialize, Debug)]
-pub struct AreaClimbs {
-    uuid: String,
-    name: String,
-    /// Why it is listed: "photo", "used" (holds a tagged or drawn climb) or "nearby".
-    reason: &'static str,
-    /// Metres from the photo's GPS (or from the photo's area), where both are known.
-    distance_m: Option<f64>,
-    climbs: Vec<ClimbOut>,
-}
+pub use climbid_engine_topo::pack::{
+    AreaClimbs, ClimbRow as ClimbOut, ListedClimb, Listing as AllClimbs, NEAREST_AREA_M,
+    PhotoClimbs,
+};
 
 async fn photo_climbs(
     AxState(st): Shared,
@@ -2414,29 +2344,17 @@ async fn photo_climbs(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<PhotoClimbs>, ApiError> {
     let entry = &st.entry_in(&id, &crags(scope))?;
-    let mut tagged: Vec<ClimbOut> = match st.pack().as_deref() {
-        Some(pack) => {
-            let mut known: Vec<&Climb> = entry
-                .tagged_climbs
-                .iter()
-                .filter_map(|t| pack.climbs.get(&t.uuid))
-                .collect();
-            sort_left_to_right(&mut known);
-            known.into_iter().map(ClimbOut::from).collect()
-        }
-        None => vec![],
-    };
-    // Tags the pack doesn't know (or no pack at all) keep their Edit Mode name, in tag order.
-    for t in &entry.tagged_climbs {
-        if !tagged.iter().any(|c| c.uuid == t.uuid) {
-            tagged.push(ClimbOut {
-                uuid: t.uuid.clone(),
-                name: t.name.clone(),
-                grade: None,
-                left_right_index: None,
-            });
-        }
-    }
+    let tags: Vec<(String, String)> = entry
+        .tagged_climbs
+        .iter()
+        .map(|t| (t.uuid.clone(), t.name.clone()))
+        .collect();
+    // Left to right where the pack knows them; tags it doesn't know (or no pack
+    // at all) keep their Edit Mode name, in tag order.
+    let tagged = st.pack().as_deref().map_or_else(
+        || Pack::default().tagged_order(&tags),
+        |p| p.tagged_order(&tags),
+    );
     let areas = match st.pack().as_deref() {
         Some(pack) => area_groups(&st, pack, entry, &tagged),
         None => vec![],
@@ -2465,64 +2383,12 @@ fn area_groups(
     } else {
         None
     };
-    groups(
-        pack,
+    pack.groups(
         entry.area.as_ref().map(|a| a.uuid.as_str()),
         gps,
         &drawn,
         tagged,
     )
-}
-
-/// The climb groups: the photo's `area`, formations of the `drawn` and `tagged`
-/// climbs, then `area`'s nearest neighbours (from `gps` when known).
-fn groups(
-    pack: &Pack,
-    area: Option<&str>,
-    gps: Option<[f64; 2]>,
-    drawn: &[String],
-    tagged: &[ClimbOut],
-) -> Vec<AreaClimbs> {
-    let mut order: Vec<(String, &'static str, Option<f64>)> = Vec::new();
-    let mut push = |uuid: &str, reason, d| {
-        if pack.areas.contains_key(uuid) && !order.iter().any(|(u, _, _)| u == uuid) {
-            order.push((uuid.to_string(), reason, d));
-        }
-    };
-    if let Some(a) = area {
-        push(a, "photo", None);
-    }
-    for uuid in tagged.iter().map(|c| &c.uuid).chain(drawn) {
-        if let Some(c) = pack.climbs.get(uuid) {
-            push(&c.area_uuid, "used", None);
-        }
-    }
-    if let Some(a) = area {
-        for (n, d) in pack.neighbours(a, gps, NEIGHBOURS) {
-            push(&n.uuid, "nearby", d);
-        }
-    }
-    // A climb shows once: in the tag list, or else under the first group that holds it.
-    let mut seen: HashSet<String> = tagged.iter().map(|c| c.uuid.clone()).collect();
-    order
-        .into_iter()
-        .filter_map(|(uuid, reason, distance_m)| {
-            let climbs: Vec<ClimbOut> = pack
-                .climbs_within(&uuid)
-                .into_iter()
-                .filter(|c| seen.insert(c.uuid.clone()))
-                .map(ClimbOut::from)
-                .collect();
-            // The photo's own area stays even when every climb in it is already tagged.
-            (reason == "photo" || !climbs.is_empty()).then(|| AreaClimbs {
-                name: pack.areas[&uuid].name.clone(),
-                uuid,
-                reason,
-                distance_m: distance_m.map(f64::round),
-                climbs,
-            })
-        })
-        .collect()
 }
 
 #[derive(Deserialize)]
@@ -2566,38 +2432,13 @@ async fn search_climbs(AxState(st): Shared, Query(q): Query<SearchQuery>) -> Jso
     Json(out)
 }
 
-/// One climb in [`AllClimbs`]: what the capture page shows, plus its area so
-/// the page can list the climbs of walls near the phone.
-#[derive(Serialize)]
-struct ListedClimb {
-    #[serde(flatten)]
-    climb: ClimbOut,
-    area_uuid: Option<String>,
-}
-
-/// Every climb and area the capture page can tag, so it can search and list
-/// nearby walls with no signal.
-#[derive(Serialize)]
-struct AllClimbs {
-    climbs: Vec<ListedClimb>,
-    areas: Vec<climbid_engine_topo::pack::Area>,
-}
-
 /// Climbs by name; areas with no pack are empty and climbs are the ones
 /// already tagged somewhere in the folder.
 async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
-    let (mut climbs, mut areas) = if let Some(pack) = st.pack().as_deref() {
-        (
-            pack.climbs
-                .values()
-                .map(|c| ListedClimb {
-                    climb: ClimbOut::from(c),
-                    area_uuid: Some(c.area_uuid.clone()),
-                })
-                .collect(),
-            pack.areas.values().cloned().collect(),
-        )
-    } else {
+    if let Some(pack) = st.pack().as_deref() {
+        return Json(pack.listing());
+    }
+    let mut climbs = {
         let mut v: Vec<ListedClimb> = Vec::new();
         for p in st.folder().photos.values() {
             for t in &p.tagged_climbs {
@@ -2614,14 +2455,16 @@ async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
                 }
             }
         }
-        (v, Vec::new())
+        v
     };
     climbs.sort_by(|a, b| {
         (a.climb.name.as_str(), a.climb.uuid.as_str())
             .cmp(&(b.climb.name.as_str(), b.climb.uuid.as_str()))
     });
-    areas.sort_by(|a, b| a.uuid.cmp(&b.uuid));
-    Json(AllClimbs { climbs, areas })
+    Json(AllClimbs {
+        climbs,
+        areas: Vec::new(),
+    })
 }
 
 // ---- Where lines came from ----

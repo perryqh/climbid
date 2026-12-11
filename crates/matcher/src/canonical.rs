@@ -4,14 +4,12 @@
 //! carries lines onto a climber's photo. Where the two photos don't match well
 //! enough to place it, the old line can't be trusted to agree, so it is set aside.
 
-use crate::homography::Homography;
 use crate::identify::{Index, Reference, identify_with};
 use crate::matcher::Extracted;
-use crate::transfer::{PairGeometry, Params, Tier, densify, project_line, to_norm, to_px};
+use crate::transfer::{PairGeometry, Params, Tier, project_line};
 use climbid_engine_topo::format::{Line, Pt};
 
-/// A carried line has to land at least this much inside the target photo.
-pub const MIN_IN_FRAME: f64 = 0.3;
+pub use climbid_engine_lines::carry::MIN_IN_FRAME;
 
 /// What becomes of one climb's line on the target photo.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,193 +97,55 @@ pub fn guesses(
         .collect()
 }
 
-/// Fewest and most matching spots a person can pick to carry lines by hand.
-pub const MIN_PICKS: usize = 4;
-pub const MAX_PICKS: usize = 12;
-/// With more than four spots, each must land within this share of the target
-/// photo's diagonal of where the fit puts it, or one was picked wrong.
-pub const MAX_PICK_ERROR: f64 = 0.03;
-/// The spots must cover at least this share of each photo...
-const MIN_PICK_AREA: f64 = 0.01;
-/// ...and with exactly four, no three may be this close to a line (triangle
-/// area as a share of the photo).
-const MIN_PICK_TRIANGLE: f64 = 0.002;
-
-/// Why spots a person picked can't carry lines.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PickRefusal {
-    TooFew,
-    TooMany,
-    /// A spot outside its photo.
-    OutOfFrame,
-    /// The spots are bunched together or (nearly) in a line on one photo.
-    Bunched,
-    /// The spots don't agree on one view change: the worst is this share of the
-    /// target's diagonal off.
-    Disagree(f64),
-    /// The fit would mirror the photo or throw part of it to infinity.
-    Folds,
-}
-
-impl std::fmt::Display for PickRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooFew => write!(f, "pick at least {MIN_PICKS} matching spots on both photos"),
-            Self::TooMany => write!(f, "pick at most {MAX_PICKS} matching spots"),
-            Self::OutOfFrame => write!(f, "every spot must be on its photo"),
-            Self::Bunched => write!(
-                f,
-                "spread the spots out: they're bunched together, or three are nearly in a line"
-            ),
-            Self::Disagree(e) => write!(
-                f,
-                "the spots don't agree with each other (one is about {:.0}% of the photo off); \
-                 check each pair marks the same spot",
-                e * 100.0
-            ),
-            Self::Folds => write!(
-                f,
-                "those spots would flip or fold the photo; check they're in the same order on both"
-            ),
-        }
-    }
-}
+pub use climbid_engine_lines::carry::{MAX_PICK_ERROR, MAX_PICKS, MIN_PICKS, PickRefusal};
 
 /// Carries `lines` from a photo of `from_size` (pixels, upright) onto one of
 /// `to_size`, by the view change that `picks` (matching spots, as fractions of
-/// each photo: (on from, on to)) give. For when the matcher can't pair two
-/// photos of one wall (a steep shot up the cliff, a big change of angle): a
-/// person taps the same spots on both. Each line comes back like [`carry`]'s,
-/// unplaced when less than [`MIN_IN_FRAME`] of it lands on the target.
+/// each photo: (on from, on to)) give: `climbid_engine_lines::carry::by_picks`,
+/// the code the desk previews with in the browser. For when the matcher can't
+/// pair two photos of one wall (a steep shot up the cliff, a big change of
+/// angle). Each line comes back like [`carry`]'s, unplaced when less than
+/// [`MIN_IN_FRAME`] of it lands on the target.
 pub fn carry_by_picks(
     lines: &[&Line],
     from_size: (f64, f64),
     to_size: (f64, f64),
     picks: &[(Pt, Pt)],
 ) -> Result<Vec<Carried>, PickRefusal> {
-    if picks.len() < MIN_PICKS {
-        return Err(PickRefusal::TooFew);
-    }
-    if picks.len() > MAX_PICKS {
-        return Err(PickRefusal::TooMany);
-    }
-    let unit = |q: &Pt| q.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v));
-    if !picks.iter().all(|(a, b)| unit(a) && unit(b)) {
-        return Err(PickRefusal::OutOfFrame);
-    }
-    for side in [0, 1] {
-        let pts: Vec<Pt> = picks
-            .iter()
-            .map(|p| if side == 0 { p.0 } else { p.1 })
-            .collect();
-        if hull_area(&pts) < MIN_PICK_AREA {
-            return Err(PickRefusal::Bunched);
-        }
-        if pts.len() == MIN_PICKS {
-            for (i, j, k) in [(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)] {
-                if triangle(pts[i], pts[j], pts[k]) < MIN_PICK_TRIANGLE {
-                    return Err(PickRefusal::Bunched);
-                }
-            }
-        }
-    }
-    let pairs: Vec<(Pt, Pt)> = picks
+    let sources: Vec<climbid_engine_lines::carry::Source> = lines
         .iter()
-        .map(|(a, b)| (to_px(*a, from_size), to_px(*b, to_size)))
+        .map(|l| climbid_engine_lines::carry::Source {
+            points: &l.points,
+            hidden: &l.hidden,
+        })
         .collect();
-    let h = Homography::fit(&pairs, None).ok_or(PickRefusal::Folds)?;
-    if h.warp(from_size).folds {
-        return Err(PickRefusal::Folds);
-    }
-    let diag = to_size.0.hypot(to_size.1);
-    let worst = pairs
-        .iter()
-        .map(|(a, b)| h.error(*a, *b) / diag)
-        .fold(0.0, f64::max);
-    if worst > MAX_PICK_ERROR {
-        return Err(PickRefusal::Disagree(worst));
-    }
-    let step = Params::default().step * from_size.0.hypot(from_size.1);
+    let out = climbid_engine_lines::carry::by_picks(
+        &sources,
+        from_size,
+        to_size,
+        picks,
+        Params::default().step,
+    )?;
     Ok(lines
         .iter()
-        .map(|l| place(l, &h, from_size, to_size, step).map_or(Carried::Unplaced, Carried::Redrawn))
+        .zip(out)
+        .map(|(l, e)| e.map_or(Carried::Unplaced, |e| Carried::Redrawn(from_editable(l, e))))
         .collect())
-}
-
-/// One line through `h`, as [`carry`] would draw it, or None when it doesn't
-/// land on the target well enough.
-fn place(l: &Line, h: &Homography, from: (f64, f64), to: (f64, f64), step: f64) -> Option<Line> {
-    if l.points.len() < 2 {
-        return None;
-    }
-    let ctrl: Vec<Pt> = l.points.iter().map(|&q| to_px(q, from)).collect();
-    let dense = densify(&ctrl, step);
-    let pts: Vec<Pt> = dense
-        .iter()
-        .map(|d| h.apply(d.0).map(|q| to_norm(q, to)))
-        .collect::<Option<_>>()?;
-    let inside = |q: &&Pt| (0.0..=1.0).contains(&q[0]) && (0.0..=1.0).contains(&q[1]);
-    if (pts.iter().filter(inside).count() as f64) < MIN_IN_FRAME * pts.len() as f64 {
-        return None;
-    }
-    let mut seg = vec![false; l.points.len() - 1];
-    for [a, b] in &l.hidden {
-        for s in *a..*b {
-            if let Some(x) = seg.get_mut(s) {
-                *x = true;
-            }
-        }
-    }
-    let hidden: Vec<bool> = (0..pts.len().saturating_sub(1))
-        .map(|i| seg[dense[i].1.min(seg.len() - 1)])
-        .collect();
-    to_line(l, &pts, &hidden)
-}
-
-fn triangle(a: Pt, b: Pt, c: Pt) -> f64 {
-    ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
-}
-
-/// Area of the convex hull of `pts` (monotone chain).
-fn hull_area(pts: &[Pt]) -> f64 {
-    let mut p: Vec<Pt> = pts.to_vec();
-    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    let cross = |o: Pt, a: Pt, b: Pt| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    let mut hull: Vec<Pt> = Vec::new();
-    for pass in 0..2 {
-        let start = hull.len();
-        let iter: Box<dyn Iterator<Item = &Pt>> = if pass == 0 {
-            Box::new(p.iter())
-        } else {
-            Box::new(p.iter().rev())
-        };
-        for &q in iter {
-            while hull.len() >= start + 2
-                && cross(hull[hull.len() - 2], hull[hull.len() - 1], q) <= 0.0
-            {
-                hull.pop();
-            }
-            hull.push(q);
-        }
-        hull.pop();
-    }
-    let n = hull.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (hull[i], hull[(i + 1) % n]);
-            a[0] * b[1] - b[0] * a[1]
-        })
-        .sum::<f64>()
-        .abs()
-        / 2.0
 }
 
 /// A sidecar line from a projected one: the part inside the frame, simplified,
 /// with the source's hidden stretches kept (`climbid_engine_lines::editable`,
 /// the same conversion the browser makes). Markers don't carry over.
 fn to_line(src: &Line, pts: &[Pt], hidden: &[bool]) -> Option<Line> {
-    let e = climbid_engine_lines::editable(pts, hidden)?;
-    Some(Line {
+    Some(from_editable(
+        src,
+        climbid_engine_lines::editable(pts, hidden)?,
+    ))
+}
+
+/// `src` with an editable line's points and hidden ranges. Markers don't carry over.
+fn from_editable(src: &Line, e: climbid_engine_lines::Editable) -> Line {
+    Line {
         climb_uuid: src.climb_uuid.clone(),
         climb_name: src.climb_name.clone(),
         points: e.points,
@@ -294,7 +154,7 @@ fn to_line(src: &Line, pts: &[Pt], hidden: &[bool]) -> Option<Line> {
         end: src.end,
         markers: vec![],
         note: src.note.clone(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -635,17 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn hull_area_counts_only_the_outline() {
-        let sq = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
-            [0.0, 1.0],
-            [0.5, 0.5],
-            [0.2, 0.7],
-        ];
-        assert!((hull_area(&sq) - 1.0).abs() < 1e-12);
-        assert!((hull_area(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]) - 0.5).abs() < 1e-12);
-        assert_eq!(hull_area(&[[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]]), 0.0);
+    fn the_browser_samples_lines_as_finely_as_the_server() {
+        assert!((Params::default().step - climbid_engine_lines::carry::STEP).abs() < f64::EPSILON);
     }
 }

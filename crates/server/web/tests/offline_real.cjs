@@ -49,6 +49,9 @@ const FILES = {
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/index.js': ['index.js', 'text/javascript'],
   '/web/coverage.js': ['coverage.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
   '/web/extract-worker.js': ['extract-worker.js', 'text/javascript'],
 };
 

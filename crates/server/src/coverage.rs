@@ -33,7 +33,7 @@ use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-const COVERAGE_HTML: &str = include_str!("../web/app/coverage.html");
+pub(crate) const COVERAGE_HTML: &str = include_str!("../web/app/coverage.html");
 const COVERAGE_JS: &str = include_str!("../web/app/coverage.js");
 
 /// The most walls one answer lists, covered walls first.

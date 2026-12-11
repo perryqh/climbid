@@ -3,14 +3,18 @@
 // The browser runs the same code the server does, compiled to a small
 // WebAssembly module (crates/lines-wasm, built into lines.wasm and
 // lines-glue.js by scripts/build_lines_wasm.sh), instead of a JavaScript copy
-// that could drift from it. The module is about 100 KB and loads only when
+// that could drift from it. The module is about 370 KB (145 KB compressed) and loads only when
 // a page first needs it: pages that never touch lines don't fetch it, and it
 // never loads the extraction model.
 //
 // Used by the reference-photo offer (reference.js) and the /suggest/ editor
 // (desk.js) to turn an identify answer's drawn lines into editable ones, by
-// the share image (share.js) for its layout, and by the desk (desk.js) to pick
-// rock pieces and outline them as a rock mask (issue 183).
+// the share image (share.js) for its layout, by the desk (desk.js) to pick
+// rock pieces and outline them as a rock mask (issue 183), and by Field Mode
+// and Coverage for the climb catalogue and distances (issue 181), and by the
+// desk to run the server's save checks while drawing (issue 182) and to show
+// where Carry by picks will put lines (issue 184), and by Identify and Field
+// Mode to read a library photo's EXIF (issue 185).
 "use strict";
 
 const climbidLines = (() => {
@@ -131,5 +135,91 @@ const climbidLines = (() => {
     };
   }
 
-  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces };
+  /**
+   * Great-circle metres between two `{ lat, lng }` (Rust's `topo::geo::metres`).
+   * Call after load().
+   */
+  function metres(a, b) {
+    return climbidLinesWasm.metres(a.lat, a.lng, b.lat, b.lng);
+  }
+
+  /**
+   * The climb catalogue in Rust (`climbid_engine_topo::pack`, issue 181), built
+   * from what /desk/api/climbs/all sends, so search, nearby walls and
+   * left-to-right order come out as the server's do, with no signal. Loads the
+   * module first. Gives:
+   * - `size`: how many climbs it holds;
+   * - `search(q, limit)`: climbs whose name holds `q`, by name;
+   * - `wallsNear({ lat, lng }, reachM, max)`: `[{ uuid, name, distance_m }]`,
+   *   areas holding climbs, nearest first;
+   * - `climbsIn(area)`: one area's own climbs, left to right;
+   * - `taggedOrder([{ uuid, name }])`: tagged climbs left to right where the
+   *   catalogue knows them, then the rest as tagged;
+   * - `near(area, { lat, lng } | null, onUuids)`: the suggest page's climb
+   *   groups for a photo;
+   * - `free()`.
+   */
+  async function catalog(listing) {
+    await load();
+    const c = new climbidLinesWasm.Catalog(JSON.stringify(listing));
+    return {
+      size: c.climbs(),
+      search: (q, limit = 30) => JSON.parse(c.search(q, limit)),
+      wallsNear: (fix, reachM, max) => JSON.parse(c.walls_near(fix.lat, fix.lng, reachM, max)),
+      climbsIn: (area) => JSON.parse(c.climbs_in(area)),
+      taggedOrder: (tags) => JSON.parse(c.tagged_order(JSON.stringify(tags.map((t) => [t.uuid, t.name])))),
+      near: (area, gps, on) => JSON.parse(c.near(area || "", gps ? gps.lat : NaN, gps ? gps.lng : NaN, (on || []).join(","))),
+      free: () => c.free(),
+    };
+  }
+
+  /**
+   * The desk's save checks in Rust (`climbid_engine_topo::validate`, issue 182),
+   * the ones the server runs on Save, against the pack in `listing` (what
+   * /desk/api/climbs/all sends; null for no climb checks). Gives
+   * `{ hasPack, check(sidecar, photoId), free() }`; `check` gives the server's
+   * `[{ level, at, message }]`. Loads the module first.
+   */
+  async function checker(listing) {
+    await load();
+    const c = new climbidLinesWasm.Checker(listing ? JSON.stringify(listing) : "");
+    return {
+      hasPack: c.has_pack(),
+      check: (sidecar, photoId) => JSON.parse(c.check(JSON.stringify(sidecar), photoId || "")),
+      free: () => c.free(),
+    };
+  }
+
+  /**
+   * Carry by picks in Rust (`climbid_engine_lines::carry`, issue 184), the code
+   * the server's carry route runs: lines from a `fromSize` [w, h] photo onto a
+   * `toSize` one by matching spots. `lines` are sidecar lines (`points`,
+   * `hidden`). Gives `{ minPicks, maxPicks, run(picks), free() }`; `run` takes
+   * the desk's `[{ from: [x, y], to: [x, y] }]` and gives `{ lines: [{ points,
+   * hidden } or null per line] }` or `{ refused: why }`. Loads the module first.
+   */
+  async function carryPicks(fromSize, toSize, lines) {
+    await load();
+    const c = new climbidLinesWasm.CarryPicks(fromSize[0], fromSize[1], toSize[0], toSize[1]);
+    for (const l of lines) c.line(Float64Array.from(l.points.flat()), Uint32Array.from((l.hidden || []).flat()));
+    return {
+      minPicks: climbidLinesWasm.carry_min_picks(),
+      maxPicks: climbidLinesWasm.carry_max_picks(),
+      run: (picks) => JSON.parse(c.run(Float64Array.from(picks.flatMap((p) => [...p.from, ...p.to])))),
+      free: () => c.free(),
+    };
+  }
+
+  /**
+   * What a photo's EXIF says, read by the server's EXIF reader
+   * (`climbid_engine_topo::exif`, issue 185): `{ orientation, gps: [lat, lng]
+   * or null, taken_at: { year, month, day, hour, minute, second, millis,
+   * offset_minutes } or null }`. `bytes` is a Uint8Array of the file's start.
+   */
+  async function exif(bytes) {
+    await load();
+    return JSON.parse(climbidLinesWasm.exif(bytes));
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces, metres, catalog, checker, carryPicks, exif };
 })();

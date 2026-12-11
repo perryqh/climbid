@@ -4,13 +4,16 @@
 //! here as `contracts/pack-v3.sql` (and `pack-v2.sql`, still read); the tests
 //! run this module's queries against databases made from them.
 
+#[cfg(feature = "native")]
 use anyhow::{Context, Result, bail};
+#[cfg(feature = "native")]
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+#[cfg(feature = "native")]
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Climb {
     pub uuid: String,
     pub name: String,
@@ -31,7 +34,7 @@ impl Climb {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Area {
     pub uuid: String,
     pub name: String,
@@ -57,6 +60,7 @@ const MOUNTAIN_PROJECT: &str = "https://www.mountainproject.com";
 /// tables this module never read, so packs of any of them work.
 pub const SUPPORTED_PACK_SCHEMA_VERSIONS: &[u32] = &[1, 2, 3];
 
+#[cfg(feature = "native")]
 impl Pack {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -120,7 +124,9 @@ impl Pack {
             mountain_project,
         })
     }
+}
 
+impl Pack {
     /// The climb's page on Mountain Project, when the pack has its id.
     pub fn climb_url(&self, uuid: &str) -> Option<String> {
         self.climbs.contains_key(uuid).then_some(())?;
@@ -234,13 +240,15 @@ impl Pack {
 
 pub use crate::geo::metres;
 
+/// Sorts climbs left to right: by `OpenBeta`'s index where it knows it
+/// ([`Climb::known_left_right`]), the rest after them, then by name and uuid.
+/// The browser runs this too (`crates/lines-wasm`), so every list of a wall's
+/// climbs comes out in the same order.
 pub fn sort_left_to_right(v: &mut [&Climb]) {
     v.sort_by(|a, b| {
         let key = |c: &Climb| {
-            (
-                c.left_right_index.is_none(),
-                c.left_right_index.unwrap_or(0),
-            )
+            let i = c.known_left_right();
+            (i.is_none(), i.unwrap_or(0))
         };
         key(a)
             .cmp(&key(b))
@@ -249,7 +257,303 @@ pub fn sort_left_to_right(v: &mut [&Climb]) {
     });
 }
 
+// ---- The climb catalogue the desk, Field Mode and the suggest page list from ----
+//
+// The server answers the desk's climb lists with these, and the browser runs
+// the same code on the listing it keeps for no signal (issue 181), so a list
+// can't come out differently on the phone.
+
+/// One climb as the pages list it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ClimbRow {
+    pub uuid: String,
+    pub name: String,
+    pub grade: Option<String>,
+    pub left_right_index: Option<i64>,
+}
+
+impl From<&Climb> for ClimbRow {
+    fn from(c: &Climb) -> Self {
+        Self {
+            uuid: c.uuid.clone(),
+            name: c.name.clone(),
+            grade: c.grade.clone(),
+            left_right_index: c.left_right_index,
+        }
+    }
+}
+
+/// How far from a photo a formation can be and still be offered as its own.
+pub const NEAREST_AREA_M: f64 = 400.0;
+
+/// How many neighbouring formations to offer besides the photo's own.
+pub const NEIGHBOURS: usize = 8;
+
+/// The climbs to offer for one photo.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PhotoClimbs {
+    pub area_name: Option<String>,
+    /// Climbs tagged on the photo, left to right where `OpenBeta` knows the order.
+    pub tagged: Vec<ClimbRow>,
+    /// Other climbs, by formation: the photo's area, formations that already have a
+    /// tagged or drawn climb, then the nearest neighbours. At Devil's Lake one
+    /// photo often spans several formations.
+    pub areas: Vec<AreaClimbs>,
+}
+
+/// One formation's climbs in [`PhotoClimbs`].
+#[derive(Serialize, Debug, PartialEq)]
+pub struct AreaClimbs {
+    pub uuid: String,
+    pub name: String,
+    /// Why it is listed: "photo", "used" (holds a tagged or drawn climb) or "nearby".
+    pub reason: &'static str,
+    /// Metres from the photo's GPS (or from the photo's area), where both are known.
+    pub distance_m: Option<f64>,
+    pub climbs: Vec<ClimbRow>,
+}
+
+/// One climb in a [`Listing`], with its area.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ListedClimb {
+    #[serde(flatten)]
+    pub climb: ClimbRow,
+    pub area_uuid: Option<String>,
+}
+
+/// Every climb and area, as `/desk/api/climbs/all` sends them: what a phone
+/// keeps to search and list walls with no signal.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    pub climbs: Vec<ListedClimb>,
+    pub areas: Vec<Area>,
+}
+
+/// A wall near the phone: an area holding climbs, and how far away it is.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct NearWall {
+    pub uuid: String,
+    pub name: String,
+    pub distance_m: f64,
+}
+
+impl Pack {
+    /// Every climb (by name) and area (by uuid).
+    pub fn listing(&self) -> Listing {
+        let mut climbs: Vec<ListedClimb> = self
+            .climbs
+            .values()
+            .map(|c| ListedClimb {
+                climb: ClimbRow::from(c),
+                area_uuid: Some(c.area_uuid.clone()),
+            })
+            .collect();
+        climbs.sort_by(|a, b| {
+            (a.climb.name.as_str(), a.climb.uuid.as_str())
+                .cmp(&(b.climb.name.as_str(), b.climb.uuid.as_str()))
+        });
+        let mut areas: Vec<Area> = self.areas.values().cloned().collect();
+        areas.sort_by(|a, b| a.uuid.cmp(&b.uuid));
+        Listing { climbs, areas }
+    }
+
+    /// The pack a [`Listing`] describes (no Mountain Project ids). A climb with
+    /// no area is kept, in no area, so search still finds it.
+    pub fn from_listing(l: Listing) -> Self {
+        Self {
+            climbs: l
+                .climbs
+                .into_iter()
+                .map(|c| {
+                    let climb = Climb {
+                        uuid: c.climb.uuid,
+                        name: c.climb.name,
+                        area_uuid: c.area_uuid.unwrap_or_default(),
+                        grade: c.climb.grade,
+                        left_right_index: c.climb.left_right_index,
+                    };
+                    (climb.uuid.clone(), climb)
+                })
+                .collect(),
+            areas: l.areas.into_iter().map(|a| (a.uuid.clone(), a)).collect(),
+            mountain_project: HashMap::new(),
+        }
+    }
+
+    /// The formation holding climbs whose position is nearest `gps`, within
+    /// [`NEAREST_AREA_M`].
+    pub fn nearest_area(&self, gps: [f64; 2]) -> Option<String> {
+        let holding: HashSet<&str> = self.climbs.values().map(|c| c.area_uuid.as_str()).collect();
+        self.areas
+            .values()
+            .filter(|a| holding.contains(a.uuid.as_str()))
+            .filter_map(|a| {
+                let d = metres(gps, [a.lat?, a.lng?]);
+                (d <= NEAREST_AREA_M).then_some((a, d))
+            })
+            .min_by(|x, y| x.1.total_cmp(&y.1).then(x.0.uuid.cmp(&y.0.uuid)))
+            .map(|(a, _)| a.uuid.clone())
+    }
+
+    /// Tagged climbs in the order the pages list them: the ones the pack knows
+    /// left to right, then the rest in tag order with the name they were tagged
+    /// with. A climb tagged twice is listed once.
+    pub fn tagged_order(&self, tags: &[(String, String)]) -> Vec<ClimbRow> {
+        let mut known: Vec<&Climb> = Vec::new();
+        for (uuid, _) in tags {
+            if let Some(c) = self.climbs.get(uuid)
+                && !known.iter().any(|k| k.uuid == c.uuid)
+            {
+                known.push(c);
+            }
+        }
+        sort_left_to_right(&mut known);
+        let mut out: Vec<ClimbRow> = known.into_iter().map(ClimbRow::from).collect();
+        for (uuid, name) in tags {
+            if !out.iter().any(|c| &c.uuid == uuid) {
+                out.push(ClimbRow {
+                    uuid: uuid.clone(),
+                    name: name.clone(),
+                    grade: None,
+                    left_right_index: None,
+                });
+            }
+        }
+        out
+    }
+
+    /// The climbs to offer for a photo of `area` taken at `gps`, with `on_photo`
+    /// already tagged or drawn on it. With no `area`, the formation nearest `gps`
+    /// (within [`NEAREST_AREA_M`]) stands in.
+    pub fn photo_climbs(
+        &self,
+        area: Option<&str>,
+        gps: Option<[f64; 2]>,
+        on_photo: &[String],
+    ) -> PhotoClimbs {
+        let area = area
+            .filter(|a| self.areas.contains_key(*a))
+            .map(str::to_string)
+            .or_else(|| self.nearest_area(gps?));
+        let mut tagged: Vec<&Climb> = on_photo.iter().filter_map(|u| self.climbs.get(u)).collect();
+        sort_left_to_right(&mut tagged);
+        let tagged: Vec<ClimbRow> = tagged.into_iter().map(ClimbRow::from).collect();
+        let areas = self.groups(area.as_deref(), gps, on_photo, &tagged);
+        PhotoClimbs {
+            area_name: area
+                .as_deref()
+                .and_then(|a| self.areas.get(a))
+                .map(|a| a.name.clone()),
+            tagged,
+            areas,
+        }
+    }
+
+    /// The climb groups: the photo's `area`, formations of the `drawn` and
+    /// `tagged` climbs, then `area`'s nearest neighbours (from `gps` when known).
+    /// A climb shows once: in `tagged`, or else under the first group that holds it.
+    pub fn groups(
+        &self,
+        area: Option<&str>,
+        gps: Option<[f64; 2]>,
+        drawn: &[String],
+        tagged: &[ClimbRow],
+    ) -> Vec<AreaClimbs> {
+        let mut order: Vec<(String, &'static str, Option<f64>)> = Vec::new();
+        let mut push = |uuid: &str, reason, d| {
+            if self.areas.contains_key(uuid) && !order.iter().any(|(u, _, _)| u == uuid) {
+                order.push((uuid.to_string(), reason, d));
+            }
+        };
+        if let Some(a) = area {
+            push(a, "photo", None);
+        }
+        for uuid in tagged.iter().map(|c| &c.uuid).chain(drawn) {
+            if let Some(c) = self.climbs.get(uuid) {
+                push(&c.area_uuid, "used", None);
+            }
+        }
+        if let Some(a) = area {
+            for (n, d) in self.neighbours(a, gps, NEIGHBOURS) {
+                push(&n.uuid, "nearby", d);
+            }
+        }
+        let mut seen: HashSet<String> = tagged.iter().map(|c| c.uuid.clone()).collect();
+        order
+            .into_iter()
+            .filter_map(|(uuid, reason, distance_m)| {
+                let climbs: Vec<ClimbRow> = self
+                    .climbs_within(&uuid)
+                    .into_iter()
+                    .filter(|c| seen.insert(c.uuid.clone()))
+                    .map(ClimbRow::from)
+                    .collect();
+                // The photo's own area stays even when every climb in it is already tagged.
+                (reason == "photo" || !climbs.is_empty()).then(|| AreaClimbs {
+                    name: self.areas[&uuid].name.clone(),
+                    uuid,
+                    reason,
+                    distance_m: distance_m.map(f64::round),
+                    climbs,
+                })
+            })
+            .collect()
+    }
+
+    /// Where an area is: its own point, or its nearest ancestor's.
+    pub fn place_of(&self, area: &str) -> Option<[f64; 2]> {
+        let mut cur = self.areas.get(area);
+        for _ in 0..64 {
+            let a = cur?;
+            if let (Some(lat), Some(lng)) = (a.lat, a.lng) {
+                return Some([lat, lng]);
+            }
+            cur = a.parent_uuid.as_deref().and_then(|p| self.areas.get(p));
+        }
+        None
+    }
+
+    /// The walls (areas holding climbs themselves) within `reach_m` of `gps`,
+    /// nearest first (ties by name), at most `max`. A wall with no point of its
+    /// own is placed at its nearest placed ancestor.
+    pub fn walls_near(&self, gps: [f64; 2], reach_m: f64, max: usize) -> Vec<NearWall> {
+        let holding: HashSet<&str> = self.climbs.values().map(|c| c.area_uuid.as_str()).collect();
+        let mut v: Vec<NearWall> = holding
+            .into_iter()
+            .filter_map(|uuid| {
+                let a = self.areas.get(uuid)?;
+                let d = metres(gps, self.place_of(uuid)?);
+                (d <= reach_m).then(|| NearWall {
+                    uuid: a.uuid.clone(),
+                    name: a.name.clone(),
+                    distance_m: d,
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| {
+            a.distance_m
+                .total_cmp(&b.distance_m)
+                .then(a.name.cmp(&b.name))
+                .then(a.uuid.cmp(&b.uuid))
+        });
+        v.truncate(max);
+        v
+    }
+
+    /// The climbs of `area` itself (not the areas below it), left to right.
+    pub fn climbs_in(&self, area: &str) -> Vec<&Climb> {
+        let mut v: Vec<&Climb> = self
+            .climbs
+            .values()
+            .filter(|c| c.area_uuid == area)
+            .collect();
+        sort_left_to_right(&mut v);
+        v
+    }
+}
+
 /// Test helper: an in-memory pack with the same tables climbid-data writes.
+#[cfg(feature = "native")]
 #[doc(hidden)]
 pub mod testing {
     use rusqlite::Connection;
@@ -304,6 +608,7 @@ pub mod testing {
 
 /// The pack's schema version: `pack_meta.schema_version`, else the `manifest.json`
 /// beside the database that climbid-data writes. `None` when neither has one.
+#[cfg(feature = "native")]
 pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u32>> {
     let has_meta: bool = conn.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'pack_meta'",
@@ -346,6 +651,7 @@ pub fn schema_version(conn: &Connection, path: Option<&Path>) -> Result<Option<u
 /// Fails on a pack schema version this module wasn't written for. A pack with no
 /// version anywhere predates the contract (built before 2026-12-03) and is read as
 /// version 1, with a warning.
+#[cfg(feature = "native")]
 pub fn check_schema_version(conn: &Connection, path: Option<&Path>) -> Result<()> {
     match schema_version(conn, path)? {
         Some(v) if SUPPORTED_PACK_SCHEMA_VERSIONS.contains(&v) => Ok(()),
@@ -362,7 +668,7 @@ pub fn check_schema_version(conn: &Connection, path: Option<&Path>) -> Result<()
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod tests {
     use super::testing::*;
     use super::*;
@@ -541,5 +847,178 @@ mod tests {
         assert_eq!(p.search("flat", 10).len(), 2);
         let left = p.search("  ", 10);
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    fn test_pack() -> Pack {
+        Pack::from_connection(&connection()).unwrap()
+    }
+
+    fn climb(uuid: &str, name: &str, lr: Option<i64>) -> Climb {
+        Climb {
+            uuid: uuid.into(),
+            name: name.into(),
+            area_uuid: "a".into(),
+            grade: None,
+            left_right_index: lr,
+        }
+    }
+
+    #[test]
+    fn left_to_right_puts_unknown_and_placeholder_indexes_last() {
+        let (a, b, c, d, e) = (
+            climb("1", "Zed", Some(2)),
+            climb("2", "Alpha", Some(UNKNOWN_LEFT_RIGHT)),
+            climb("3", "Bravo", None),
+            climb("4", "Yak", Some(0)),
+            climb("5", "Aaron", Some(-3)),
+        );
+        let mut v = vec![&a, &b, &c, &d, &e];
+        sort_left_to_right(&mut v);
+        let names: Vec<&str> = v.iter().map(|c| c.name.as_str()).collect();
+        // Known indexes in order, then the rest by name.
+        assert_eq!(names, ["Yak", "Zed", "Aaron", "Alpha", "Bravo"]);
+    }
+
+    #[test]
+    fn a_listing_round_trips_and_keeps_climbs_with_no_area() {
+        let p = test_pack();
+        let l = p.listing();
+        assert_eq!(l.climbs.len(), p.climbs.len());
+        assert!(
+            l.climbs
+                .windows(2)
+                .all(|w| w[0].climb.name <= w[1].climb.name)
+        );
+        assert!(l.areas.windows(2).all(|w| w[0].uuid < w[1].uuid));
+        let back =
+            Pack::from_listing(serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap());
+        assert_eq!(back.climbs, p.climbs);
+        assert_eq!(back.areas, p.areas);
+        // The listing a desk with no pack sends: tagged climbs, no areas.
+        let bare: Listing = serde_json::from_str(
+            r#"{"climbs":[{"uuid":"local:x","name":"Mystery Crack","grade":null,"left_right_index":null,"area_uuid":null}],"areas":[]}"#,
+        )
+        .unwrap();
+        let p = Pack::from_listing(bare);
+        assert_eq!(p.search("mystery", 30)[0].uuid, "local:x");
+        assert_eq!(p.walls_near([43.41, -89.71], 1e6, 6), vec![]);
+    }
+
+    #[test]
+    fn the_nearest_area_holds_climbs_and_is_close() {
+        let p = test_pack();
+        // Empty Wall is nearer the Flatiron point but holds no climbs.
+        assert_eq!(
+            p.nearest_area([43.41364, -89.71239]).as_deref(),
+            Some(FLATIRON)
+        );
+        assert_eq!(
+            p.nearest_area([43.41372, -89.71205]).as_deref(),
+            Some(PEDESTAL)
+        );
+        assert_eq!(p.nearest_area([43.0, -89.0]), None, "too far");
+    }
+
+    #[test]
+    fn tagged_climbs_go_left_to_right_then_unknown_in_tag_order() {
+        let p = test_pack();
+        let tags = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+                .collect()
+        };
+        let out = p.tagged_order(&tags(&[
+            ("local:z", "Zig"),
+            (BIG_FLAT_IRON, "Big"),
+            (THE_FLATIRON, "The"),
+            ("local:a", "Ant"),
+            (BIG_FLAT_IRON, "again"),
+        ]));
+        let names: Vec<&str> = out.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["The Flatiron", "Big Flat Iron", "Zig", "Ant"]);
+        assert_eq!(
+            out[0].grade.as_deref(),
+            Some("5.6"),
+            "known climbs carry the pack's details"
+        );
+    }
+
+    #[test]
+    fn photo_climbs_list_the_area_then_used_then_nearby() {
+        let p = test_pack();
+        let out = p.photo_climbs(Some(FLATIRON), None, &[PEDESTAL_CLIMB.to_string()]);
+        assert_eq!(out.area_name.as_deref(), Some("4. Flatiron"));
+        assert_eq!(out.tagged.len(), 1);
+        let reasons: Vec<(&str, &str)> = out
+            .areas
+            .iter()
+            .map(|a| (a.name.as_str(), a.reason))
+            .collect();
+        assert_eq!(reasons[0], ("4. Flatiron", "photo"));
+        assert!(reasons.contains(&("12: Far Wall", "nearby")));
+        // The tagged climb isn't listed again under its own formation.
+        assert!(
+            out.areas
+                .iter()
+                .all(|a| a.climbs.iter().all(|c| c.uuid != PEDESTAL_CLIMB))
+        );
+        let flatiron: Vec<&str> = out.areas[0]
+            .climbs
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(flatiron, ["The Flatiron", "Big Flat Iron"]);
+        // With no area, the formation nearest the GPS stands in.
+        let out = p.photo_climbs(None, Some([43.41372, -89.71205]), &[]);
+        assert_eq!(out.area_name.as_deref(), Some("05: Pedestal Buttress"));
+        // An unknown area and no GPS: nothing but the tags.
+        let out = p.photo_climbs(Some("nope"), None, &[]);
+        assert_eq!(out.area_name, None);
+        assert_eq!(out.areas, vec![]);
+    }
+
+    #[test]
+    fn walls_near_are_areas_with_climbs_nearest_first_within_reach() {
+        let p = test_pack();
+        let near = p.walls_near([43.41363, -89.71238], 150.0, 6);
+        let names: Vec<&str> = near.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["4. Flatiron", "05: Pedestal Buttress"]);
+        assert!(near[0].distance_m < 1.0 && near[1].distance_m > 20.0);
+        assert_eq!(p.walls_near([43.41363, -89.71238], 150.0, 1).len(), 1);
+        let far = p.walls_near([43.41363, -89.71238], 1000.0, 6);
+        assert!(far.iter().any(|w| w.uuid == FAR_WALL));
+        assert!(
+            far.iter().all(|w| w.uuid != EMPTY_WALL),
+            "no climbs, not a wall to tag"
+        );
+    }
+
+    #[test]
+    fn a_wall_without_a_point_is_placed_at_its_ancestor() {
+        let mut p = test_pack();
+        p.areas.get_mut(PEDESTAL).unwrap().lat = None;
+        assert_eq!(p.place_of(PEDESTAL), Some([43.4136, -89.7124]));
+        assert_eq!(p.place_of("nope"), None);
+        let near = p.walls_near([43.4136, -89.7124], 1.0, 6);
+        assert_eq!(
+            near.iter().map(|w| w.uuid.as_str()).collect::<Vec<_>>(),
+            [PEDESTAL]
+        );
+    }
+
+    #[test]
+    fn climbs_in_an_area_are_its_own_left_to_right() {
+        let p = test_pack();
+        let v: Vec<&str> = p
+            .climbs_in(FLATIRON)
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(v, ["The Flatiron", "Big Flat Iron"]);
+        assert_eq!(
+            p.climbs_in(PARK),
+            Vec::<&Climb>::new(),
+            "not the climbs below it"
+        );
     }
 }

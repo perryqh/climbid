@@ -3,8 +3,10 @@
 //! Built with `scripts/build_lines_wasm.sh` into `crates/server/web/app/` (the
 //! module and its glue are checked in; CI rebuilds them and fails if they
 //! differ). The web app loads it through `web/app/lines.js`. It is a separate,
-//! small (about 100 KB) module so pages that only handle lines don't load the
-//! extraction model. It also outlines the desk's rock pieces (issue 183).
+//! small (about 480 KB) module so pages that only handle lines don't load the
+//! extraction model. It also outlines the desk's rock pieces (issue 183) and
+//! holds the climb catalogue Field Mode and Coverage list from (issue 181)
+//! and the desk's save checks (issue 182).
 //!
 //! The desk's Follow tool builds an [`EdgeMap`] from the photo's pixels in a
 //! worker (`web/app/trace-worker.js`, issue 165) and traces each new segment
@@ -13,7 +15,10 @@
 //! Numbers cross as flat arrays, which wasm-bindgen passes without extra
 //! dependencies: points as `[x0, y0, x1, y1, ...]`.
 
-use climbid_engine_lines::{Pt, mask, share, trace};
+use climbid_engine_lines::{Pt, carry, mask, share, trace};
+use climbid_engine_topo::format::Sidecar;
+use climbid_engine_topo::pack::{ClimbRow, Listing, Pack};
+use climbid_engine_topo::validate::{self, Issue, Level};
 use wasm_bindgen::prelude::*;
 
 /// The editable line for a dense one (`climbid_engine_lines::editable`).
@@ -184,8 +189,266 @@ impl RockPieces {
     }
 }
 
+/// Great-circle metres between two GPS points (`climbid_engine_topo::geo::metres`).
+#[wasm_bindgen]
+#[must_use]
+pub fn metres(lat_a: f64, lng_a: f64, lat_b: f64, lng_b: f64) -> f64 {
+    climbid_engine_topo::geo::metres([lat_a, lng_a], [lat_b, lng_b])
+}
+
+/// What a photo's EXIF says (`climbid_engine_topo::exif::read`, issue 185), the
+/// reader the server uses: JSON `{"orientation", "gps": [lat, lng] | null,
+/// "taken_at": {year, month, day, hour, minute, second, millis,
+/// offset_minutes} | null}`. Give it the start of the file; EXIF sits in the
+/// first 64 KB of a JPEG.
+#[wasm_bindgen]
+#[must_use]
+pub fn exif(bytes: &[u8]) -> String {
+    serde_json::to_string(&climbid_engine_topo::exif::read(bytes)).unwrap_or_default()
+}
+
+/// The climb catalogue (`climbid_engine_topo::pack`, issue 181), built from the
+/// listing `/desk/api/climbs/all` sends: the same searches and lists the server
+/// gives, for a phone with no signal. Answers are JSON.
+#[wasm_bindgen]
+pub struct Catalog {
+    pack: Pack,
+}
+
+#[wasm_bindgen]
+impl Catalog {
+    /// From the listing's JSON. Throws on JSON that isn't a listing.
+    #[wasm_bindgen(constructor)]
+    pub fn new(listing: &str) -> Result<Catalog, JsError> {
+        let l: Listing = serde_json::from_str(listing)?;
+        Ok(Self {
+            pack: Pack::from_listing(l),
+        })
+    }
+
+    /// How many climbs it holds.
+    #[must_use]
+    pub fn climbs(&self) -> usize {
+        self.pack.climbs.len()
+    }
+
+    /// Climbs whose name holds `query` (case ignored), by name, at most `limit`:
+    /// `[ClimbRow]`, as the desk's search answers.
+    #[must_use]
+    pub fn search(&self, query: &str, limit: usize) -> String {
+        rows(self.pack.search(query, limit))
+    }
+
+    /// The walls (areas holding climbs) within `reach_m` of the point, nearest
+    /// first, at most `max`: `[{uuid, name, distance_m}]`.
+    #[must_use]
+    pub fn walls_near(&self, lat: f64, lng: f64, reach_m: f64, max: usize) -> String {
+        json(&self.pack.walls_near([lat, lng], reach_m, max))
+    }
+
+    /// The climbs of one area itself, left to right: `[ClimbRow]`.
+    #[must_use]
+    pub fn climbs_in(&self, area: &str) -> String {
+        rows(self.pack.climbs_in(area))
+    }
+
+    /// Tagged climbs in the order pages list them (known ones left to right,
+    /// then the rest as tagged). `tags` is JSON `[[uuid, name], ...]`; gives
+    /// `[ClimbRow]`, or `[]` for JSON that isn't such a list.
+    #[must_use]
+    pub fn tagged_order(&self, tags: &str) -> String {
+        let tags: Vec<(String, String)> = serde_json::from_str(tags).unwrap_or_default();
+        json(&self.pack.tagged_order(&tags))
+    }
+
+    /// The climbs to offer for a photo (the suggest page's `api/near`): `area`
+    /// may be empty, `lat`/`lng` NaN when unknown, `on` the climbs already on
+    /// the photo, comma separated.
+    #[must_use]
+    pub fn near(&self, area: &str, lat: f64, lng: f64, on: &str) -> String {
+        let area = Some(area).filter(|a| !a.is_empty());
+        let gps = Some([lat, lng])
+            .filter(|[a, b]| (-90.0..=90.0).contains(a) && (-180.0..=180.0).contains(b));
+        let on: Vec<String> = on
+            .split(',')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect();
+        json(&self.pack.photo_climbs(area, gps, &on))
+    }
+}
+
+/// The desk's save checks (`climbid_engine_topo::validate`, issue 182): the
+/// checks the server runs on Save, run on each edit so problems show while
+/// drawing. Checked against the pack in the listing `/desk/api/climbs/all`
+/// sends, when the server has one; the server's checks against the photo file
+/// itself (size, hash) still happen on Save.
+#[wasm_bindgen]
+pub struct Checker {
+    pack: Option<Pack>,
+}
+
+#[wasm_bindgen]
+impl Checker {
+    /// From the listing's JSON, or empty for none. A listing with no areas is
+    /// what a server without a pack sends (climbs tagged in the folder), and the
+    /// server doesn't check climbs then, so neither does this.
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new(listing: &str) -> Checker {
+        let pack = serde_json::from_str::<Listing>(listing)
+            .ok()
+            .filter(|l| !l.areas.is_empty())
+            .map(Pack::from_listing);
+        Self { pack }
+    }
+
+    /// Whether climbs are checked against a pack.
+    #[must_use]
+    pub fn has_pack(&self) -> bool {
+        self.pack.is_some()
+    }
+
+    /// The issues in a sidecar's JSON, saved as photo `photo_id`:
+    /// `[{level, at, message}]`, errors first as the server lists them. JSON
+    /// that isn't a sidecar is one error at `(sidecar)`.
+    #[must_use]
+    pub fn check(&self, sidecar: &str, photo_id: &str) -> String {
+        // The server stamps `updated_at` on save; a draft may not have one yet.
+        let parsed = serde_json::from_str::<serde_json::Value>(sidecar).and_then(|mut v| {
+            if let Some(o) = v.as_object_mut() {
+                o.entry("updated_at").or_insert_with(|| "".into());
+            }
+            serde_json::from_value::<Sidecar>(v)
+        });
+        let issues = match parsed {
+            Ok(s) => validate::validate(
+                &s,
+                &validate::Context {
+                    file_stem: Some(photo_id).filter(|p| !p.is_empty()),
+                    photo: None,
+                    pack: self.pack.as_ref(),
+                },
+            ),
+            Err(e) => vec![Issue {
+                level: Level::Error,
+                at: "(sidecar)".into(),
+                message: e.to_string(),
+            }],
+        };
+        json(&issues)
+    }
+}
+
+/// Fewest matching spots Carry by picks needs (`climbid_engine_lines::carry`).
+#[wasm_bindgen]
+#[must_use]
+pub fn carry_min_picks() -> usize {
+    carry::MIN_PICKS
+}
+
+/// Most matching spots Carry by picks takes.
+#[wasm_bindgen]
+#[must_use]
+pub fn carry_max_picks() -> usize {
+    carry::MAX_PICKS
+}
+
+/// Carry by picks (`climbid_engine_lines::carry::by_picks`, issue 184), so the
+/// desk can show where lines will land while the spots are tapped:
+/// `new CarryPicks(fromW, fromH, toW, toH)`, `line(points, hidden)` for each
+/// line on the source photo, then `run(picks)` as often as the spots change.
+#[wasm_bindgen]
+pub struct CarryPicks {
+    from: (f64, f64),
+    to: (f64, f64),
+    lines: Vec<(Vec<Pt>, Vec<[usize; 2]>)>,
+}
+
+#[wasm_bindgen]
+impl CarryPicks {
+    /// Between a `from_w` x `from_h` photo and a `to_w` x `to_h` one (upright pixels).
+    #[wasm_bindgen(constructor)]
+    #[must_use]
+    pub fn new(from_w: f64, from_h: f64, to_w: f64, to_h: f64) -> Self {
+        Self {
+            from: (from_w, from_h),
+            to: (to_w, to_h),
+            lines: Vec::new(),
+        }
+    }
+
+    /// The next line on the source photo: `[x0, y0, ...]` in photo fractions and
+    /// its hidden point ranges `[a0, b0, ...]`.
+    pub fn line(&mut self, points: &[f64], hidden: &[u32]) {
+        let pts = points.as_chunks::<2>().0.to_vec();
+        let hidden = hidden
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[a, b]| [*a as usize, *b as usize])
+            .collect();
+        self.lines.push((pts, hidden));
+    }
+
+    /// The lines carried by `picks` (`[fromX, fromY, toX, toY, ...]`, photo
+    /// fractions): `{"lines": [{"points", "hidden"} or null per line]}`, null
+    /// where a line lands off the target; or `{"refused": why}` in words, as the
+    /// server says it.
+    #[must_use]
+    pub fn run(&self, picks: &[f64]) -> String {
+        let picks: Vec<(Pt, Pt)> = picks
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|[a, b, c, d]| ([*a, *b], [*c, *d]))
+            .collect();
+        let sources: Vec<carry::Source> = self
+            .lines
+            .iter()
+            .map(|(p, h)| carry::Source {
+                points: p,
+                hidden: h,
+            })
+            .collect();
+        match carry::by_picks(&sources, self.from, self.to, &picks, carry::STEP) {
+            Ok(out) => {
+                let lines: Vec<serde_json::Value> = out
+                    .into_iter()
+                    .map(|e| {
+                        e.map_or(
+                            serde_json::Value::Null,
+                            |e| serde_json::json!({ "points": e.points, "hidden": e.hidden }),
+                        )
+                    })
+                    .collect();
+                serde_json::json!({ "lines": lines }).to_string()
+            }
+            Err(why) => serde_json::json!({ "refused": why.to_string() }).to_string(),
+        }
+    }
+}
+
+fn rows(v: Vec<&climbid_engine_topo::pack::Climb>) -> String {
+    json(&v.into_iter().map(ClimbRow::from).collect::<Vec<_>>())
+}
+
+fn json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exif_of_a_photo_without_any() {
+        let v: serde_json::Value = serde_json::from_str(&super::exif(b"plain bytes")).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "orientation": 1, "gps": null, "taken_at": null })
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -315,6 +578,196 @@ mod tests {
         p.piece(&[0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9, 0.5, 0.5], &[4, 4]);
         assert_eq!(p.pieces[0][0].len(), 4);
         assert_eq!(p.pieces[0][1].len(), 1);
+    }
+
+    const LISTING: &str = r#"{
+        "climbs": [
+            {"uuid": "b", "name": "Big Flat Iron", "grade": "5.4", "left_right_index": 2, "area_uuid": "flat"},
+            {"uuid": "t", "name": "The Flatiron", "grade": "5.6", "left_right_index": 1, "area_uuid": "flat"},
+            {"uuid": "u", "name": "Unknown Spot", "grade": null, "left_right_index": 999999, "area_uuid": "flat"},
+            {"uuid": "p", "name": "Pedestal Route", "grade": "5.8", "left_right_index": null, "area_uuid": "ped"}
+        ],
+        "areas": [
+            {"uuid": "park", "name": "East Bluff", "parent_uuid": null, "lat": 43.4136, "lng": -89.7124},
+            {"uuid": "flat", "name": "4. Flatiron", "parent_uuid": "park", "lat": 43.41363, "lng": -89.71238},
+            {"uuid": "ped", "name": "05: Pedestal Buttress", "parent_uuid": "park", "lat": null, "lng": null}
+        ]
+    }"#;
+
+    fn names(json: &str) -> Vec<String> {
+        let v: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+        v.iter()
+            .map(|c| c["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_catalog_answers_like_the_pack() {
+        let c = Catalog::new(LISTING).unwrap();
+        assert_eq!(c.climbs(), 4);
+        assert_eq!(
+            names(&c.search("flat", 30)),
+            ["Big Flat Iron", "The Flatiron"]
+        );
+        assert_eq!(names(&c.search("flat", 1)), ["Big Flat Iron"]);
+        assert_eq!(c.search("  ", 30), "[]");
+        // Left to right, the placeholder index last.
+        assert_eq!(
+            names(&c.climbs_in("flat")),
+            ["The Flatiron", "Big Flat Iron", "Unknown Spot"]
+        );
+        // Pedestal has no point of its own, so it sits at East Bluff's.
+        let near: Vec<serde_json::Value> =
+            serde_json::from_str(&c.walls_near(43.41363, -89.71238, 150.0, 6)).unwrap();
+        assert_eq!(near[0]["uuid"], "flat");
+        assert_eq!(near[1]["uuid"], "ped");
+        assert!(near[0]["distance_m"].as_f64().unwrap() < 1.0);
+        assert_eq!(
+            names(&c.tagged_order(r#"[["local:x", "Mystery"], ["b", "Big"], ["t", "The"]]"#)),
+            ["The Flatiron", "Big Flat Iron", "Mystery"]
+        );
+        assert_eq!(c.tagged_order("not json"), "[]");
+        let n: serde_json::Value =
+            serde_json::from_str(&c.near("", 43.41363, -89.71238, "p")).unwrap();
+        assert_eq!(n["area_name"], "4. Flatiron");
+        assert_eq!(n["tagged"][0]["uuid"], "p");
+        let n: serde_json::Value =
+            serde_json::from_str(&c.near("", f64::NAN, f64::NAN, "")).unwrap();
+        assert_eq!(n["area_name"], serde_json::Value::Null);
+        assert!((metres(43.0, -89.0, 43.0, -89.0)).abs() < 1e-9);
+        assert!((metres(43.0, -89.0, 43.001, -89.0) - 111.19).abs() < 0.1);
+    }
+
+    fn issues(json: &str) -> Vec<(String, String)> {
+        let v: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+        v.iter()
+            .map(|i| {
+                (
+                    i["level"].as_str().unwrap().to_string(),
+                    i["at"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn sidecar(lines: &str) -> String {
+        format!(
+            r#"{{"schema": "climbid-engine/topo@1", "photo": {{"id": "p1", "width": 400, "height": 300, "role": "reference", "area_uuid": "{FLAT}"}},
+               "lines": {lines}}}"#
+        )
+    }
+
+    const FLAT: &str = "2a82b15c-6cae-57d6-a74f-d83fd841eac0";
+    const BIG: &str = "8d002171-91e2-571a-b168-d055a6ebeebc";
+    const THE: &str = "d2b37cb1-3d2c-5dbd-81b6-cb950ecf1fa2";
+
+    fn checker() -> Checker {
+        Checker::new(&format!(
+            r#"{{"climbs": [
+                {{"uuid": "{BIG}", "name": "Big Flat Iron", "grade": "5.4", "left_right_index": 2, "area_uuid": "{FLAT}"}},
+                {{"uuid": "{THE}", "name": "The Flatiron", "grade": "5.6", "left_right_index": 1, "area_uuid": "{FLAT}"}}],
+              "areas": [{{"uuid": "{FLAT}", "name": "4. Flatiron", "parent_uuid": null, "lat": 43.4, "lng": -89.7}}]}}"#
+        ))
+    }
+
+    #[test]
+    fn the_checker_finds_what_the_server_would() {
+        let c = checker();
+        assert!(c.has_pack());
+        let line = |uuid: &str, x: f64| {
+            let name = match uuid {
+                BIG => "Big Flat Iron",
+                THE => "The Flatiron",
+                _ => "n",
+            };
+            format!(
+                r#"{{"climb_uuid": "{uuid}", "climb_name": "{name}", "points": [[{x}, 0.9], [{x}, 0.1]], "start": "ground", "end": "top"}}"#
+            )
+        };
+        // Two good lines in OpenBeta's order: nothing to say.
+        let ok = sidecar(&format!("[{}, {}]", line(THE, 0.2), line(BIG, 0.6)));
+        assert_eq!(issues(&c.check(&ok, "p1")), vec![]);
+        // Swapped starts: a warning, as after a save.
+        let swapped = sidecar(&format!("[{}, {}]", line(THE, 0.6), line(BIG, 0.2)));
+        let got = issues(&c.check(&swapped, "p1"));
+        assert!(got.iter().any(|(l, _)| l == "warning"), "{got:?}");
+        // One line per climb, an unknown climb, and the wrong photo id: errors.
+        let twice = sidecar(&format!("[{}, {}]", line(THE, 0.2), line(THE, 0.6)));
+        assert!(
+            issues(&c.check(&twice, "p1"))
+                .iter()
+                .any(|(l, at)| l == "error" && at.starts_with("lines[1]"))
+        );
+        let unknown = sidecar(&format!(
+            "[{}]",
+            line("00000000-0000-4000-8000-0000000000ff", 0.2)
+        ));
+        assert!(
+            issues(&c.check(&unknown, "p1"))
+                .iter()
+                .any(|(l, at)| l == "error" && at.starts_with("lines[0]"))
+        );
+        assert!(
+            issues(&c.check(&ok, "other"))
+                .iter()
+                .any(|(l, at)| l == "error" && at == "photo.id")
+        );
+        // Not a sidecar at all.
+        assert_eq!(
+            issues(&c.check("{", "p1")),
+            vec![("error".to_string(), "(sidecar)".to_string())]
+        );
+    }
+
+    #[test]
+    fn without_a_pack_climbs_are_not_checked() {
+        for listing in ["", r#"{"climbs": [], "areas": []}"#, "nonsense"] {
+            let c = Checker::new(listing);
+            assert!(!c.has_pack(), "{listing}");
+            let s = sidecar(
+                r#"[{"climb_uuid": "00000000-0000-4000-8000-0000000000ff", "climb_name": "n", "points": [[0.2, 0.9], [0.2, 0.1]], "start": "ground", "end": "top"}]"#,
+            );
+            assert_eq!(issues(&c.check(&s, "p1")), vec![], "{listing}");
+        }
+    }
+
+    #[test]
+    fn carry_picks_answers_like_the_crate() {
+        let mut c = CarryPicks::new(1000.0, 800.0, 1000.0, 800.0);
+        c.line(&[0.5, 0.9, 0.5, 0.6, 0.5, 0.3], &[1, 2]);
+        c.line(&[0.05, 0.9, 0.05, 0.1], &[]);
+        let picks = [
+            0.2, 0.2, 0.1, 0.1, 0.8, 0.2, 0.7, 0.1, 0.8, 0.8, 0.7, 0.7, 0.2, 0.8, 0.1, 0.7,
+        ];
+        let v: serde_json::Value = serde_json::from_str(&c.run(&picks)).unwrap();
+        let src = [[0.5, 0.9], [0.5, 0.6], [0.5, 0.3]];
+        let want = carry::by_picks(
+            &[carry::Source {
+                points: &src,
+                hidden: &[[1, 2]],
+            }],
+            (1000.0, 800.0),
+            (1000.0, 800.0),
+            &[
+                ([0.2, 0.2], [0.1, 0.1]),
+                ([0.8, 0.2], [0.7, 0.1]),
+                ([0.8, 0.8], [0.7, 0.7]),
+                ([0.2, 0.8], [0.1, 0.7]),
+            ],
+            carry::STEP,
+        )
+        .unwrap();
+        let w = want[0].as_ref().unwrap();
+        assert_eq!(v["lines"][0]["points"], serde_json::json!(w.points));
+        assert_eq!(v["lines"][0]["hidden"], serde_json::json!(w.hidden));
+        assert_eq!(
+            v["lines"][1],
+            serde_json::Value::Null,
+            "lands off the photo"
+        );
+        let v: serde_json::Value = serde_json::from_str(&c.run(&picks[..12])).unwrap();
+        assert!(v["refused"].as_str().unwrap().contains("at least 4"));
+        assert_eq!((carry_min_picks(), carry_max_picks()), (4, 12));
     }
 
     #[test]

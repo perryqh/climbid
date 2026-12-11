@@ -175,41 +175,7 @@ pub struct Projected {
     pub supported: f64,
 }
 
-/// Catmull-Rom spline through the control points, sampled about every `step` pixels.
-/// Returns the samples and, for each, the control segment it lies on.
-pub fn densify(ctrl: &[P2], step: f64) -> Vec<(P2, usize)> {
-    if ctrl.len() < 2 {
-        return ctrl.iter().map(|&p| (p, 0)).collect();
-    }
-    let at = |i: isize| ctrl[i.clamp(0, ctrl.len() as isize - 1) as usize];
-    let mut out = Vec::new();
-    for seg in 0..ctrl.len() - 1 {
-        let (p0, p1, p2, p3) = (
-            at(seg as isize - 1),
-            at(seg as isize),
-            at(seg as isize + 1),
-            at(seg as isize + 2),
-        );
-        let len = (p2[0] - p1[0]).hypot(p2[1] - p1[1]);
-        let n = ((len / step).ceil() as usize).max(1);
-        for k in 0..n {
-            let t = k as f64 / n as f64;
-            let (t2, t3) = (t * t, t * t * t);
-            let c = |a: f64, b: f64, c: f64, d: f64| {
-                0.5 * ((2.0 * b)
-                    + (-a + c) * t
-                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
-                    + (-a + 3.0 * b - 3.0 * c + d) * t3)
-            };
-            out.push((
-                [c(p0[0], p1[0], p2[0], p3[0]), c(p0[1], p1[1], p2[1], p3[1])],
-                seg,
-            ));
-        }
-    }
-    out.push((*ctrl.last().unwrap(), ctrl.len() - 2));
-    out
-}
+pub use climbid_engine_lines::carry::densify;
 
 fn dist_to_polyline(p: P2, line: &[P2]) -> f64 {
     if line.len() == 1 {

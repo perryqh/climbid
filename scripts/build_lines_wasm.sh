@@ -2,7 +2,7 @@
 # Builds the browser module of the route-line geometry (crates/lines-wasm,
 # issue 166) into crates/server/web/app/, where it is checked in:
 #
-#   lines.wasm         the module (about 100 KB)
+#   lines.wasm         the module (about 370 KB)
 #   lines-glue.js      wasm-bindgen's glue, a classic script defining climbidLinesWasm
 #
 # web/app/lines.js loads both. The module is checked in so the server build and
@@ -23,7 +23,13 @@ if [ "$have" != "$want" ]; then
   exit 1
 fi
 
-cargo build --locked --profile wasm --target wasm32-unknown-unknown -p climbid-engine-lines-wasm
+# Panic messages hold source paths. Dependencies' paths start with the cargo
+# home, which differs between machines (/root/.cargo here, /home/runner/.cargo
+# in CI), so map it to one name: the module must build byte for byte the same
+# everywhere for --check. (Adds to .cargo/config.toml's rustflags.)
+registry="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+cargo build --locked --profile wasm --target wasm32-unknown-unknown -p climbid-engine-lines-wasm \
+  --config "target.wasm32-unknown-unknown.rustflags=[\"--remap-path-prefix=$registry=/registry\"]"
 wasm=target/wasm32-unknown-unknown/wasm/climbid_engine_lines_wasm.wasm
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

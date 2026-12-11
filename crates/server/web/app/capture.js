@@ -70,16 +70,17 @@ function renderChosen() {
 }
 
 // Every climb and area, fetched once a visit and kept by the service worker, so
-// search and nearby walls work with no signal and don't wait on 2 bars.
-let allClimbs = [];
-let areas = new Map(); // uuid -> {uuid, name, parent_uuid, lat, lng}
+// search and nearby walls work with no signal and don't wait on 2 bars. The
+// searching and listing is the server's own Rust code (lines.js, issue 181).
+let catalog = null;
 async function loadClimbs() {
   try {
     const all = await climbid.call("/desk/api/climbs/all");
-    allClimbs = all.climbs;
-    areas = new Map(all.areas.map((a) => [a.uuid, a]));
+    const next = await climbidLines.catalog(all);
+    if (catalog) catalog.free();
+    catalog = next.size ? next : null;
   } catch (_) {
-    allClimbs = [];
+    catalog = null;
   }
   renderNear();
 }
@@ -89,37 +90,9 @@ async function loadClimbs() {
 const NEAR_M = 150;
 const NEAR_MAX = 6;
 
-function metres(a, b) {
-  const r = Math.PI / 180;
-  const x = (b.lng - a.lng) * r * Math.cos(((a.lat + b.lat) / 2) * r);
-  const y = (b.lat - a.lat) * r;
-  return Math.sqrt(x * x + y * y) * 6371000;
-}
-
-/** Where an area is: its own point, or its nearest ancestor's. */
-function placeOf(uuid) {
-  for (let a = areas.get(uuid), n = 0; a && n < 20; a = areas.get(a.parent_uuid), n++) {
-    if (a.lat != null && a.lng != null) return a;
-  }
-  return null;
-}
-
 /** The walls (areas holding climbs) closest to `fix`, nearest first. */
 function wallsNear(fix) {
-  const reach = Math.max(NEAR_M, 2 * fix.accuracy_m);
-  const seen = new Map();
-  for (const c of allClimbs) {
-    if (!c.area_uuid || seen.has(c.area_uuid)) continue;
-    const at = placeOf(c.area_uuid);
-    if (at) seen.set(c.area_uuid, metres(fix, at));
-  }
-  return [...seen].filter(([, d]) => d <= reach).sort((a, b) => a[1] - b[1]).slice(0, NEAR_MAX)
-    .map(([uuid, d]) => ({ area: areas.get(uuid), d }));
-}
-
-function climbsOn(areaUuid) {
-  return allClimbs.filter((c) => c.area_uuid === areaUuid).sort((a, b) =>
-    (a.left_right_index ?? 1e9) - (b.left_right_index ?? 1e9) || a.name.localeCompare(b.name));
+  return catalog.wallsNear(fix, Math.max(NEAR_M, 2 * fix.accuracy_m), NEAR_MAX);
 }
 
 let openWall = null;
@@ -127,30 +100,30 @@ let nearKey = "";
 function renderNear() {
   const box = document.getElementById("near");
   const fix = sensors.fix;
-  if (!fix || !allClimbs.length) {
-    box.textContent = !allClimbs.length ? "" : "Waiting for a location…";
+  if (!fix || !catalog) {
+    box.textContent = !catalog ? "" : "Waiting for a location…";
     nearKey = "";
     return;
   }
   const walls = wallsNear(fix);
   // Redraw only when the list or the open wall changes, not on every GPS tick.
-  const key = walls.map((w) => w.area.uuid).join() + "|" + openWall + "|" + [...chosen.keys()].join();
+  const key = walls.map((w) => w.uuid).join() + "|" + openWall + "|" + [...chosen.keys()].join();
   if (key === nearKey) return;
   nearKey = key;
   box.replaceChildren();
   if (!walls.length) { box.textContent = `No walls within ${Math.round(Math.max(NEAR_M, 2 * fix.accuracy_m))} m. Search below.`; return; }
-  for (const { area, d } of walls) {
+  for (const w of walls) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "chip" + (openWall === area.uuid ? " open" : "");
-    b.textContent = `${area.name} · ${Math.round(d)} m`;
-    b.addEventListener("click", () => { openWall = openWall === area.uuid ? null : area.uuid; renderNear(); });
+    b.className = "chip" + (openWall === w.uuid ? " open" : "");
+    b.textContent = `${w.name} · ${Math.round(w.distance_m)} m`;
+    b.addEventListener("click", () => { openWall = openWall === w.uuid ? null : w.uuid; renderNear(); });
     box.append(b);
   }
   if (!openWall) return;
   const list = document.createElement("ul");
   list.className = "matches";
-  for (const c of climbsOn(openWall)) {
+  for (const c of catalog.climbsIn(openWall)) {
     const li = document.createElement("li");
     const on = chosen.has(c.uuid);
     li.textContent = (on ? "✓ " : "") + (c.grade ? `${c.name} · ${c.grade}` : c.name);
@@ -163,21 +136,15 @@ function renderNear() {
   box.append(list);
 }
 
-/** Climbs whose name contains `q`, ignoring case, like the server's search. */
-function findClimbs(q) {
-  const needle = q.trim().toLowerCase();
-  return allClimbs.filter((c) => c.name.toLowerCase().includes(needle));
-}
-
 function search(q) {
   const list = document.getElementById("matches");
   list.replaceChildren();
   if (q.trim().length < 2) return;
-  const climbs = findClimbs(q);
+  const climbs = catalog ? catalog.search(q, 8) : [];
   if (!climbs.length) {
     const li = document.createElement("li");
     li.className = "muted";
-    li.textContent = allClimbs.length ? "No climbs match." : "Climb list not loaded yet. Open this page once with signal.";
+    li.textContent = catalog ? "No climbs match." : "Climb list not loaded yet. Open this page once with signal.";
     list.append(li);
     return;
   }
@@ -241,12 +208,14 @@ function record(blob, now, library = null) {
 }
 
 /**
- * When a library photo was taken, as near as the browser says: the file's
- * time (a phone's camera roll keeps it), unless that's implausible, then now.
+ * When a library photo was taken: its EXIF time (`exif`, from exifFacts), else
+ * the file's time (a phone's camera roll keeps it), skipping either when it's
+ * implausible (before 2020, or later than now), else now.
  */
-function takenAt(file, now) {
-  const t = file.lastModified;
-  return Number.isFinite(t) && t >= Date.UTC(2020, 0, 1) && t <= now ? t : now;
+function takenAt(file, now, exif = null) {
+  const ok = (t) => Number.isFinite(t) && t >= Date.UTC(2020, 0, 1) && t <= now;
+  if (ok(exif)) return exif;
+  return ok(file.lastModified) ? file.lastModified : now;
 }
 
 function form(item) {
@@ -590,12 +559,14 @@ async function loadStarts() {
   }
 }
 
-/** A photo's tagged climbs, left to right where OpenBeta knows the order, else as tagged. */
+/**
+ * A photo's tagged climbs, left to right where OpenBeta knows the order, else
+ * as tagged (the server's order, from the catalogue).
+ */
 function startOrder(targets) {
-  const known = new Map(allClimbs.map((c) => [c.uuid, c]));
-  const climbs = targets.filter((t) => t.type === "climb").map((t, k) => ({ uuid: t.uuid, name: t.name, k }));
-  const lr = (c) => (known.get(c.uuid) || {}).left_right_index ?? 1e9;
-  return climbs.sort((a, b) => lr(a) - lr(b) || a.k - b.k).map(({ uuid, name }) => ({ uuid, name }));
+  const climbs = targets.filter((t) => t.type === "climb").map((t) => ({ uuid: t.uuid, name: t.name }));
+  // With no catalogue (the climb list never loaded), tag order.
+  return catalog ? catalog.taggedOrder(climbs).map(({ uuid, name }) => ({ uuid, name })) : climbs;
 }
 
 /** Shows photo `id` for tapping its climbs' starts, beginning with the first not tapped yet. */
@@ -1081,7 +1052,8 @@ async function render(opening = false) {
     if (warned) release(warned.id, true); // a new photo instead of an answer: the last one is kept
     if (tapping) await finishStarts(); // the next photo: the last one's taps are kept
     document.getElementById("status").textContent = "Saving on this phone…";
-    const library = fromLibrary ? { gps: await exifGps(f), takenAt: takenAt(f, now) } : null;
+    const facts = fromLibrary ? await exifFacts(f) : null;
+    const library = facts ? { gps: facts.gps, takenAt: takenAt(f, now, facts.takenAt) } : null;
     const item = record(await prepare(f), now, library);
     held.add(item.id); // before it's queued, so an upload already running can't take it
     await queue.put(item);
