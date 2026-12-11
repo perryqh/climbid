@@ -91,11 +91,12 @@ async function fakeServer(page, { onTrace, local = false, noModule = false, phot
     }
     if (p.endsWith('/desk.js')) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
     if (p.endsWith('/desk.css')) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
-    const asset = { '/web/trace-worker.js': 'text/javascript', '/web/lines-glue.js': 'text/javascript', '/web/lines.wasm': 'application/wasm' }[p];
+    // The desk serves the worker and the module beside its page.
+    const asset = { '/trace-worker.js': 'text/javascript', '/lines-glue.js': 'text/javascript', '/lines.wasm': 'application/wasm' }[p];
     if (asset && local) {
       traces.served.push(p);
-      if (noModule && p === '/web/lines.wasm') return route.abort('failed');
-      return route.fulfill({ contentType: asset, body: fs.readFileSync(path.join(APP, p.slice('/web/'.length))) });
+      if (noModule && p === '/lines.wasm') return route.abort('failed');
+      return route.fulfill({ contentType: asset, body: fs.readFileSync(path.join(APP, p.slice(1))) });
     }
     if (p === '/web/me') return json({ email: 'a@b.test', role: 'regular', editor: false });
     if (p === '/api/trash') return json([]);
@@ -319,7 +320,7 @@ const tests = {
     await tapAt(page, b);
     await waitFor(page, async () => (await points(page)).length > 3, 'the bends');
     assert.equal(traces.length, 0, 'nothing sent to the server');
-    assert.ok(traces.served.includes('/web/lines.wasm'), 'the module was loaded');
+    assert.ok(traces.served.includes('/lines.wasm'), 'the module was loaded');
     const pts = await points(page);
     // The taps land near the crack (a click is rounded to a screen pixel); the
     // bends between them follow it, where the straight segment strays far off.
@@ -353,7 +354,7 @@ const tests = {
     await drawTwo(page);
     await waitFor(page, async () => (await points(page)).length === 4, 'the server bends');
     assert.equal(traces.length, 1);
-    assert.ok(traces.served.includes('/web/trace-worker.js'), 'the worker was tried');
+    assert.ok(traces.served.includes('/trace-worker.js'), 'the worker was tried');
     assert.equal(await page.evaluate(() => rock.broken), true, 'and given up on for this visit');
     assert.deepEqual(errors, []);
     await ctx.close();

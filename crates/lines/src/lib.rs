@@ -11,7 +11,10 @@
 //! [`share`] lays out the share image (lines, badges, legend, mark) that the
 //! browser paints (issue 145). [`trace`] routes a desk segment along the cracks
 //! and edges between two taps (issue 165).
+//!
+//! [`mask`] turns the rock pieces a person picked into a rock mask (issue 183).
 
+pub mod mask;
 pub mod share;
 pub mod trace;
 

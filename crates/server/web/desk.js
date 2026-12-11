@@ -25,8 +25,9 @@ let sel = { line: -1, point: -1, mask: -1 };
 let maskMode = false;
 // Rock pieces: the open photo split into pieces by the nightly model, each
 // flagged rock or not. In piece mode a tap flips the piece under it, and the
-// rock pieces become the photo's rock mask (the server outlines them).
-let pieces = null;         // { id, list: [{ rings, rock }], areas: [number], flags: [bool] } or null
+// rock pieces become the photo's rock mask, outlined in this browser by the
+// server's own Rust code (lines.js, issue 183) after every tap.
+let pieces = null;         // { id, list: [{ rings, rock }], flags: [bool], rust, preview } or null
 let pieceMode = false;
 let dirty = false;
 let undoStack = [], redoStack = [];
@@ -157,6 +158,7 @@ async function openPhoto(id) {
   sel = { line: -1, point: -1, mask: -1 };
   lastErrors = new Map();
   undoStack = []; redoStack = []; maskMode = false; tool = null;
+  if (pieces && pieces.rust) pieces.rust.free();
   pieces = null; pieceMode = false; renderPieces();
   loadPieces(id);
   next = null; walkSkipped = new Set(); order = null;
@@ -1159,7 +1161,7 @@ function setFollow(on) {
 
 // Follow rock in the browser (issue 165): a worker builds the photo's crack and
 // edge map from its pixels and traces each segment with the same Rust code the
-// server runs (/web/trace-worker.js with lines.wasm), so a segment bends as soon
+// server runs (trace-worker.js with lines.wasm, beside the desk page), so a segment bends as soon
 // as it is drawn instead of after a trip to the server. The server's trace route
 // stays the fallback: no workers or WebAssembly, a module that won't load, or a
 // phone too slow to build the map in time all send segments there instead.
@@ -1180,7 +1182,7 @@ function rockCall(msg, transfer = []) {
   if (rock.broken) return Promise.reject(new Error('no trace worker'));
   if (!rock.worker) {
     try {
-      rock.worker = new Worker('/web/trace-worker.js');
+      rock.worker = new Worker('trace-worker.js');
     } catch (e) {
       rockBroken();
       return Promise.reject(e);
@@ -1642,38 +1644,32 @@ function toggleMask() {
 
 // ---------- rock pieces ----------
 
-/** Area of a piece in photo pixels (even-odd rings), for picking the smallest under a tap. */
-function pieceArea(rings) {
-  let a = 0;
-  for (const r of rings) {
-    let s = 0;
-    for (let k = 0; k < r.length; k++) {
-      const p = r[k], q = r[(k + 1) % r.length];
-      s += p[0] * q[1] - q[0] * p[1];
-    }
-    a += Math.abs(s) / 2;
-  }
-  return a;
-}
-
-function insidePiece(rings, u, v) {
-  let c = false;
-  for (const r of rings) {
-    for (let k = 0, j = r.length - 1; k < r.length; j = k++) {
-      const a = r[k], b = r[j];
-      if ((a[1] > v) !== (b[1] > v) && u < a[0] + (v - a[1]) / (b[1] - a[1]) * (b[0] - a[0])) c = !c;
-    }
-  }
-  return c;
-}
-
+/**
+ * Loads the open photo's pieces and the route-line module that picks and
+ * outlines them. Piece mode is offered only once both are here: the module
+ * comes from this server too, so without it there is no signal for the pieces
+ * either.
+ */
 async function loadPieces(id) {
-  if (SUGGEST) return;
+  if (SUGGEST || typeof climbidLines === 'undefined') return;
   const r = await api('GET', `api/photos/${encodeURIComponent(id)}/pieces`);
   if (!cur || cur.id !== id || r.status !== 200 || !Array.isArray(r.json?.pieces) || !r.json.pieces.length) return;
   const list = r.json.pieces;
-  pieces = { id, list, areas: list.map((p) => pieceArea(p.rings)), flags: list.map((p) => !!p.rock) };
+  let rust;
+  try {
+    rust = await climbidLines.rockPieces(r.json.width, r.json.height, list);
+  } catch (_) {
+    return;
+  }
+  if (!cur || cur.id !== id) { rust.free(); return; }
+  if (pieces && pieces.rust) pieces.rust.free();
+  pieces = { id, list, flags: list.map((p) => !!p.rock), rust, preview: null };
   renderPieces();
+}
+
+/** The mask the current flags make, drawn while picking and set by Use. */
+function previewPieces() {
+  pieces.preview = pieces.rust.mask(pieces.flags);
 }
 
 function enterPieces() {
@@ -1681,7 +1677,8 @@ function enterPieces() {
   maskMode = false; tool = null; next = null;
   sel = { line: -1, point: -1, mask: -1 };
   pieceMode = true;
-  hint('Tap a piece to switch it between rock (green) and not rock. Then Use as rock mask.');
+  previewPieces();
+  hint('Tap a piece to switch it between rock (green) and not rock. The dashed outline is the mask it makes. Then Use as rock mask.');
   render(); renderSide(); renderPieces();
 }
 
@@ -1694,32 +1691,25 @@ function leavePieces() {
 /** Flips the smallest piece under image point `px`. */
 function flipPiece(px) {
   if (!pieces) return;
-  const u = px[0] / W(), v = px[1] / H();
-  let best = -1;
-  pieces.list.forEach((p, i) => {
-    if (insidePiece(p.rings, u, v) && (best < 0 || pieces.areas[i] < pieces.areas[best])) best = i;
-  });
+  const best = pieces.rust.at(px[0] / W(), px[1] / H());
   if (best < 0) return;
   pieces.flags[best] = !pieces.flags[best];
+  previewPieces();
   render(); renderPieces();
 }
 
-async function usePieces() {
+function usePieces() {
   if (!pieces || !cur) return;
-  const id = cur.id;
-  $('pieces-use').disabled = true;
-  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/pieces/mask`, JSON.stringify({ rock: pieces.flags }));
-  $('pieces-use').disabled = false;
-  if (!cur || cur.id !== id) return;
-  if (r.status !== 200 || !Array.isArray(r.json?.rock_mask)) {
-    hint(`Couldn't make the mask: ${failText(r)}`);
+  previewPieces();
+  const m = pieces.preview;
+  if (!m) {
+    hint("Couldn't make the mask: pick at least one rock piece big enough to outline.");
     return;
   }
-  edit(() => { cur.sidecar.rock_mask = r.json.rock_mask; sel.mask = -1; });
+  edit(() => { cur.sidecar.rock_mask = m.rock_mask; sel.mask = -1; });
   leavePieces();
-  const kept = Number(r.json.kept);
-  hint(kept < 0.95
-    ? `Rock mask set from the biggest group of rock pieces (${Math.round(kept * 100)}% of what you picked). Trace the rest by hand if it matters.`
+  hint(m.kept < 0.95
+    ? `Rock mask set from the biggest group of rock pieces (${Math.round(m.kept * 100)}% of what you picked). Trace the rest by hand if it matters.`
     : 'Rock mask set from the rock pieces. Save to keep it.');
 }
 
@@ -1742,6 +1732,12 @@ function drawPieces(svg, u) {
       fill: rock ? 'rgba(52,199,89,.35)' : 'rgba(0,0,0,.45)',
       stroke: rock ? '#34c759' : 'rgba(255,255,255,.55)', 'stroke-width': 1.2 * u }, svg);
   });
+  // The mask Use would set, so each tap shows what it does to the outline.
+  const m = pieces.preview;
+  if (m) {
+    el('polygon', { points: m.rock_mask.map(toPx).map((p) => p.join(',')).join(' '), class: 'pieces-preview',
+      fill: 'none', stroke: '#fff', 'stroke-width': 2 * u, 'stroke-dasharray': `${6 * u} ${4 * u}` }, svg);
+  }
 }
 
 // ---------- drawing ----------

@@ -11,8 +11,9 @@
 // map's is refused, so a late reply can't mix two photos up.
 "use strict";
 
-importScripts("/web/lines-glue.js");
-const ready = climbidLinesWasm({ module_or_path: "/web/lines.wasm" });
+// Beside this script: /web/ in the web app, the desk's own copies on the desk.
+importScripts(new URL("lines-glue.js", self.location.href).href);
+const ready = climbidLinesWasm({ module_or_path: new URL("lines.wasm", self.location.href).href });
 
 let map = null;
 let mapKey = null;

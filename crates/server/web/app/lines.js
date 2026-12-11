@@ -8,14 +8,17 @@
 // never loads the extraction model.
 //
 // Used by the reference-photo offer (reference.js) and the /suggest/ editor
-// (desk.js) to turn an identify answer's drawn lines into editable ones, and by
-// the share image (share.js) for its layout.
+// (desk.js) to turn an identify answer's drawn lines into editable ones, by
+// the share image (share.js) for its layout, and by the desk (desk.js) to pick
+// rock pieces and outline them as a rock mask (issue 183).
 "use strict";
 
 const climbidLines = (() => {
-  // Absolute, so the /suggest/ editor (at /suggest/) finds them too.
-  const GLUE = "/web/lines-glue.js";
-  const MODULE = "/web/lines.wasm";
+  // Beside this script: /web/ for the app's pages and /suggest/, and wherever
+  // the desk is mounted for the desk, which serves its own copy.
+  const HERE = (document.currentScript && document.currentScript.src) || "/web/lines.js";
+  const GLUE = new URL("lines-glue.js", HERE).href;
+  const MODULE = new URL("lines.wasm", HERE).href;
   let ready = null;
 
   function addScript(src) {
@@ -100,5 +103,33 @@ const climbidLines = (() => {
     }
   }
 
-  return { load, editable, answerLines, hasDrawnLines, shareScene };
+  /**
+   * A photo's rock pieces in Rust (`climbid_engine_lines::mask`, the code the
+   * server's pieces/mask route runs): `list` is the server's
+   * `[{ rings: [[[u, v], ...], ...] }, ...]` for a `width` x `height` image.
+   * Gives `{ at(u, v), mask(flags), free() }`: `at` is the index of the piece a
+   * tap means (the smallest holding it) or -1; `mask` is `{ rock_mask, kept }`
+   * for the pieces whose flag is true, or null when nothing chosen is big
+   * enough to outline. Loads the module first.
+   */
+  async function rockPieces(width, height, list) {
+    await load();
+    const r = new climbidLinesWasm.RockPieces(width, height);
+    for (const p of list) {
+      r.piece(Float64Array.from(p.rings.flat(2)), Uint32Array.from(p.rings, (ring) => ring.length));
+    }
+    return {
+      at: (u, v) => r.at(u, v),
+      mask(flags) {
+        const out = r.mask(Uint8Array.from(flags, (f) => (f ? 1 : 0)));
+        if (!out.length) return null;
+        const pts = [];
+        for (let k = 1; k + 1 < out.length; k += 2) pts.push([out[k], out[k + 1]]);
+        return { rock_mask: pts, kept: out[0] };
+      },
+      free: () => r.free(),
+    };
+  }
+
+  return { load, editable, answerLines, hasDrawnLines, shareScene, rockPieces };
 })();

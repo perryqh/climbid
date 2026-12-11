@@ -8,12 +8,18 @@ and guesses which pieces are rock. On the desk you fix the guess with taps.
 
 When a photo has pieces, the mask row shows **Pick rock pieces**. In that
 mode every piece is outlined; rock pieces are green. Tap or click a piece to
-flip it (where pieces overlap, the smallest one under the tap flips). **Use
-as rock mask** asks the server to join the rock pieces into one outline and
-puts it on the photo as an ordinary edit: one Undo takes it off, and Save
+flip it (where pieces overlap, the smallest one under the tap flips). A
+dashed outline shows the mask the rock pieces make, redrawn after every tap.
+**Use as rock mask** puts that outline on the photo as an ordinary edit: one Undo takes it off, and Save
 saves it like any other change. If the rock pieces don't touch, only the
 biggest group is kept and the desk says how much of your pick that was.
 Esc or Cancel leaves the mask as it was.
+
+The joining runs in the browser: `crates/lines/src/mask.rs`, compiled into the
+small route-line module (`lines.wasm`, issue 183), so taps cost no round trip
+to the server. The server runs the same code for
+`POST /desk/api/photos/{id}/pieces/mask`. Without the module (an old browser,
+or the desk served without it) piece mode isn't offered.
 
 ## The nightly job
 

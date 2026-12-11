@@ -316,8 +316,11 @@ async fn desk_guard(State(st): State<Arc<Server>>, mut req: Request, next: Next)
     r
 }
 
-/// The desk page loads nothing from other sites.
-const DESK_CSP: &str = "default-src 'self'; img-src 'self' blob: data:; \
+/// The desk page loads nothing from other sites. It may compile WebAssembly
+/// (`wasm-unsafe-eval`): the route-line module (`lines.wasm`), which outlines
+/// rock pieces and turns Identify's lines into editable ones.
+const DESK_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+    img-src 'self' blob: data:; \
     base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 pub(crate) fn not_found() -> Response {

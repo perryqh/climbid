@@ -65,6 +65,85 @@ let climbidLinesWasm = (function(exports) {
     exports.EdgeMap = EdgeMap;
 
     /**
+     * A photo's rock pieces (`climbid_engine_lines::mask`), added a piece at a
+     * time: `new RockPieces(width, height)`, `piece(points, ringLengths)` for each
+     * piece in the server's order, then `at(u, v)` for the piece a tap means and
+     * `mask(rock)` for the rock mask of the pieces flagged rock.
+     */
+    class RockPieces {
+        __destroy_into_raw() {
+            const ptr = this.__wbg_ptr;
+            this.__wbg_ptr = 0;
+            RockPiecesFinalization.unregister(this);
+            return ptr;
+        }
+        free() {
+            const ptr = this.__destroy_into_raw();
+            wasm.__wbg_rockpieces_free(ptr, 0);
+        }
+        /**
+         * The index of the piece a tap at `(u, v)` (photo fractions) means: the
+         * smallest holding it. -1 when none does.
+         * @param {number} u
+         * @param {number} v
+         * @returns {number}
+         */
+        at(u, v) {
+            const ret = wasm.rockpieces_at(this.__wbg_ptr, u, v);
+            return ret;
+        }
+        /**
+         * The rock mask of the pieces whose `rock` flag is 1 (missing flags count
+         * as 0): `[kept, x0, y0, x1, y1, ...]`, or empty when nothing chosen is big
+         * enough to outline.
+         * @param {Uint8Array | number[]} rock
+         * @returns {Float64Array}
+         */
+        mask(rock) {
+            const ptr0 = passArray8ToWasm0(rock, wasm.__wbindgen_malloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.rockpieces_mask(this.__wbg_ptr, ptr0, len0);
+            var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+            wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+            return v2;
+        }
+        /**
+         * For the `width` x `height` image the pieces were made on (any scale).
+         * @param {number} width
+         * @param {number} height
+         */
+        constructor(width, height) {
+            const ret = wasm.rockpieces_new(width, height);
+            this.__wbg_ptr = ret;
+            RockPiecesFinalization.register(this, this.__wbg_ptr, this);
+            return this;
+        }
+        /**
+         * The next piece: its rings' points one after another as `[x0, y0, x1, y1,
+         * ...]` in photo fractions, and how many points each ring has. Points past
+         * the rings' lengths are ignored.
+         * @param {Float64Array | number[]} points
+         * @param {Uint32Array | number[]} ring_lengths
+         */
+        piece(points, ring_lengths) {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passArrayF64ToWasm0(points, wasm.__wbindgen_malloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passArray32ToWasm0(ring_lengths, wasm.__wbindgen_malloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 8, 8); }
+                throw e;
+            }
+            wasm.rockpieces_piece(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        }
+    }
+    if (Symbol.dispose) RockPieces.prototype[Symbol.dispose] = RockPieces.prototype.free;
+    exports.RockPieces = RockPieces;
+
+    /**
      * The share image's layout (`climbid_engine_lines::share`), built a climb at
      * a time: `new ShareScene(width, height, area)`, `climb(...)` for each climb in
      * the answer's order, then `json()`.
@@ -201,6 +280,9 @@ let climbidLinesWasm = (function(exports) {
     const EdgeMapFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_edgemap_free(ptr, 1));
+    const RockPiecesFinalization = (typeof FinalizationRegistry === 'undefined')
+        ? { register: () => {}, unregister: () => {} }
+        : new FinalizationRegistry(ptr => wasm.__wbg_rockpieces_free(ptr, 1));
     const ShareSceneFinalization = (typeof FinalizationRegistry === 'undefined')
         ? { register: () => {}, unregister: () => {} }
         : new FinalizationRegistry(ptr => wasm.__wbg_sharescene_free(ptr, 1));
@@ -223,12 +305,27 @@ let climbidLinesWasm = (function(exports) {
         return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
     }
 
+    let cachedUint32ArrayMemory0 = null;
+    function getUint32ArrayMemory0() {
+        if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+            cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+        }
+        return cachedUint32ArrayMemory0;
+    }
+
     let cachedUint8ArrayMemory0 = null;
     function getUint8ArrayMemory0() {
         if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
             cachedUint8ArrayMemory0 = new Uint8Array(wasm.memory.buffer);
         }
         return cachedUint8ArrayMemory0;
+    }
+
+    function passArray32ToWasm0(arg, malloc) {
+        const ptr = malloc(arg.length * 4, 4) >>> 0;
+        getUint32ArrayMemory0().set(arg, ptr / 4);
+        WASM_VECTOR_LEN = arg.length;
+        return ptr;
     }
 
     function passArray8ToWasm0(arg, malloc) {
@@ -315,6 +412,7 @@ let climbidLinesWasm = (function(exports) {
         wasm = instance.exports;
         wasmModule = module;
         cachedFloat64ArrayMemory0 = null;
+        cachedUint32ArrayMemory0 = null;
         cachedUint8ArrayMemory0 = null;
         wasm.__wbindgen_start();
         return wasm;
