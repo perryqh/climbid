@@ -10,6 +10,7 @@ license.workspace = true
 anyhow.workspace = true
 clap = { workspace = true, optional = true }
 climbid-engine-extract = { path = "../extract" }
+climbid-engine-lines = { path = "../lines" }
 climbid-engine-topo = { path = "../topo", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 imageproc = { version = "0.27.0", default-features = false, optional = true }

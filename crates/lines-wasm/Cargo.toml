@@ -1,0 +1,17 @@
+[package]
+name = "climbid-engine-lines-wasm"
+description = "Browser build of the route-line geometry: wasm-bindgen wrapper around climbid-engine-lines"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+climbid-engine-lines = { path = "../lines" }
+wasm-bindgen = "=0.2.130"
+
+[lints]
+workspace = true

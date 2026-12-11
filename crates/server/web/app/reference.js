@@ -11,68 +11,6 @@
 // The server refuses a suggestion without consent=true as well.
 "use strict";
 
-/** Rounds a fraction to 5 places, inside the photo. */
-function refRound(v) { return Math.min(1, Math.max(0, Math.round(v * 1e5) / 1e5)); }
-
-function refDistToSegment(p, a, b) {
-  const dx = b[0] - a[0], dy = b[1] - a[1], len = dx * dx + dy * dy;
-  const t = len ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
-  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
-}
-
-/**
- * Fewer points, same shape: Ramer-Douglas-Peucker between the `fixed` indexes,
- * which are always kept. Returns the kept indexes, in order.
- */
-function refSimplify(pts, eps, fixed) {
-  const keep = new Set(fixed);
-  const f = [...keep].sort((x, y) => x - y);
-  const stack = [];
-  for (let i = 0; i + 1 < f.length; i++) stack.push([f[i], f[i + 1]]);
-  while (stack.length) {
-    const [a, b] = stack.pop();
-    let best = -1, bestD = eps;
-    for (let i = a + 1; i < b; i++) {
-      const d = refDistToSegment(pts[i], pts[a], pts[b]);
-      if (d > bestD) { best = i; bestD = d; }
-    }
-    if (best >= 0) { keep.add(best); stack.push([a, best], [best, b]); }
-  }
-  return [...keep].sort((x, y) => x - y);
-}
-
-/**
- * An identify answer's drawn lines as the lines a suggestion carries: the same
- * conversion the /suggest/ editor makes when it opens a photo (desk.js
- * linesFromAnswer), so a crag admin reviews the same lines either way. Points
- * where a line goes from seen to hidden or back are kept; a kept stretch is
- * hidden when most of what it stands for was dashed.
- */
-function answerLines(resp) {
-  const out = [];
-  for (const c of resp.climbs || []) {
-    if (!c.line || c.line.points.length < 2) continue;
-    const pts = c.line.points.map(([x, y]) => [refRound(x), refRound(y)]);
-    const dashed = c.line.dashed || [];
-    const fixed = [0, pts.length - 1];
-    for (let i = 1; i < pts.length - 1; i++) if (!!dashed[i] !== !!dashed[i - 1]) fixed.push(i);
-    const keep = refSimplify(pts, 0.004, fixed);
-    const line = { climb_uuid: c.climb_uuid, climb_name: c.name, points: keep.map((i) => pts[i]), start: "ground", end: "top" };
-    const hidden = [];
-    for (let k = 0; k + 1 < keep.length; k++) {
-      let n = 0;
-      for (let i = keep[k]; i < keep[k + 1]; i++) if (dashed[i]) n++;
-      if (n * 2 > keep[k + 1] - keep[k]) {
-        const last = hidden[hidden.length - 1];
-        if (last && last[1] === k) last[1] = k + 1; else hidden.push([k, k + 1]);
-      }
-    }
-    if (hidden.length) line.hidden = hidden;
-    out.push(line);
-  }
-  return out;
-}
-
 /** A random id for this photo's suggestion; the same one on every retry. */
 function refRandomId() {
   const b = new Uint8Array(12);
@@ -93,7 +31,7 @@ async function refRemember(entry, changes) {
 function shouldOfferReference(entry) {
   const resp = entry.resp;
   return !!(resp && resp.status === "match" && resp.new_view === true && entry.blob
-    && !entry.suggested && !entry.declinedReference && answerLines(resp).length);
+    && !entry.suggested && !entry.declinedReference && climbidLines.hasDrawnLines(resp));
 }
 
 /** The suggestion form for `entry`, with Identify's lines on it as guesses. */
@@ -204,7 +142,10 @@ function referenceOffer(entry) {
     status.textContent = "Sending…";
     let r;
     try {
-      r = await climbid.call("/web/suggestions", { method: "POST", body: referenceForm(entry, answerLines(entry.resp)) });
+      // Identify's lines as editable ones, by the same Rust code the server and
+      // the /suggest/ editor use (lines.js), so a crag admin reviews the same lines either way.
+      const lines = await climbidLines.answerLines(entry.resp);
+      r = await climbid.call("/web/suggestions", { method: "POST", body: referenceForm(entry, lines) });
     } catch (e) {
       send.disabled = !tick.checked;
       status.textContent = e.status

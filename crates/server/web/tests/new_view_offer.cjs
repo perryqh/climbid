@@ -30,6 +30,9 @@ const FILES = {
   '/web/app.css': ['app.css', 'text/css'],
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/store.js': ['store.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
   '/web/reference.js': ['reference.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
   '/web/pretend.js': ['pretend.js', 'text/javascript'],
@@ -247,8 +250,8 @@ async function sendsThePhotoWithIdentifysLinesAndConsent(browser) {
   assert.match(text('captured_at_millis'), /^\d+$/);
   // The same photo Identify got, byte for byte.
   assert.ok(f.photo.equals(s.identifies[0].photo), 'the photo identify saw');
-  // Identify's drawn line, cut to the points that matter, with its hidden stretch;
-  // the legend-only climb has no line and isn't sent.
+  // Identify's drawn line, cut to the points that matter, with its hidden stretch
+  // (by the Rust module, lines.wasm); the legend-only climb has no line and isn't sent.
   const lines = JSON.parse(text('lines'));
   assert.equal(lines.length, 1);
   assert.equal(lines[0].climb_uuid, 'c1');

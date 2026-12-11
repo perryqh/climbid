@@ -50,6 +50,11 @@ pub(crate) const HISTORY_HTML: &str = include_str!("../web/app/history.html");
 pub(crate) const HISTORY_JS: &str = include_str!("../web/app/history.js");
 pub(crate) const STORE_JS: &str = include_str!("../web/app/store.js");
 pub(crate) const REFERENCE_JS: &str = include_str!("../web/app/reference.js");
+/// The route-line module (issue 166): its loader, wasm-bindgen's glue, and the
+/// module itself, built by `scripts/build_lines_wasm.sh` and checked in.
+pub(crate) const LINES_JS: &str = include_str!("../web/app/lines.js");
+pub(crate) const LINES_GLUE_JS: &str = include_str!("../web/app/lines-glue.js");
+pub(crate) const LINES_WASM: &[u8] = include_bytes!("../web/app/lines.wasm");
 pub(crate) const SENDS_HTML: &str = include_str!("../web/app/sends.html");
 pub(crate) const SENDS_JS: &str = include_str!("../web/app/sends.js");
 pub(crate) const SHARE_JS: &str = include_str!("../web/app/share.js");
@@ -68,7 +73,8 @@ pub(crate) const ICON_512: &[u8] = include_bytes!("../web/app/icons/icon-512.png
 pub(crate) const PEDESTAL_WEBP: &[u8] = include_bytes!("../web/app/pedestal-buttress.webp");
 
 /// Pages may load Google's sign-in script and frame, and nothing else off-site,
-/// and may compile WebAssembly (`wasm-unsafe-eval`): the identify page's extraction module.
+/// and may compile WebAssembly (`wasm-unsafe-eval`): the identify page's extraction
+/// module and the route-line module (`lines.wasm`).
 const CSP: &str = "default-src 'self'; \
     script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; \
     style-src 'self' https://accounts.google.com/gsi/style; \
@@ -135,6 +141,15 @@ pub fn routes() -> Router<Arc<Server>> {
             "/web/store.js",
             get(|s| asset(s, "text/javascript", STORE_JS)),
         )
+        .route(
+            "/web/lines.js",
+            get(|s| asset(s, "text/javascript", LINES_JS)),
+        )
+        .route(
+            "/web/lines-glue.js",
+            get(|s| asset(s, "text/javascript", LINES_GLUE_JS)),
+        )
+        .route("/web/lines.wasm", get(lines_wasm))
         .route(
             "/web/reference.js",
             get(|s| asset(s, "text/javascript", REFERENCE_JS)),
@@ -391,6 +406,15 @@ pub(crate) async fn asset(
     let mut r = with_headers(body.into_response(), content_type, false);
     // Re-check on every load: a phone holding yesterday's script misses fixes
     // (and, before the service worker existed, never registered it).
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r
+}
+
+/// The route-line module. Re-checked on every load like the scripts, since its
+/// glue (`lines-glue.js`) must match it; the service worker keeps a copy.
+async fn lines_wasm(st: State<Arc<Server>>) -> Response {
+    let mut r = image(st, "application/wasm", LINES_WASM).await;
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r

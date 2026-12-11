@@ -12,8 +12,6 @@ use climbid_engine_topo::format::{Line, Pt};
 
 /// A carried line has to land at least this much inside the target photo.
 pub const MIN_IN_FRAME: f64 = 0.3;
-/// Simplifying tolerance for a carried line, as a fraction of the photo side.
-const SIMPLIFY: f64 = 0.004;
 
 /// What becomes of one climb's line on the target photo.
 #[derive(Debug, Clone, PartialEq)]
@@ -283,94 +281,20 @@ fn hull_area(pts: &[Pt]) -> f64 {
 }
 
 /// A sidecar line from a projected one: the part inside the frame, simplified,
-/// with the source's hidden stretches kept. Markers don't carry over.
+/// with the source's hidden stretches kept (`climbid_engine_lines::editable`,
+/// the same conversion the browser makes). Markers don't carry over.
 fn to_line(src: &Line, pts: &[Pt], hidden: &[bool]) -> Option<Line> {
-    let inside = |q: &Pt| (-0.01..=1.01).contains(&q[0]) && (-0.01..=1.01).contains(&q[1]);
-    let first = pts.iter().position(inside)?;
-    let last = pts.iter().rposition(inside)?;
-    if last <= first {
-        return None;
-    }
-    let pts: Vec<Pt> = pts[first..=last]
-        .iter()
-        .map(|q| [round(q[0]), round(q[1])])
-        .collect();
-    let hidden: Vec<bool> = (first..last)
-        .map(|i| hidden.get(i).copied().unwrap_or(false))
-        .collect();
-    let mut fixed = vec![0, pts.len() - 1];
-    for i in 1..hidden.len() {
-        if hidden[i] != hidden[i - 1] {
-            fixed.push(i);
-        }
-    }
-    let keep = simplify(&pts, SIMPLIFY, &fixed);
-    let mut ranges: Vec<[usize; 2]> = Vec::new();
-    for k in 0..keep.len() - 1 {
-        // A kept segment is hidden when the stretch it stands for was.
-        let (a, b) = (keep[k], keep[k + 1]);
-        let n = (a..b)
-            .filter(|&i| hidden.get(i).copied().unwrap_or(false))
-            .count();
-        if n * 2 > b - a {
-            match ranges.last_mut() {
-                Some(r) if r[1] == k => r[1] = k + 1,
-                _ => ranges.push([k, k + 1]),
-            }
-        }
-    }
+    let e = climbid_engine_lines::editable(pts, hidden)?;
     Some(Line {
         climb_uuid: src.climb_uuid.clone(),
         climb_name: src.climb_name.clone(),
-        points: keep.iter().map(|&i| pts[i]).collect(),
-        hidden: ranges,
+        points: e.points,
+        hidden: e.hidden,
         start: src.start,
         end: src.end,
         markers: vec![],
         note: src.note.clone(),
     })
-}
-
-fn round(v: f64) -> f64 {
-    ((v * 1e5).round() / 1e5).clamp(0.0, 1.0)
-}
-
-/// Ramer-Douglas-Peucker between the `fixed` indexes, which are always kept.
-fn simplify(pts: &[Pt], eps: f64, fixed: &[usize]) -> Vec<usize> {
-    let mut keep: Vec<usize> = fixed.to_vec();
-    keep.sort_unstable();
-    keep.dedup();
-    let mut stack: Vec<(usize, usize)> = keep.windows(2).map(|w| (w[0], w[1])).collect();
-    while let Some((a, b)) = stack.pop() {
-        let mut best = None;
-        let mut best_d = eps;
-        for i in a + 1..b {
-            let d = dist_to_segment(pts[i], pts[a], pts[b]);
-            if d > best_d {
-                best = Some(i);
-                best_d = d;
-            }
-        }
-        if let Some(i) = best {
-            keep.push(i);
-            stack.push((a, i));
-            stack.push((i, b));
-        }
-    }
-    keep.sort_unstable();
-    keep.dedup();
-    keep
-}
-
-fn dist_to_segment(p: Pt, a: Pt, b: Pt) -> f64 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let len = dx * dx + dy * dy;
-    let t = if len > 0.0 {
-        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }
 
 #[cfg(test)]
