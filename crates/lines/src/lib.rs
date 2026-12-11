@@ -9,7 +9,8 @@
 //! One copy, so the two can't drift apart (issue 166).
 //!
 //! [`share`] lays out the share image (lines, badges, legend, mark) that the
-//! browser paints (issue 145).
+//! browser paints (issue 145). [`trace`] routes a desk segment along the cracks
+//! and edges between two taps (issue 165).
 //!
 //! [`mask`] turns the rock pieces a person picked into a rock mask (issue 183).
 //! [`carry`] carries lines between two photos by spots a person tapped on
@@ -19,6 +20,7 @@ pub mod carry;
 pub mod homography;
 pub mod mask;
 pub mod share;
+pub mod trace;
 
 /// A point as fractions of the photo's width and height.
 pub type Pt = [f64; 2];

@@ -314,6 +314,7 @@ async fn assets_have_their_types() {
         ("/web/lines.js", "text/javascript"),
         ("/web/lines-glue.js", "text/javascript"),
         ("/web/lines.wasm", "application/wasm"),
+        ("/web/trace-worker.js", "text/javascript"),
         ("/web/extract-worker.js", "text/javascript"),
         ("/web/phone.js", "text/javascript"),
         ("/web/offline.js", "text/javascript"),
@@ -338,16 +339,20 @@ async fn assets_have_their_types() {
 async fn the_route_line_module_is_small_real_wasm_with_matching_glue() {
     // The module and its glue are checked in (scripts/build_lines_wasm.sh; CI
     // rebuilds them and fails on a difference). Small, so pages that only handle
-    // lines never pay for the extraction model.
+    // lines never pay for the extraction model. The desk's rock tracing (issue
+    // 165) took it from about 75 KB to about 100 KB.
     assert_eq!(&LINES_WASM[..4], b"\0asm");
     // Rock pieces (issue 183), Follow tracing (issue 165), the climb catalogue
-    // (issue 181, with serde_json) and the save checks (issue 182) live here
-    // too; still a small fraction of the 6 MB extraction module.
+    // (issue 181, with serde_json), the save checks (issue 182), Carry by picks
+    // (issue 184) and the EXIF reader (issue 185) live here too: about 480 KB,
+    // still a small fraction of the 6 MB extraction module.
     assert!(LINES_WASM.len() < 500_000, "{} bytes", LINES_WASM.len());
     assert!(LINES_GLUE_JS.starts_with("let climbidLinesWasm = (function(exports) {"));
     assert!(LINES_GLUE_JS.contains("exports.editable = editable;"));
     // The share image's layout (issue 145) is in the same module.
     assert!(LINES_GLUE_JS.contains("exports.ShareScene = ShareScene;"));
+    // So is the desk's rock tracing (issue 165).
+    assert!(LINES_GLUE_JS.contains("exports.EdgeMap = EdgeMap;"));
     // So are the desk's rock pieces (issue 183).
     assert!(LINES_GLUE_JS.contains("exports.RockPieces = RockPieces;"));
     // And the climb catalogue and distances (issue 181), which Field Mode and
@@ -1400,6 +1405,7 @@ async fn desk_page_sends_strangers_to_sign_in_and_has_headers() {
         ("/desk/lines.js", "text/javascript"),
         ("/desk/lines-glue.js", "text/javascript"),
         ("/desk/lines.wasm", "application/wasm"),
+        ("/desk/trace-worker.js", "text/javascript"),
     ] {
         let (s, h, body) = send(&d.app, get(asset, Some(&perry))).await;
         assert_eq!(s, StatusCode::OK, "{asset}");

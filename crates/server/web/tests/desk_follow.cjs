@@ -1,6 +1,8 @@
-// Browser tests for Follow rock on the desk: each new segment is sent to the
-// server's trace route and its bends come back as their own undo step. The
-// server is faked with Playwright routes, so this needs only crates/server/web.
+// Browser tests for Follow rock on the desk: each new segment is traced along
+// the rock, in the browser by the route-line module in a worker when it loads
+// (issue 165), else by the server's trace route, and its bends come in as their
+// own undo step. The server is faked with Playwright routes, so this needs only
+// crates/server/web.
 //
 //   node crates/server/web/tests/desk_follow.cjs
 //
@@ -16,8 +18,8 @@ const { chromium } = require('playwright');
 const WEB = path.join(__dirname, '..');
 const W = 1200, H = 800;
 
-/** A plain grey PNG of w x h, so the browser has a real image to lay out. */
-function png(w, h) {
+/** A grey PNG of w x h (plain unless `shade(x, y)` gives each pixel 0-255). */
+function png(w, h, shade) {
   const crcTable = Array.from({ length: 256 }, (_, n) => {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -37,8 +39,13 @@ function png(w, h) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
   ihdr[8] = 8; ihdr[9] = 0;
-  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w, 0x80)]);
-  const raw = Buffer.concat(Array.from({ length: h }, () => row));
+  const plain = Buffer.concat([Buffer.from([0]), Buffer.alloc(w, 0x80)]);
+  const raw = Buffer.concat(Array.from({ length: h }, (_, y) => {
+    if (!shade) return plain;
+    const row = Buffer.alloc(w + 1);
+    for (let x = 0; x < w; x++) row[x + 1] = shade(x, y);
+    return row;
+  }));
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
@@ -46,6 +53,13 @@ function png(w, h) {
 }
 
 const IMAGE = png(W, H);
+const APP = path.join(WEB, 'app');
+
+// A photo bigger than the working size (so the desk scales it down to trace), of
+// grainy rock with a wavy dark crack down the middle: crack centre at x = crackX(y).
+const CW = 2000, CH = 1000;
+const crackX = (y) => CW / 2 + 50 * Math.sin(y / 120);
+const CRACKED = png(CW, CH, (x, y) => (Math.abs(x + 0.5 - crackX(y + 0.5)) <= 3 ? 40 : 128 + ((x * 7 + y * 13) % 9)));
 const CLIMB = { uuid: 'c1', name: 'Pine Crack', grade: '5.7' };
 
 /** A bend halfway along the segment, `dx` across, as the server would send. */
@@ -58,9 +72,14 @@ function bent(from, to, dx = 0.03) {
 /**
  * Serves the desk from disk and fakes its API. `onTrace(body)` answers trace
  * requests: { status, json, delay } (default: one bend). Returns the requests.
+ * With `local`, also serves the trace worker and the route-line module (unless
+ * `noModule`), so segments are traced in the browser; `photo` is then the
+ * cracked photo.
  */
-async function fakeServer(page, { onTrace } = {}) {
+async function fakeServer(page, { onTrace, local = false, noModule = false, photo = null } = {}) {
   const traces = [];
+  traces.served = [];
+  const [pw, ph, image, type] = photo ? [CW, CH, photo, 'image/png'] : [W, H, IMAGE, 'image/png'];
   await page.route('http://desk.test/**', async (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname;
@@ -72,14 +91,21 @@ async function fakeServer(page, { onTrace } = {}) {
     }
     if (p.endsWith('/desk.js')) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
     if (p.endsWith('/desk.css')) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
+    // The desk serves the worker and the module beside its page.
+    const asset = { '/trace-worker.js': 'text/javascript', '/lines-glue.js': 'text/javascript', '/lines.wasm': 'application/wasm' }[p];
+    if (asset && local) {
+      traces.served.push(p);
+      if (noModule && p === '/lines.wasm') return route.abort('failed');
+      return route.fulfill({ contentType: asset, body: fs.readFileSync(path.join(APP, p.slice(1))) });
+    }
     if (p === '/web/me') return json({ email: 'a@b.test', role: 'regular', editor: false });
     if (p === '/api/trash') return json([]);
     if (p === '/api/photos') return json([{ id: 'p1', rel: 'p1.jpg', area: { name: 'Pine Wall' }, status: 'none', lines: 0, captured_at: '2026-12-02T16:19:23Z' }]);
-    if (p === '/api/photos/p1/image') return route.fulfill({ contentType: 'image/png', body: IMAGE });
+    if (p === '/api/photos/p1/image') return route.fulfill({ contentType: type, body: image });
     if (p === '/api/photos/p1/climbs') return json({ tagged: [CLIMB], areas: [], area_name: 'Pine Wall' });
     if (p === '/api/photos/p1/origins') return json([]);
     if (p === '/api/photos/p1/annotation' && req.method() === 'GET') {
-      return json({ sidecar: { photo: { width: W, height: H, role: 'reference' }, lines: [] }, saved: false, issues: [] });
+      return json({ sidecar: { photo: { width: pw, height: ph, role: 'reference' }, lines: [] }, saved: false, issues: [] });
     }
     if (p === '/api/photos/p1/annotation' && req.method() === 'PUT') {
       const sidecar = JSON.parse(req.postData());
@@ -130,6 +156,25 @@ async function waitFor(page, fn, what) {
     await page.waitForTimeout(50);
   }
   assert.fail(`timed out waiting for ${what}`);
+}
+
+/** Clicks the photo at a spot given in photo fractions. */
+async function tapAt(page, [fx, fy]) {
+  const r = await page.evaluate(() => { const b = document.getElementById('img').getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; });
+  await page.mouse.click(r.x + fx * r.w, r.y + fy * r.h);
+}
+
+/** Largest distance in photo pixels from the line (sampled along it) to the crack. */
+function offCrack(pts) {
+  let worst = 0;
+  for (let i = 1; i < pts.length; i++) {
+    for (let k = 0; k <= 20; k++) {
+      const x = (pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k / 20) * CW;
+      const y = (pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k / 20) * CH;
+      worst = Math.max(worst, Math.abs(x - crackX(y)));
+    }
+  }
+  return worst;
 }
 
 const tests = {
@@ -263,6 +308,54 @@ const tests = {
     await waitFor(page, async () => (await points(page)).length === 3, 'the one good bend');
     assert.deepEqual((await points(page))[1], [0.4, 0.5]);
     assert.equal(traces.length, 1);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'with the route-line module, a segment follows the crack in the browser, with no trip to the server'(browser) {
+    const { ctx, page, traces, errors } = await open(browser, { local: true, photo: CRACKED }, { storage: { 'climbid-desk-follow': '1' } });
+    await page.click('#tagged li');
+    const a = [crackX(150) / CW, 150 / CH], b = [crackX(850) / CW, 850 / CH];
+    await tapAt(page, a);
+    await tapAt(page, b);
+    await waitFor(page, async () => (await points(page)).length > 3, 'the bends');
+    assert.equal(traces.length, 0, 'nothing sent to the server');
+    assert.ok(traces.served.includes('/lines.wasm'), 'the module was loaded');
+    const pts = await points(page);
+    // The taps land near the crack (a click is rounded to a screen pixel); the
+    // bends between them follow it, where the straight segment strays far off.
+    assert.ok(offCrack([a, b]) > 40, 'the straight segment is off the crack');
+    const off = offCrack(pts.slice(1, -1));
+    assert.ok(off < 12, `bends stray ${off.toFixed(1)} px from the crack: ${JSON.stringify(pts)}`);
+    assert.match(await page.textContent('#hint'), /Followed the rock/);
+    await page.click('#save');
+    await waitFor(page, async () => (traces.saves || []).length === 1, 'the save');
+    assert.deepEqual(JSON.parse(traces.saves[0].methods || '{}'), { c1: 'traced' });
+    await page.click('#undo');
+    assert.equal((await points(page)).length, 2, 'one undo: straight again');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'with the route-line module, plain rock stays straight without asking the server'(browser) {
+    const { ctx, page, traces, errors } = await open(browser, { local: true }, { storage: { 'climbid-desk-follow': '1' } });
+    await drawTwo(page);
+    await waitFor(page, async () => page.evaluate(() => following === 0 && rock.built !== null), 'the trace');
+    await page.waitForTimeout(300);
+    assert.equal((await points(page)).length, 2);
+    assert.equal(traces.length, 0, 'nothing sent to the server');
+    assert.equal(await page.evaluate(() => rock.broken), false);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'when the route-line module will not load, segments go to the server'(browser) {
+    const { ctx, page, traces, errors } = await open(browser, { local: true, noModule: true }, { storage: { 'climbid-desk-follow': '1' } });
+    await drawTwo(page);
+    await waitFor(page, async () => (await points(page)).length === 4, 'the server bends');
+    assert.equal(traces.length, 1);
+    assert.ok(traces.served.includes('/trace-worker.js'), 'the worker was tried');
+    assert.equal(await page.evaluate(() => rock.broken), true, 'and given up on for this visit');
     assert.deepEqual(errors, []);
     await ctx.close();
   },

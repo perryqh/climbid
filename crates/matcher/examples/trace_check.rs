@@ -6,7 +6,7 @@
 //! white, traced ones green (red where the trace stayed straight). Also writes the
 //! cost map next to `out` as `<out>.cost.png`.
 use climbid_engine_matcher::features::load_upright;
-use climbid_engine_matcher::trace::EdgeMap;
+use climbid_engine_matcher::trace;
 use image::Rgb;
 use imageproc::drawing::draw_line_segment_mut;
 
@@ -17,9 +17,9 @@ fn main() -> anyhow::Result<()> {
     };
     let img = load_upright(photo.as_ref())?;
     let t0 = std::time::Instant::now();
-    let map = EdgeMap::from_image(&img);
+    let map = trace::from_image(&img);
     eprintln!("edge map {:?} in {:?}", map.size(), t0.elapsed());
-    map.cost_image().save(format!("{out}.cost.png"))?;
+    trace::cost_image(&map).save(format!("{out}.cost.png"))?;
     let mut rgb = img.to_rgb8();
     let (w, h) = (rgb.width() as f32, rgb.height() as f32);
     let px = |p: [f64; 2]| (p[0] as f32 * w, p[1] as f32 * h);
@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
         let (a, b) = ([v[0], v[1]], [v[2], v[3]]);
         let t1 = std::time::Instant::now();
         let t = map.trace(a, b);
-        let cost = map.cost_image();
+        let cost = trace::cost_image(&map);
         let (cw, ch) = (f64::from(cost.width()), f64::from(cost.height()));
         let mut samples = Vec::new();
         for q in t.points.windows(2) {

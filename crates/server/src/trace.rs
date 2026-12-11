@@ -5,10 +5,14 @@
 //! Building a photo's edge map decodes the full photo (about a second and 40 MB
 //! on the Droplet), so maps are kept for the few photos being drawn on, and only
 //! one is built at a time. Each segment after that takes a few milliseconds.
+//!
+//! The desk traces in the browser first (`web/app/trace-worker.js` running the
+//! same code from `lines.wasm`, issue 165), so this route is the fallback for a
+//! browser that can't: no workers or WebAssembly, or too slow to build the map.
 
 use crate::desk::{ApiError, Scope, State, crags};
 use axum::extract::{Extension, Json, Path as UrlPath, State as AxState};
-use climbid_engine_matcher::trace::EdgeMap;
+use climbid_engine_matcher::trace::{self as rock, EdgeMap};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -90,7 +94,7 @@ impl EdgeCache {
         if let Some(m) = self.get(&key) {
             return Ok(m);
         }
-        let map = Arc::new(EdgeMap::load(path)?);
+        let map = Arc::new(rock::load(path)?);
         self.built
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut maps = self

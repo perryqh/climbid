@@ -45,7 +45,8 @@ let tool = null;           // 'hidden' or a marker kind: what the next tap does
 let penDown = false;       // while a pen touches the screen, the palm resting on it is ignored
 const FOLLOW_KEY = 'climbid-desk-follow';
 // Follow rock: each new segment is routed along the crack or edge between the
-// two taps by the server. Off in suggest mode (no server route there).
+// two taps, in the browser when it can (see prepareRock), else by the server.
+// Off in suggest mode (no server route there).
 let follow = !SUGGEST && localGet(FOLLOW_KEY) === '1';
 let following = 0;         // trace requests in flight
 const TRACE_TIMEOUT_MS = 8000;
@@ -177,6 +178,7 @@ async function openPhoto(id) {
     const svg = $('overlay');
     svg.setAttribute('width', W); svg.setAttribute('height', H); svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     fit(); render();
+    prepareRock();
   };
   img.src = `api/photos/${encodeURIComponent(id)}/image`;
   renderPhotoProps();
@@ -1214,18 +1216,110 @@ function setFollow(on) {
   localSet(FOLLOW_KEY, follow ? '1' : '0');
   hint(follow ? 'Follow rock is on: each new segment follows the crack or edge between your taps.' : '');
   renderTools();
+  prepareRock();
+}
+
+// Follow rock in the browser (issue 165): a worker builds the photo's crack and
+// edge map from its pixels and traces each segment with the same Rust code the
+// server runs (trace-worker.js with lines.wasm, beside the desk page), so a segment bends as soon
+// as it is drawn instead of after a trip to the server. The server's trace route
+// stays the fallback: no workers or WebAssembly, a module that won't load, or a
+// phone too slow to build the map in time all send segments there instead.
+const WORK_SIZE = 1600;    // the long side the server traces at (extract::photo::WORK_SIZE)
+const rock = { worker: null, broken: false, key: '', built: null, calls: new Map(), seq: 0 };
+
+/** Gives up on tracing here for this visit: every segment goes to the server. */
+function rockBroken() {
+  rock.broken = true;
+  if (rock.worker) rock.worker.terminate();
+  rock.worker = null; rock.key = ''; rock.built = null;
+  for (const c of rock.calls.values()) { clearTimeout(c.timer); c.reject(new Error('the trace worker stopped')); }
+  rock.calls.clear();
+}
+
+/** Sends one message to the trace worker (started on first use); resolves with its answer. */
+function rockCall(msg, transfer = []) {
+  if (rock.broken) return Promise.reject(new Error('no trace worker'));
+  if (!rock.worker) {
+    try {
+      rock.worker = new Worker('trace-worker.js');
+    } catch (e) {
+      rockBroken();
+      return Promise.reject(e);
+    }
+    rock.worker.onmessage = (e) => {
+      const c = rock.calls.get(e.data.id);
+      if (!c) return;
+      rock.calls.delete(e.data.id); clearTimeout(c.timer);
+      if (e.data.ok) c.resolve(e.data); else c.reject(new Error(e.data.error));
+    };
+    rock.worker.onerror = (e) => { e.preventDefault(); rockBroken(); };
+  }
+  const id = ++rock.seq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { rock.calls.delete(id); reject(new Error('timed out')); }, TRACE_TIMEOUT_MS);
+    rock.calls.set(id, { resolve, reject, timer });
+    rock.worker.postMessage({ ...msg, id }, transfer);
+  });
 }
 
 /**
- * Asks the server to route the segment from `from` to `to` on line `li` along
- * the rock, and puts the bends in as their own undo step, so one undo makes the
+ * Starts building the shown photo's edge map in the worker, once per photo, while
+ * Follow is on. Returns a promise of whether the map is ready, or null when
+ * segments must go to the server. A failed build (or one slower than the server
+ * would be) sends every segment to the server from then on.
+ */
+function prepareRock() {
+  if (!follow || SUGGEST || !cur || rock.broken) return null;
+  if (typeof Worker === 'undefined' || typeof WebAssembly === 'undefined') { rock.broken = true; return null; }
+  const img = $('img');
+  if (!img.complete || !img.naturalWidth) return null;
+  const key = `${cur.id}|${img.naturalWidth}x${img.naturalHeight}`;
+  if (rock.key === key && rock.built) return rock.built;
+  rock.key = key;
+  rock.built = (async () => {
+    const s = Math.min(1, WORK_SIZE / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * s)), h = Math.max(1, Math.round(img.naturalHeight * s));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const g = canvas.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, w, h);
+    const pixels = g.getImageData(0, 0, w, h).data.buffer;
+    await rockCall({ op: 'build', key, width: w, height: h, pixels }, [pixels]);
+    return true;
+  })().catch(() => {
+    if (rock.key === key) rockBroken();
+    return false;
+  });
+  return rock.built;
+}
+
+/** The segment traced in the browser, `{ points, followed }` as the server sends it, or null. */
+async function rockTrace(from, to) {
+  const built = prepareRock();
+  if (!built) return null;
+  const key = rock.key;
+  if (!(await built) || rock.key !== key) return null;
+  try {
+    return await rockCall({ op: 'trace', key, from, to });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Routes the segment from `from` to `to` on line `li` along the rock (in the
+ * browser when it can, else on the server), and puts the bends in as their own undo step, so one undo makes the
  * segment straight again. A reply that arrives after the line changed under it
  * (undo, another photo, the segment moved) is dropped.
  */
 async function followSegment(li, from, to) {
   const id = cur.id, l = lines()[li];
   following++; renderTools();
-  const r = await api('POST', `api/photos/${encodeURIComponent(id)}/trace`, JSON.stringify({ from, to }), {}, TRACE_TIMEOUT_MS);
+  const here = await rockTrace(from, to);
+  const r = here ? { status: 200, json: here }
+    : await api('POST', `api/photos/${encodeURIComponent(id)}/trace`, JSON.stringify({ from, to }), {}, TRACE_TIMEOUT_MS);
   following--; renderTools();
   if (!cur || cur.id !== id || lines()[li] !== l) return;
   const same = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
