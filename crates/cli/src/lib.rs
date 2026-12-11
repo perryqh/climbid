@@ -8,7 +8,8 @@
 //! - `climbid-engine serve`: the web app at climbid.app and the identify API (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
 //! - `climbid-engine users list|set|remove`: see and change who is invited, and their roles.
-//! - `climbid-engine mcp --data <dir>`: the operator's MCP server over stdio.
+//! - `climbid-engine mcp --data <dir>`: the operator's MCP server over stdio
+//!   (`serve --mcp` serves the same tools at `/mcp`).
 //!
 //! [`cli`] parses the command line; [`run`] hands each command to its module.
 

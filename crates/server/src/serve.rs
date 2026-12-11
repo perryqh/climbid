@@ -512,13 +512,31 @@ impl Server {
             .ok_or_else(ApiError::busy)
     }
 
-    /// Whether the request carries a working API key, batch key or web session.
+    /// Whether the request carries a working API key, batch key or session
+    /// (the web app's cookie, or a bearer session token for `/mcp`).
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         key_in(&self.key_hashes, headers).is_some()
             || key_in(&self.batch_key_hashes, headers).is_some()
             || self.sign_in.as_ref().is_some_and(|(_, accounts)| {
                 crate::web::cookie_token(headers).is_some_and(|t| accounts.who(t).is_some())
             })
+            || self.bearer_session(headers).is_some()
+    }
+
+    /// The person whose session token the request sends as
+    /// `Authorization: Bearer <token>`, while it's live (the operator's MCP
+    /// endpoint signs in this way). None without sign-in, or for an API key.
+    pub fn bearer_session(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<climbid_engine_store::accounts::Who> {
+        let (_, accounts) = self.sign_in.as_ref()?;
+        accounts.who(bearer(headers)?)
+    }
+
+    /// How long an identify waits for a slot before answering busy.
+    pub(crate) fn slot_wait(&self) -> Duration {
+        self.slot_wait
     }
 
     /// Takes one request from `key`'s bucket, or says how many seconds until one is free.
@@ -851,6 +869,18 @@ pub fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 
 pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
+    serve_with(server, host, port, |_| Ok(Router::new())).await
+}
+
+/// [`serve`], with more routes from `extra`, which is given the server once it
+/// is shared: the operator's MCP endpoint (`serve --mcp`), which lives in a
+/// crate that builds on this one. They sit behind the same layers as the rest.
+pub async fn serve_with(
+    server: Server,
+    host: &str,
+    port: u16,
+    extra: impl FnOnce(&Arc<Server>) -> Result<Router<Arc<Server>>>,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((host, port))
         .await
         .with_context(|| format!("listening on {host}:{port}"))?;
@@ -870,6 +900,7 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
     );
     println!("listening on http://{host}:{port}/v1/identify");
     let server = Arc::new(server);
+    let extra = extra(&server)?;
     crate::digest::start(&server);
     tokio::spawn(sweep_forever(Arc::downgrade(&server)));
     tokio::spawn(crate::health::flush_forever(server.metrics.clone()));
@@ -877,7 +908,7 @@ pub async fn serve(server: Server, host: &str, port: u16) -> Result<()> {
     // The peer address keys the sign-in limit (see `limit::client_ip`).
     axum::serve(
         listener,
-        app(server).into_make_service_with_connect_info::<SocketAddr>(),
+        app_with(server, extra).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
     Ok(())
@@ -938,6 +969,11 @@ async fn sweep_forever(server: std::sync::Weak<Server>) {
 }
 
 pub fn app(server: Arc<Server>) -> Router {
+    app_with(server, Router::new())
+}
+
+/// [`app`] with `extra` routes merged in, behind the same layers.
+pub fn app_with(server: Arc<Server>, extra: Router<Arc<Server>>) -> Router {
     // Canonical lines from desk saves: a climb redrawn on the desk is redrawn on
     // the wall's other reference photos too. Weak, so the desk doesn't keep the
     // server alive.
@@ -962,6 +998,7 @@ pub fn app(server: Arc<Server>) -> Router {
         .merge(crate::web::routes())
         .merge(crate::web::desk_routes(&server))
         .merge(crate::pieces::batch_routes())
+        .merge(extra)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(axum::middleware::from_fn_with_state(
             server.clone(),
@@ -1109,6 +1146,15 @@ impl ApiError {
         Self {
             status: StatusCode::NOT_FOUND,
             code: "not_found",
+            message: m.into(),
+            retry_after: None,
+        }
+    }
+    /// Not signed in, with what to send instead.
+    pub(crate) fn unauthorized_because(m: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
             message: m.into(),
             retry_after: None,
         }

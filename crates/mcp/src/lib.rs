@@ -4,7 +4,8 @@
 //! so there are no tools for browsing or planning climbs.
 //!
 //! `climbid-engine mcp --data <dir>` serves it over stdio on the operator's
-//! own machine. It opens the same data folder `serve` uses (photos, captures,
+//! own machine; `climbid-engine serve --mcp` serves the same tools at `/mcp`
+//! on the live server ([`http`]). It opens the same data folder `serve` uses (photos, captures,
 //! `climbid.db`, `pack.db`) and calls the matcher, the stores and the server's
 //! own logic in process: never the HTTP API. The tools and resources are in
 //! [`tools`]; setup and the tool list are in docs/mcp.md.
@@ -14,6 +15,7 @@
 
 pub mod eval;
 pub mod explain;
+pub mod http;
 pub mod tools;
 
 use anyhow::{Context, Result};
@@ -67,6 +69,25 @@ impl Config {
             captures: there("captures"),
             keep_dir: there("kept"),
             eval_dir: PathBuf::from("eval"),
+            radius_m: climbid_engine_matcher::identify::RADIUS_M,
+            allow_writes: false,
+            operator: None,
+        }
+    }
+}
+
+impl Config {
+    /// For the tools served from inside `serve`, which act on the live server
+    /// and read no data folder of their own: nothing here is read.
+    pub(crate) fn served() -> Self {
+        Self {
+            photos: PathBuf::new(),
+            db: PathBuf::new(),
+            pack: None,
+            cache: PathBuf::new(),
+            captures: None,
+            keep_dir: None,
+            eval_dir: PathBuf::new(),
             radius_m: climbid_engine_matcher::identify::RADIUS_M,
             allow_writes: false,
             operator: None,

@@ -48,7 +48,7 @@ The server binary is called `climbid-engine`, the repo's name before 2026-12-04;
 | `crates/matcher` | Feature matching (XFeat run in pure Rust with tract), homographies with RANSAC, route-line transfer, the hold-one-out evaluation, and the `climbid-matcher` command (`eval-lines`, `identify`, `eval-identify`) |
 | `crates/store` | What the server keeps, with no HTTP in it: accounts, sessions, invites, sign-in links, the waiting list, reports, suggestions, identify counters (SQLite) and captured photos |
 | `crates/server` | The identify API and the web app's routes over those stores: sign-in, roles, invites, desk, capture, suggestions, reports, rate limits |
-| `crates/mcp` | The operator MCP server (`climbid-engine mcp`): identify with its trace, explained abstains, evals, coverage, health and the review queues, in process |
+| `crates/mcp` | The operator MCP server (`climbid-engine mcp` over stdio, or `/mcp` in `serve --mcp`): identify with its trace, explained abstains, evals, coverage, health and the review queues, in process |
 | `crates/cli` | The `climbid-engine` command: `check`, `desk`, `serve` (runs `crates/server`), `mcp` (runs `crates/mcp`), `annotations import/export` and `backup-db` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus pinned copies of climbid-data's `pack-v3.sql` and `pack-v2.sql`. Tests check against them |

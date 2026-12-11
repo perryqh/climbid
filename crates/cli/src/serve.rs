@@ -42,6 +42,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         keep_days,
         report_photo_days,
         rate_per_hour,
+        mcp,
         host,
         port,
     } = args;
@@ -270,7 +271,18 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
     let server = server
         .with_staging(staging)
         .with_phone_features(phone_features.into());
-    serve::runtime()?.block_on(serve::serve(server, &host, port))
+    if mcp {
+        println!(
+            "operator MCP tools at /mcp, for crag admins and super admins with a session token"
+        );
+    }
+    serve::runtime()?.block_on(serve::serve_with(server, &host, port, |st| {
+        if mcp {
+            climbid_engine_mcp::http::routes(st, climbid_engine_mcp::http::HttpConfig::default())
+        } else {
+            Ok(axum::Router::new())
+        }
+    }))
 }
 
 /// Opens the server's annotations database. While it's still empty, imports
