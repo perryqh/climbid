@@ -4,9 +4,9 @@
 upload about 300 KB of features instead of the photo? The server would only match.
 That would save server CPU, and on the normal path the photo would never leave the phone.
 
-**Status:** steps 1 to 4 of the issue are built. Parity, size and payload pass. Speed
-on real phones is not measured yet, so there is **no go or no-go decision yet**. The
-throttled-desktop number below suggests a mid-range Android phone may miss the target.
+**Status:** steps 1 to 4 of the issue are built. Parity, size and payload pass. On a
+flagship phone (Pixel 11 Pro XL) extraction takes **570 ms**, well under the 1.5 s target.
+A mid-range phone and an iPhone are still to measure before the go or no-go decision.
 
 ## What was built
 
@@ -56,7 +56,24 @@ not used. The service worker would cache it after the first visit (not built yet
 was 451 KB, so features were 67% of it. The descriptors are nearly random bytes, so
 compression barely helps. Fewer features would shrink it in proportion.
 
-### Speed: not measured on phones yet
+### Speed: passes on a flagship phone; mid-range not measured yet
+
+On a **Pixel 11 Pro XL** (Android 17, Chrome 158, 7 cores reported), with the timing page
+run over USB on two field photos at 1202 x 1600, three visits:
+
+| Step | Time |
+|---|---|
+| Fetch the module, first visit over USB / cached | 519 ms / about 35 ms |
+| Compile the module | 22 to 39 ms |
+| Decode and shrink the photo (browser) | 135 to 158 ms |
+| Compile the network for the photo's size (once a visit) | about 205 ms |
+| **Extract from canvas pixels, p50 of 5** | **569 to 573 ms** (first run of each visit about 770 ms) |
+| Extract from the JPEG in Rust instead | about 586 ms |
+
+One run in the first visit took 1,103 ms, and so did the first visit's JPEG path. Later
+visits didn't repeat it, so it was probably the phone warming up or throttling.
+
+For comparison, earlier measurements on the cloud machine that built this:
 
 Extraction of one 1600 x 1202 field photo, with the timing page in headless Chromium on the
 4-core cloud machine that built this:
@@ -68,9 +85,9 @@ Extraction of one 1600 x 1202 field photo, with the timing page in headless Chro
 
 The server-side native build takes about 1.35 s on the same machine, including decoding
 the full 12 MP JPEG. Wasm with SIMD is close to native, because tract runs single-threaded
-either way. A phone is slower than this machine. A recent iPhone is roughly on par, and a
-mid-range Android phone is perhaps 2 to 4 times slower. So the **1.5 s target is likely
-on an iPhone and unlikely on a mid-range Android**. The phone numbers will decide it.
+either way. The Pixel was faster than this machine. A mid-range Android phone with older
+cores could be 2 to 3 times slower than the Pixel, which would put it at about 1.2 to 1.7 s,
+right at the target. That is the number still needed.
 
 ## Measuring on a phone
 
@@ -109,6 +126,7 @@ Options, roughly cheapest first. Each needs the parity and eval checks again.
 
 - [x] Parity: identical decisions on field photo pairs, and descriptors within tolerance.
   The full eval-set run is still to do, with step 5.
-- [ ] Speed: at most about 1.5 s at p50 on a mid-range phone. Needs phone measurements.
+- [ ] Speed: at most about 1.5 s at p50 on a mid-range phone. A flagship Pixel takes 570 ms;
+  a mid-range Android and an iPhone are still to measure.
 - [x] Size: 6.0 MB gzipped (17.3 MB raw), under about 15 MB.
 - [x] Payload: 311 KB, 67% of today's upload for the same photo.
