@@ -1294,6 +1294,7 @@ async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
         "/desk/lines.js",
         "/desk/lines-glue.js",
         "/desk/lines.wasm",
+        "/desk/trace-worker.js",
         "/desk/api/photos",
         "/desk/api/trash",
     ] {

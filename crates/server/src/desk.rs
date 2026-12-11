@@ -632,6 +632,15 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
             }),
         )
         .route(
+            &at("/trace-worker.js"),
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    crate::web::TRACE_WORKER_JS,
+                )
+            }),
+        )
+        .route(
             &at("/lines.wasm"),
             get(|| async {
                 (
