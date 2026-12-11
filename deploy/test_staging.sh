@@ -28,9 +28,15 @@ echo "staging db" > "$STAGING_SRV/climbid.db"; echo wal > "$STAGING_SRV/climbid.
 echo features > "$STAGING_SRV/cache/a.bin"
 
 # ssh [opts] host command: runs the command here, in the box's home folder.
+# With -t the command gets a terminal, so sudo may ask for a password; not
+# when it reads a script on stdin ("bash -s"), as then stdin isn't the terminal.
 cat > "$T/stub/ssh" <<'STUB'
 #!/usr/bin/env bash
+tty=
+for a; do [ "$a" = -t ] && tty=1; done
 for last; do :; done
+case "$last" in *"bash -s"*) tty= ;; esac
+if [ -n "$tty" ]; then export NO_TTY_OK=1; else unset NO_TTY_OK; fi
 cd "$T/box" && HOME="$T/box" bash -c "$last"
 STUB
 # rsync: drop "host:" prefixes; the box's paths are relative to its home.
@@ -46,7 +52,21 @@ for a; do
 done
 exec "$REAL_RSYNC" "${args[@]}"
 STUB
-printf '#!/bin/sh\nexec "$@"\n' > "$T/stub/sudo"
+# scp: copies locally; the box's paths are relative to its home.
+cat > "$T/stub/scp" <<'STUB'
+#!/usr/bin/env bash
+args=()
+for a; do
+  case "$a" in
+    -q) ;;
+    *@box:*) args+=("$T/box/${a#*@box:}") ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec cp "${args[@]}"
+STUB
+# sudo: needs a terminal to ask for the password, as the real one does.
+printf '#!/bin/sh\n[ -t 0 ] || [ -n "$NO_TTY_OK" ] || { echo "sudo: A terminal is required to authenticate" >&2; exit 1; }\nexec "$@"\n' > "$T/stub/sudo"
 printf '#!/bin/sh\necho "$@" >> "$T/systemctl.log"\n' > "$T/stub/systemctl"
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/chown"
 printf '#!/bin/sh\n[ -e "$T/down" ] && exit 7\nexit 0\n' > "$T/stub/curl"
@@ -82,6 +102,7 @@ run >/dev/null
 [ "$(cat "$STAGING_SRV/climbid.db")" = "prod db v2" ] || fail "second refresh's database"
 [ -f "$STAGING_SRV/captures/photos/web_2.jpg" ] || fail "second refresh's capture"
 [ -e "$B/climbid-staging-incoming/climbid.db.prev" ] && fail "the Mac's old copy went to the box"
+[ -e "$B/climbid-staging-incoming.sh" ] && fail "the swap script was left on the box"
 
 echo "-- a missing database on the box changes nothing there"
 : > "$T/systemctl.log"

@@ -32,5 +32,8 @@ ssh "$BOX" "mkdir -p ~/$INCOMING && chmod 700 ~/$INCOMING"
 rsync -a --delete --exclude "climbid.db.prev*" "$CACHE/" "$BOX:$INCOMING/"
 
 echo "Swapping it in (sudo on $BOX)..."
-ssh -t "$BOX" "sudo bash -s -- \$HOME/$INCOMING" < "$HERE/box-refresh.sh"
+# Copied over first: sudo needs the terminal to ask for the password, so the
+# script can't come in on stdin.
+scp -q "$HERE/box-refresh.sh" "$BOX:$INCOMING.sh"
+ssh -t "$BOX" "sudo bash \$HOME/$INCOMING.sh \$HOME/$INCOMING; rc=\$?; rm -f \$HOME/$INCOMING.sh; exit \$rc"
 echo "Staging now holds a copy of production's data."
