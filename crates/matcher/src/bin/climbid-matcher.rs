@@ -81,6 +81,11 @@ enum Command {
         cache: PathBuf,
         #[arg(long, default_value_t = climbid_engine_matcher::identify::RADIUS_M)]
         radius: f64,
+        /// Folder of features read on the phone (`<sha256>.xfd`, from
+        /// crates/extract-wasm/bench/browser_extract.cjs): run each query with them
+        /// too, and report every answer that changes (issue 151).
+        #[arg(long)]
+        phone_features: Option<PathBuf>,
         /// Output folder.
         #[arg(long, default_value = "eval-identify")]
         out: PathBuf,
@@ -146,6 +151,7 @@ fn main() -> anyhow::Result<()> {
             negatives,
             cache,
             radius,
+            phone_features,
             out,
         } => {
             use climbid_engine_matcher::eval_identify as ev;
@@ -164,6 +170,7 @@ fn main() -> anyhow::Result<()> {
                 &cache,
                 radius,
                 &params,
+                phone_features.as_deref(),
             )?;
             std::fs::create_dir_all(&out)?;
             let md = ev::markdown(&report);
