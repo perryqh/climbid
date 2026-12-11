@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const W = 40, H = 30;
@@ -42,7 +43,7 @@ async function fakeServer(page, { saved = null, history = [] } = {}) {
     const file = (f, type) => route.fulfill({ contentType: type, body: fs.readFileSync(path.join(WEB, f)) });
     const v = () => (s.saved ? `v${s.version}` : null);
     if (p === '/') return file('index.html', 'text/html');
-    if (p === '/desk.js') return file('desk.js', 'text/javascript');
+    if (deskScript(p)) return file(deskScript(p), 'text/javascript');
     if (p === '/desk.css') return file('desk.css', 'text/css');
     if (p === '/api/photos') {
       return json([{ id: 'p1', rel: 'p1.jpg', area: { uuid: 'a-pine', name: 'Pine Wall' }, area_from: 'tagged', name: null, status: s.saved ? 'ok' : 'none', lines: s.saved ? s.saved.lines.length : 0 }]);

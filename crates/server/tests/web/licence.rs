@@ -161,7 +161,7 @@ async fn the_suggest_page_shows_the_licence_text_word_for_word() {
         "page text and LICENCE_TEXT differ"
     );
     assert!(body.contains(r#"id="licence-tick""#));
-    let js = include_str!("../../web/desk.js");
+    let js = include_str!("../../web/desk/state.js");
     assert!(js.contains(&format!(
         "const LICENCE_VERSION = '{}';",
         climbid_engine_store::suggestions::LICENCE_VERSION

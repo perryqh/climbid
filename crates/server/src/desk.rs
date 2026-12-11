@@ -58,7 +58,23 @@ use starts::put_starts;
 pub use starts::{MAX_START_NAME, MAX_STARTS};
 
 pub const INDEX_HTML: &str = include_str!("../web/index.html");
-pub const DESK_JS: &str = include_str!("../web/desk.js");
+/// The desk page's scripts (`web/desk/`), in the order `index.html` loads them,
+/// served at `desk/<name>`. Classic scripts sharing one global scope, split by
+/// feature; `main.js` wires the page up.
+pub const DESK_SCRIPTS: [(&str, &str); 12] = [
+    ("state.js", include_str!("../web/desk/state.js")),
+    ("server.js", include_str!("../web/desk/server.js")),
+    ("carry.js", include_str!("../web/desk/carry.js")),
+    ("save.js", include_str!("../web/desk/save.js")),
+    ("edit.js", include_str!("../web/desk/edit.js")),
+    ("pointer.js", include_str!("../web/desk/pointer.js")),
+    ("walk.js", include_str!("../web/desk/walk.js")),
+    ("pieces.js", include_str!("../web/desk/pieces.js")),
+    ("draw.js", include_str!("../web/desk/draw.js")),
+    ("faces.js", include_str!("../web/desk/faces.js")),
+    ("checks.js", include_str!("../web/desk/checks.js")),
+    ("main.js", include_str!("../web/desk/main.js")),
+];
 pub const DESK_CSS: &str = include_str!("../web/desk.css");
 
 /// Called after each successful save with the photo's id, its file and the saved
@@ -652,7 +668,14 @@ pub fn app<S: Clone + Send + Sync + 'static>(state: Arc<State>) -> Router<S> {
 /// uses relative paths, so it works wherever it's mounted.
 pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str) -> Router<S> {
     let at = |p: &str| format!("{prefix}{p}");
-    Router::new()
+    let mut router = Router::new();
+    for (name, js) in DESK_SCRIPTS {
+        router = router.route(
+            &at(&format!("/desk/{name}")),
+            get(move || async move { ([(header::CONTENT_TYPE, "text/javascript")], js) }),
+        );
+    }
+    router
         .route(
             &at("/"),
             get(|| async {
@@ -661,10 +684,6 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
                     INDEX_HTML,
                 )
             }),
-        )
-        .route(
-            &at("/desk.js"),
-            get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], DESK_JS) }),
         )
         .route(
             &at("/desk.css"),

@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const W = 1200, H = 800; // the fake photo, landscape like most wall shots
@@ -57,7 +58,7 @@ async function fakeServer(page) {
     const p = url.pathname;
     const json = (body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
     if (p === '/' || p === '/index.html') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(path.join(WEB, 'index.html')) });
-    if (p === '/desk.js') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
+    if (deskScript(p)) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, deskScript(p))) });
     if (p === '/desk.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
     if (p === '/api/trash') return json([]);
     if (p === '/api/photos') return json([{ id: 'p1', rel: 'p1.jpg', area: { name: 'Pine Wall' }, status: 'none', lines: 0, captured_at: '2026-12-02T16:19:23Z' }]);

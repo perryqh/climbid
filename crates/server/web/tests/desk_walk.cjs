@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const W = 40, H = 30;
@@ -49,7 +50,7 @@ async function fakeServer(page, { saved = {}, tagged = TAGGED, areas = AREAS } =
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     const file = (f, type) => route.fulfill({ contentType: type, body: fs.readFileSync(path.join(WEB, f)) });
     if (p === '/') return file('index.html', 'text/html');
-    if (p === '/desk.js') return file('desk.js', 'text/javascript');
+    if (deskScript(p)) return file(deskScript(p), 'text/javascript');
     if (p === '/desk.css') return file('desk.css', 'text/css');
     if (p === '/api/photos') {
       return json(['p1', 'p2'].map((id) => ({

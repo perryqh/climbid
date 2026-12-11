@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const browserEngine = require('./browser.cjs');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const APP = path.join(WEB, 'app');
@@ -44,7 +45,7 @@ async function fakeServer(page) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     const file = (f, type) => route.fulfill({ contentType: type, body: fs.readFileSync(path.join(WEB, f)) });
     if (p === '/') return file('index.html', 'text/html');
-    if (p === '/desk.js') return file('desk.js', 'text/javascript');
+    if (deskScript(p)) return file(deskScript(p), 'text/javascript');
     if (p === '/desk.css') return file('desk.css', 'text/css');
     const mod = { '/lines.js': ['lines.js', 'text/javascript'], '/lines-glue.js': ['lines-glue.js', 'text/javascript'], '/lines.wasm': ['lines.wasm', 'application/wasm'] }[p];
     if (mod) return route.fulfill({ contentType: mod[1], body: fs.readFileSync(path.join(APP, mod[0])) });

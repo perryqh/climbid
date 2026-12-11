@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const W = 1200, H = 800;
@@ -89,7 +90,7 @@ async function fakeServer(page, { onTrace, local = false, noModule = false, phot
       const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8').replace('<body>', '<body data-mode="suggest">');
       return route.fulfill({ contentType: 'text/html', body: html });
     }
-    if (p.endsWith('/desk.js')) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, 'desk.js')) });
+    if (deskScript(p)) return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(WEB, deskScript(p))) });
     if (p.endsWith('/desk.css')) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(WEB, 'desk.css')) });
     // The desk serves the worker and the module beside its page.
     const asset = { '/trace-worker.js': 'text/javascript', '/lines-glue.js': 'text/javascript', '/lines.wasm': 'application/wasm' }[p];

@@ -6,7 +6,7 @@
 // uploads always go straight to the server.
 "use strict";
 
-const CACHE = "climbid-shell-v16";
+const CACHE = "climbid-shell-v17";
 
 // Pages and the files they load, fetched when the worker installs.
 const SHELL = [
@@ -47,7 +47,18 @@ const SHELL = [
 // draw on the photo Identify kept.
 const SIGNED_IN = [
   "/suggest/",
-  "/suggest/desk.js",
+  "/suggest/desk/state.js",
+  "/suggest/desk/server.js",
+  "/suggest/desk/carry.js",
+  "/suggest/desk/save.js",
+  "/suggest/desk/edit.js",
+  "/suggest/desk/pointer.js",
+  "/suggest/desk/walk.js",
+  "/suggest/desk/pieces.js",
+  "/suggest/desk/draw.js",
+  "/suggest/desk/faces.js",
+  "/suggest/desk/checks.js",
+  "/suggest/desk/main.js",
   "/suggest/desk.css",
 ];
 

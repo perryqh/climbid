@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { chromium } = require('playwright');
+const { deskScript } = require('./desk_scripts.cjs');
 
 const WEB = path.join(__dirname, '..');
 const APP = path.join(WEB, 'app');
@@ -50,7 +51,7 @@ async function fakeServer(page, opts = {}) {
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     const file = (dir, f, type) => route.fulfill({ contentType: type, body: fs.readFileSync(path.join(dir, f)) });
     if (p === '/') return file(WEB, 'index.html', 'text/html');
-    if (p === '/desk.js') return file(WEB, 'desk.js', 'text/javascript');
+    if (deskScript(p)) return file(WEB, deskScript(p), 'text/javascript');
     if (p === '/desk.css') return file(WEB, 'desk.css', 'text/css');
     const mod = { '/lines.js': ['lines.js', 'text/javascript'], '/lines-glue.js': ['lines-glue.js', 'text/javascript'], '/lines.wasm': ['lines.wasm', 'application/wasm'] }[p];
     if (mod) {

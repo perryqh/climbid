@@ -1287,9 +1287,12 @@ async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
     let f = fixture();
     let st = State::load(&f.dir.path().join("field"), &f.annotations, None).unwrap();
     let app: Router = app_at(Arc::new(st), "/desk");
-    for uri in [
+    let scripts: Vec<String> = DESK_SCRIPTS
+        .iter()
+        .map(|(name, _)| format!("/desk/desk/{name}"))
+        .collect();
+    for uri in scripts.iter().map(String::as_str).chain([
         "/desk/",
-        "/desk/desk.js",
         "/desk/desk.css",
         "/desk/lines.js",
         "/desk/lines-glue.js",
@@ -1297,7 +1300,7 @@ async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
         "/desk/trace-worker.js",
         "/desk/api/photos",
         "/desk/api/trash",
-    ] {
+    ]) {
         let res = app
             .clone()
             .oneshot(Request::get(uri).body(Body::empty()).unwrap())
@@ -1313,7 +1316,9 @@ async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     // Absolute paths would escape the prefix.
     for needle in ["\"/api/", "'/api/", "`/api/", "src=\"/", "href=\"/"] {
-        assert!(!DESK_JS.contains(needle), "desk.js has {needle}");
+        for (name, js) in DESK_SCRIPTS {
+            assert!(!js.contains(needle), "desk/{name} has {needle}");
+        }
         assert!(!INDEX_HTML.contains(needle), "index.html has {needle}");
     }
 }
