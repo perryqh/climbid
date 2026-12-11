@@ -4,9 +4,11 @@
 upload about 300 KB of features instead of the photo? The server would only match.
 That would save server CPU, and on the normal path the photo would never leave the phone.
 
-**Status:** steps 1 to 4 of the issue are built. Parity, size and payload pass. On a
-flagship phone (Pixel 11 Pro XL) extraction takes **570 ms**, well under the 1.5 s target.
-A mid-range phone and an iPhone are still to measure before the go or no-go decision.
+**Decision: go** (Perry, 2026-12-10). Parity, size and payload pass, and on a flagship
+phone (Pixel 11 Pro XL) extraction takes **570 ms**, well under the 1.5 s target. Shipping
+it is issue 151: the upload route behind a flag, a fallback to the photo on slow phones,
+compression and service-worker caching, the eval run, and timing on a mid-range phone and
+an iPhone before it's on for everyone.
 
 ## What was built
 
