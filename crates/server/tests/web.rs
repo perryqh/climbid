@@ -331,6 +331,28 @@ async fn config_gives_the_client_id_and_nothing_secret() {
 }
 
 #[tokio::test]
+async fn the_landing_page_says_staging_only_on_a_staging_copy() {
+    let real = desk_server_with(true, true);
+    let (s, _, body) = send(&real.app, get("/", None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(body.contains("<html lang=\"en\">"), "unmarked");
+    assert!(!body.contains("Staging"));
+    let d = staged(desk_server_with(true, true));
+    let (s, _, body) = send(&d.app, get("/", None)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        body.contains("<html lang=\"en\" class=\"staging\">"),
+        "marked"
+    );
+    assert!(body.contains("<title>Staging · ClimbID"), "titled");
+    let (_, _, css) = send(&d.app, get("/web/landing.css", None)).await;
+    assert!(
+        css.contains(".staging header .logo::after"),
+        "the badge is drawn"
+    );
+}
+
+#[tokio::test]
 async fn config_says_when_the_server_is_a_staging_copy() {
     let d = staged(desk_server_with(true, true));
     let (s, _, body) = send(&d.app, get("/web/config", None)).await;
