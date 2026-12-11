@@ -152,12 +152,28 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   assert.equal(await page.evaluate(() => phone.off), null, `module loaded: ${await page.evaluate(() => phone.error)}`);
   assert.equal(await page.evaluate(() => offline.load()), 1, 'the downloaded crag is in the module');
   await page.evaluate(() => phone.call('warm', { width: 1200, height: 900 }));
+  await page.evaluate(() => {
+    window.__reads = [];
+    const read = phone.extract.bind(phone);
+    phone.extract = async (image) => {
+      const t = performance.now();
+      const r = await read(image);
+      window.__reads.push(r ? r.ms : `none after ${Math.round(performance.now() - t)}`);
+      return r;
+    };
+  });
   await page.waitForFunction(() => /±/.test(document.getElementById('fix').textContent) || sensors.fix, null, { timeout: 10000 });
 
   const shoot = async (name) => {
     await page.evaluate(() => { document.getElementById('status').textContent = ''; });
     await page.setInputFiles('#camera', { name: `${name}.jpg`, mimeType: 'image/jpeg', buffer: fs.readFileSync(path.join(DIR, `q-${name}.jpg`)) });
   };
+  // Why the phone didn't answer, when it didn't: the module turned off (slow, no
+  // SIMD), and how long the last photo's features took.
+  const why = () => page.evaluate(async () => {
+    const h = await store.all('history');
+    return ` [phone off: ${phone.off}, error: ${phone.error}, ready: ${phone.ready}, reads (ms): ${window.__reads}, history: ${h.length}]`;
+  });
   const settled = () => page.waitForFunction(() => {
     const t = document.getElementById('status').textContent;
     return /climb|No match|No reference|No signal|Couldn't/.test(t) && !/Identifying|Reading/.test(t);
@@ -203,7 +219,7 @@ const SERVER_ANSWER = { request_id: 'srv', status: 'no_match', photo_kept: false
   await shoot('same');
   await settled();
   status = await page.textContent('#status');
-  assert.match(status, /Answered on your phone/, status);
+  assert.match(status, /Answered on your phone/, status + await why());
   assert.equal(await page.evaluate(async () => (await store.all('waiting')).length), 0, 'a match waits for nothing');
 
   // 4. No signal, unknown rock: the phone says so, and the photo waits for the server too.
