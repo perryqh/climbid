@@ -97,10 +97,11 @@ function renderPhotoProps() {
   if (document.activeElement !== input) input.value = row?.name || '';
   input.placeholder = row ? (row.area ? row.area.name : row.rel) : '';
   const area = $('photo-area');
-  if (document.activeElement !== area) area.value = areaPath(row);
+  if (document.activeElement !== area) area.value = wallName(row);
   area.disabled = !areaChoices.length;
+  const here = currentWall();
   $('photo-area-from').textContent = row?.area
-    ? (AREA_FROM[row.area_from] || '') + (row.area_from === 'desk' ? '. Clear it to go back to the one worked out.' : '')
+    ? (here && wallParents(here).length ? `In ${wallPlace(here)}. ` : '') + (AREA_FROM[row.area_from] || '') + (row.area_from === 'desk' ? '. Clear it to go back to the one worked out.' : '')
     : 'No wall yet: only super admins see it until it has one.';
   $('photo-uploader').textContent = uploaderText(row);
   renderNote(row);
@@ -153,17 +154,11 @@ async function deleteVoice() {
   hint('Voice clip removed.');
 }
 
-function areaPath(row) {
-  return row?.area ? (areaChoices.find((x) => x.uuid === row.area.uuid)?.path || row.area.name) : '';
-}
-
-async function setArea() {
+/** Puts the open photo in wall `choice` (an areaChoices entry), or clears it with null. */
+async function setArea(choice) {
   if (!cur) return;
   const input = $('photo-area'), id = cur.id;
-  const text = input.value.trim();
-  if (text === areaPath(currentRow())) return;
-  const choice = areaChoices.find((x) => x.path === text);
-  if (text && !choice) { hint(`No wall called ${text} in your crags.`); renderPhotoProps(); return; }
+  if ((choice?.uuid ?? null) === (currentWall()?.uuid ?? null) && (choice || currentRow()?.area_from !== 'desk')) { renderPhotoProps(); return; }
   const r = await api('PUT', `api/photos/${encodeURIComponent(id)}/area`, JSON.stringify({ area_uuid: choice ? choice.uuid : null }));
   if (r.status !== 200) {
     showIssues([{ level: 'error', at: '(wall)', message: r.json?.error || `HTTP ${r.status}` }]);

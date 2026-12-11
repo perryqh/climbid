@@ -63,9 +63,11 @@
     <div id="photo-props" hidden>
       <h2>Photo</h2>
       <label>Name <input id="photo-label" type="text" maxlength="80" autocomplete="off"></label>
-      <label>Wall <input id="photo-area" type="search" list="desk-areas" autocomplete="off" placeholder="Pick the crag or wall"></label>
+      <div class="wall-pick">
+        <label>Wall <input id="photo-area" type="search" autocomplete="off" placeholder="Search walls by name or place" role="combobox" aria-autocomplete="list" aria-controls="wall-list" aria-expanded="false"></label>
+        <ul id="wall-list" role="listbox" aria-label="Walls in your crags" hidden></ul>
+      </div>
       <small id="photo-area-from" class="muted"></small>
-      <datalist id="desk-areas"></datalist>
       <small id="photo-uploader" class="muted"></small>
       <label>Notes from the crag <textarea id="photo-note" rows="3" maxlength="1000" placeholder="Which rock this is, in words"></textarea></label>
       <div id="photo-voice" class="row" hidden>
@@ -247,6 +249,7 @@
 <script src="desk/walk.js"></script>
 <script src="desk/pieces.js"></script>
 <script src="desk/draw.js"></script>
+<script src="desk/walls.js"></script>
 <script src="desk/faces.js"></script>
 <script src="desk/checks.js"></script>
 <script src="desk/main.js"></script>

@@ -61,7 +61,7 @@ pub const INDEX_HTML: &str = include_str!("../web/index.html");
 /// The desk page's scripts (`web/desk/`), in the order `index.html` loads them,
 /// served at `desk/<name>`. Classic scripts sharing one global scope, split by
 /// feature; `main.js` wires the page up.
-pub const DESK_SCRIPTS: [(&str, &str); 12] = [
+pub const DESK_SCRIPTS: [(&str, &str); 13] = [
     ("state.js", include_str!("../web/desk/state.js")),
     ("server.js", include_str!("../web/desk/server.js")),
     ("carry.js", include_str!("../web/desk/carry.js")),
@@ -71,6 +71,7 @@ pub const DESK_SCRIPTS: [(&str, &str); 12] = [
     ("walk.js", include_str!("../web/desk/walk.js")),
     ("pieces.js", include_str!("../web/desk/pieces.js")),
     ("draw.js", include_str!("../web/desk/draw.js")),
+    ("walls.js", include_str!("../web/desk/walls.js")),
     ("faces.js", include_str!("../web/desk/faces.js")),
     ("checks.js", include_str!("../web/desk/checks.js")),
     ("main.js", include_str!("../web/desk/main.js")),
