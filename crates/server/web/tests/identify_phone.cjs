@@ -131,6 +131,8 @@ async function fakeServer(context, o) {
     if (p === '/web/config') return json({ google_client_id: 'test-client' });
     if (p === '/web/identify' && req.method() === 'POST') {
       const what = o.identify[Math.min(s.uploads.length, o.identify.length - 1)];
+      // Holds the answer back, so a test can see the status shown while waiting.
+      if (o.answerAfterMs) await new Promise((ok) => setTimeout(ok, o.answerAfterMs));
       s.uploads.push(parseMultipart(req.postDataBuffer(), req.headers()['content-type']));
       if (what === 'offline') return route.abort('internetdisconnected');
       if (what === 'refuse') return json({ error: { code: 'forbidden', message: "sending features instead of the photo isn't turned on for this account" } }, 403);
@@ -213,7 +215,9 @@ async function featuresGoInsteadOfThePhoto(browser) {
 }
 
 async function theStatusSaysFeaturesWereRead(browser) {
-  const { context, page, errors, s } = await open(browser, { identify: ['match'] });
+  // The status while waiting is replaced by the answer: hold the answer back
+  // long enough to see it, whatever the engine's speed.
+  const { context, page, errors, s } = await open(browser, { identify: ['match'], answerAfterMs: 3000 });
   await settled(page);
   await page.setInputFiles('#camera', await photo(page));
   await page.waitForFunction(() => /features, read on your phone in \d+\.\d s/.test(document.getElementById('status').textContent));
