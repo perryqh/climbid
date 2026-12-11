@@ -34,6 +34,8 @@ pub struct LineResult {
     pub error_pct: Option<f64>,
     /// The projected line is closer to another climb's hand-drawn line than to its own.
     pub wrong_climb: bool,
+    /// The pair's estimated change of view, in degrees (see [`view_change_deg`]).
+    pub view_deg: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,12 +47,17 @@ pub struct PairResult {
     pub same_rock: bool,
     pub shared_climbs: usize,
     pub overlay: Option<String>,
+    /// Estimated change of view between the two photos, in degrees (see
+    /// [`view_change_deg`]). None when the photos have no photo-wide fit.
+    pub view_deg: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     /// Only references onto test photos, scored on lines a person drew.
     pub gold: bool,
+    /// Only lines a person drew were used, on both sides of every pair.
+    pub hand_only: bool,
     pub photos: usize,
     pub pairs: Vec<PairResult>,
     pub lines: Vec<LineResult>,
@@ -60,6 +67,29 @@ pub struct Report {
 pub fn scored_pair(from: &Sidecar, to: &Sidecar, gold: bool) -> bool {
     !gold || (from.photo.role == Role::Reference && to.photo.role == Role::Test)
 }
+
+/// Roughly how far the camera swung between two photos of a flat face, in
+/// degrees, from how much the photo-wide fit squashes one way more than the
+/// other. Seen at angle t from head-on, a flat face shrinks by cos t across the
+/// swing, so the stretch is about 1 / cos t. It reads the change between the two
+/// views (two photos 30 degrees either side of head-on read near 0), and tilt up
+/// a cliff counts too, so treat it as a bucket, not a measurement.
+pub fn view_change_deg(anisotropy: f64) -> f64 {
+    if anisotropy.is_finite() && anisotropy > 1.0 {
+        (1.0 / anisotropy).acos().to_degrees()
+    } else {
+        0.0
+    }
+}
+
+/// Buckets for the report's view-change table: (label, low, high) in degrees.
+pub const VIEW_BUCKETS: [(&str, f64, f64); 5] = [
+    ("under 15", 0.0, 15.0),
+    ("15 to 30", 15.0, 30.0),
+    ("30 to 45", 30.0, 45.0),
+    ("45 to 60", 45.0, 60.0),
+    ("over 60", 60.0, 90.1),
+];
 
 /// A test photo's sidecar with only the lines a person drew, by their origins.
 pub fn gold_lines(sidecar: &Sidecar, origins: &[Origin]) -> Sidecar {
@@ -79,6 +109,7 @@ pub fn run(
     out: &Path,
     params: &Params,
     gold: bool,
+    hand_only: bool,
 ) -> Result<Report> {
     let folder = Folder::open(photos)?;
     std::fs::create_dir_all(out.join("overlays"))
@@ -88,7 +119,7 @@ pub fn run(
     let mut sidecars: BTreeMap<String, Sidecar> = BTreeMap::new();
     for id in folder.photos.keys() {
         if let Some(s) = store.sidecar(id)? {
-            let s = if gold && s.photo.role == Role::Test {
+            let s = if hand_only || (gold && s.photo.role == Role::Test) {
                 gold_lines(&s, &store.origins_of_photo(id)?)
             } else {
                 s
@@ -125,6 +156,7 @@ pub fn run(
             }
             let g = PairGeometry::new(&feats[a_id], &feats[b_id], params);
             let same_rock = g.same_rock(params);
+            let view_deg = g.warp().map(|w| view_change_deg(w.anisotropy));
             let mut projected: Vec<Projected> = Vec::new();
             for la in &shared {
                 let truth = b
@@ -164,6 +196,7 @@ pub fn run(
                     supported: proj.as_ref().map_or(0.0, |p| p.supported),
                     error_pct,
                     wrong_climb,
+                    view_deg,
                 });
                 projected.extend(proj);
             }
@@ -187,11 +220,13 @@ pub fn run(
                 same_rock,
                 shared_climbs: shared.len(),
                 overlay,
+                view_deg,
             });
         }
     }
     let report = Report {
         gold,
+        hand_only,
         photos: sidecars.len(),
         pairs,
         lines,
@@ -269,13 +304,18 @@ pub fn markdown(r: &Report) -> String {
             wrong
         );
     }
-    s += "\n## Pairs\n\n| From | To | Matches | Inliers | Same rock | Shared climbs | Overlay |\n| --- | --- | --- | --- | --- | --- | --- |\n";
+    if r.hand_only {
+        s += "\nOnly lines a person drew: carried, guessed and confirmed lines are left out on both sides.\n";
+    }
+    s += &view_table(r);
+    s += "\n## Pairs\n\n| From | To | View change | Matches | Inliers | Same rock | Shared climbs | Overlay |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n";
     for p in &r.pairs {
         let _ = writeln!(
             s,
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
             short(&p.from),
             short(&p.to),
+            deg(p.view_deg),
             p.matches,
             p.global_inliers,
             if p.same_rock { "yes" } else { "no" },
@@ -300,6 +340,43 @@ pub fn markdown(r: &Report) -> String {
             if l.wrong_climb { "yes" } else { "" }
         );
     }
+    s
+}
+
+fn deg(v: Option<f64>) -> String {
+    v.map_or("-".into(), |d| format!("{d:.0}°"))
+}
+
+/// Lines by how far the view changed between the two photos: how many were
+/// placed, how close they came, and how many were refused. Lines between photos
+/// with no photo-wide fit (another face, or no match) get their own row.
+pub fn view_table(r: &Report) -> String {
+    let mut s = String::from(
+        "\n## By change of view\n\nEstimated from how much the photo-wide fit squashes one way (see `view_change_deg`).\n\n| View change (degrees) | Pairs | Lines | Placed | Median error % | 90th percentile | Under 2% | Wrong climb |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    let f = |v: Option<f64>| v.map_or("-".into(), |x| format!("{x:.2}"));
+    let mut row = |label: &str, inside: &dyn Fn(Option<f64>) -> bool| {
+        let pairs = r.pairs.iter().filter(|p| inside(p.view_deg)).count();
+        let rows: Vec<&LineResult> = r.lines.iter().filter(|l| inside(l.view_deg)).collect();
+        if rows.is_empty() {
+            return;
+        }
+        let placed = rows.iter().filter(|l| l.tier.is_some()).count();
+        let mut errs: Vec<f64> = rows.iter().filter_map(|l| l.error_pct).collect();
+        let under = errs.iter().filter(|e| **e < 2.0).count();
+        let wrong = rows.iter().filter(|l| l.wrong_climb).count();
+        let _ = writeln!(
+            s,
+            "| {label} | {pairs} | {} | {placed} | {} | {} | {under} | {wrong} |",
+            rows.len(),
+            f(median(&mut errs.clone())),
+            f(p90(&mut errs)),
+        );
+    };
+    for (label, lo, hi) in VIEW_BUCKETS {
+        row(label, &|v| v.is_some_and(|d| d >= lo && d < hi));
+    }
+    row("no photo-wide fit", &|v| v.is_none());
     s
 }
 
@@ -408,6 +485,85 @@ fn thick_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_change_reads_the_squash_as_an_angle() {
+        assert!(view_change_deg(1.0).abs() < 1e-9, "no squash, no swing");
+        assert!((view_change_deg(2.0) - 60.0).abs() < 1e-9, "cos 60 = 1/2");
+        assert!((view_change_deg(1.0 / 30f64.to_radians().cos()) - 30.0).abs() < 1e-9);
+        assert!(
+            view_change_deg(0.5).abs() < 1e-9,
+            "never below 1 by definition"
+        );
+        assert!(view_change_deg(f64::NAN).abs() < 1e-9);
+        assert!(view_change_deg(f64::INFINITY).abs() < 1e-9);
+    }
+
+    fn line_at(view: Option<f64>, tier: Option<Tier>, err: Option<f64>, wrong: bool) -> LineResult {
+        LineResult {
+            from: "a_1".into(),
+            to: "b_2".into(),
+            climb_uuid: "c".into(),
+            climb_name: "C".into(),
+            tier,
+            method: None,
+            inliers: 0,
+            in_frame: 0.0,
+            supported: 0.0,
+            error_pct: err,
+            wrong_climb: wrong,
+            view_deg: view,
+        }
+    }
+
+    fn pair_at(view: Option<f64>) -> PairResult {
+        PairResult {
+            from: "a_1".into(),
+            to: "b_2".into(),
+            matches: 0,
+            global_inliers: 0,
+            same_rock: view.is_some(),
+            shared_climbs: 1,
+            overlay: None,
+            view_deg: view,
+        }
+    }
+
+    #[test]
+    fn view_table_buckets_lines_and_counts_refusals() {
+        let r = Report {
+            gold: false,
+            hand_only: true,
+            photos: 3,
+            pairs: vec![pair_at(Some(10.0)), pair_at(Some(40.0)), pair_at(None)],
+            lines: vec![
+                line_at(Some(10.0), Some(Tier::High), Some(0.5), false),
+                line_at(Some(10.0), Some(Tier::High), Some(1.5), false),
+                line_at(Some(10.0), Some(Tier::Medium), Some(3.0), false),
+                line_at(Some(40.0), None, None, false),
+                line_at(Some(40.0), Some(Tier::Medium), Some(2.5), true),
+                line_at(None, None, None, false),
+            ],
+        };
+        let t = view_table(&r);
+        assert!(
+            t.contains("| under 15 | 1 | 3 | 3 | 1.50 | 3.00 | 2 | 0 |"),
+            "{t}"
+        );
+        assert!(
+            t.contains("| 30 to 45 | 1 | 2 | 1 | 2.50 | 2.50 | 0 | 1 |"),
+            "{t}"
+        );
+        assert!(
+            t.contains("| no photo-wide fit | 1 | 1 | 0 | - | - | 0 | 0 |"),
+            "{t}"
+        );
+        assert!(!t.contains("15 to 30"), "empty buckets are left out: {t}");
+        let md = markdown(&r);
+        assert!(md.contains("Only lines a person drew"), "{md}");
+        assert!(md.contains("| a_1 | b_2 | 10° |"), "{md}");
+        assert!(md.contains("| a_1 | b_2 | - |"), "{md}");
+    }
 
     #[test]
     fn overlay_marks_inliers_and_draws_each_tier_in_its_colour() {

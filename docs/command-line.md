@@ -38,6 +38,8 @@ cargo run --release --bin climbid-matcher -- eval-lines ~/Software/climbid-proje
 
 For every pair of annotated photos that share a climb, this projects the climb's line from one photo onto the other and measures how far it lands from the line drawn there (percent of the image diagonal). `eval-lines/report.md` has the summary by confidence tier, every pair and every line. `eval-lines/overlays/` shows each target photo with the hand-drawn lines in white and the projected ones in green (high), yellow (medium) or red (low), dashed where unsupported or hidden. Pairs with fewer than 40 photo-wide inliers count as different rock and are skipped.
 
+`--hand-only` uses only lines a person drew, on both photos of every pair: carried, pre-filled and confirmed lines agree with a carry by construction, so they would flatter the score. The report's **By change of view** table groups lines by roughly how far the camera swung between the two photos (estimated from how much the photo-wide fit squashes one way), so you can see up to what angle lines carry well. Each pair's estimate is in the Pairs table too.
+
 Add `--gold` to score only the gold test set: reference photos' lines projected onto held-out test photos, against the lines a person drew there. See [gold-set.md](gold-set.md).
 
 XFeat ("Accelerated Features for Lightweight Image Matching", CVPR 2024, https://github.com/verlab/accelerated_features) is Apache-2.0; its licence is in `crates/extract/models/LICENSE-xfeat`. `crates/extract/models/xfeat.onnx` (2.6 MB) is built by `scripts/export_xfeat.py`, and `scripts/xfeat_reference.py` with `examples/xfeat_parity.rs` checks the Rust output against the Python original.
