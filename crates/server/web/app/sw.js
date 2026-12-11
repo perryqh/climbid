@@ -6,7 +6,7 @@
 // uploads always go straight to the server.
 "use strict";
 
-const CACHE = "climbid-shell-v14";
+const CACHE = "climbid-shell-v15";
 
 // Pages and the files they load, fetched when the worker installs.
 const SHELL = [
