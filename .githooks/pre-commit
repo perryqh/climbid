@@ -1,0 +1,18 @@
+#!/bin/sh
+# Pre-commit checks: the same format and Clippy runs as CI's `check` job.
+# Tests stay in CI (the matcher tests and restore drill are too slow to run
+# on every commit). Turn this on once per clone:
+#
+#   git config core.hooksPath .githooks
+#
+# Skip it for one commit with `git commit --no-verify`.
+set -e
+
+echo "pre-commit: cargo fmt --all --check"
+cargo fmt --all --check || {
+    echo "pre-commit: run 'cargo fmt --all' and stage the result" >&2
+    exit 1
+}
+
+echo "pre-commit: cargo clippy --workspace --all-targets --locked -- -D warnings"
+cargo clippy --workspace --all-targets --locked --quiet -- -D warnings

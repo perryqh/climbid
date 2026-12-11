@@ -18,6 +18,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 
+To run the format and Clippy checks before every commit, turn on the checked-in hook once per clone. Tests stay in CI because they're slow; `git commit --no-verify` skips the hook for one commit.
+
+```sh
+git config core.hooksPath .githooks
+```
+
 The web app's browser tests use Playwright with headless Chromium and a faked server, one file per feature in `crates/server/web/tests/`:
 
 ```sh
