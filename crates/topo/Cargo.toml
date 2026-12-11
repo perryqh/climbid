@@ -7,18 +7,23 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow.workspace = true
-imagesize.workspace = true
-kamadak-exif.workspace = true
-rusqlite.workspace = true
+anyhow = { workspace = true, optional = true }
+imagesize = { workspace = true, optional = true }
+kamadak-exif = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 
 [features]
+default = ["native"]
+# Everything that reads files, photos or SQLite. Without it only the sidecar
+# format and plain geometry are left, which build for wasm32-unknown-unknown
+# (the browser module runs the matcher; CI's `wasm` job checks).
+native = ["dep:anyhow", "dep:imagesize", "dep:kamadak-exif", "dep:rusqlite", "dep:sha2"]
 # Test helpers (small JPEGs) for other crates' tests.
-testing = ["dep:image"]
+testing = ["native", "dep:image"]
 
 [dev-dependencies]
 image.workspace = true
