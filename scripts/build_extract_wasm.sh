@@ -2,7 +2,8 @@
 # Builds the browser module of XFeat extraction (crates/extract-wasm) and its
 # timing page into target/extract-wasm/ (issue 144; docs/xfeat-on-the-phone.md).
 #
-#   scripts/build_extract_wasm.sh            build web/ (page + module) and node/
+#   scripts/build_extract_wasm.sh            build web/ (page + module) and node/;
+#                                            web/pkg/ is what the server builds in
 #   scripts/build_extract_wasm.sh --serve    then serve web/ on port 8144 to the LAN,
 #                                            so a phone on the same Wi-Fi can open it
 #
@@ -31,9 +32,16 @@ wasm-bindgen --target nodejs --remove-name-section --remove-producers-section --
 cp crates/extract-wasm/bench/index.html crates/extract-wasm/bench/bench.js "$out/web/"
 
 module="$out/web/pkg/climbid_engine_extract_wasm_bg.wasm"
+# What the server builds in (CLIMBID_EXTRACT_WASM=target/extract-wasm/web/pkg):
+# the module gzipped once here (-n: no name or time, so the same module gives
+# the same bytes), and a version that changes whenever the module or its glue
+# does, for the URL it's served at.
+gzip -9 -n -c "$module" > "$module.gz"
+if command -v sha256sum > /dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+cat "$module" "$out/web/pkg/climbid_engine_extract_wasm.js" | "${sha[@]}" | cut -c1-16 > "$out/web/pkg/version"
 raw=$(wc -c < "$module")
-gz=$(gzip -9 -c "$module" | wc -c)
-echo "module: $((raw / 1024)) KB, $((gz / 1024)) KB gzipped (model included)"
+gz=$(wc -c < "$module.gz")
+echo "module: $((raw / 1024)) KB, $((gz / 1024)) KB gzipped (model included), version $(cat "$out/web/pkg/version")"
 
 if [ "${1:-}" = "--serve" ]; then
   port=8144

@@ -27,6 +27,7 @@ pub mod coverage;
 pub mod desk;
 pub mod digest;
 pub mod email_link;
+pub mod extract_module;
 pub mod health;
 pub mod invites;
 pub mod kept;

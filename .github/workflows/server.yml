@@ -41,16 +41,29 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The browser's extraction module (issue 151), built in so the server
+      # serves it: the identify page extracts features on the phone with it.
+      - name: Install the wasm32 target and wasm-bindgen-cli
+        run: |
+          rustup target add wasm32-unknown-unknown
+          v=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)
+          wasm-bindgen --version 2>/dev/null | grep -qF " $v" || cargo install wasm-bindgen-cli --locked --version "$v" --force
+      - name: Build the extraction module
+        run: scripts/build_extract_wasm.sh
       # GitHub's ubuntu-24.04 matches the Droplet's glibc.
       # The commit and build time are stamped into the binary for /v1/health
       # and the health page (crates/server/build.rs).
       - name: Build the server binary
         env:
           CLIMBID_COMMIT: ${{ github.sha }}
+          CLIMBID_EXTRACT_WASM: target/extract-wasm/web/pkg
         run: |
           CLIMBID_BUILD_UNIX=$(date +%s); export CLIMBID_BUILD_UNIX
           cargo build --release -p climbid-engine --locked
           cp target/release/climbid-engine climbid-engine-x86_64-linux
+          # The module is in it: its version, and the start of its JS glue.
+          LC_ALL=C grep -aqF "$(cat target/extract-wasm/web/pkg/version)" climbid-engine-x86_64-linux
+          LC_ALL=C grep -aqF "export function extract_rgba" climbid-engine-x86_64-linux
       - name: Check it starts on the Droplet's glibc, and name it
         run: |
           deploy/check-glibc.sh climbid-engine-x86_64-linux

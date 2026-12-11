@@ -7,5 +7,8 @@ WEB_DOMAIN {
 	request_body {
 		max_size 16MB
 	}
+	# Pages, scripts and JSON go compressed. The 17 MB extraction module comes
+	# from the server already gzipped, which encode leaves as it is.
+	encode zstd gzip
 	reverse_proxy 127.0.0.1:8080
 }

@@ -120,6 +120,9 @@ pub struct Server {
     /// Who the web page lets extract features on the phone and send those
     /// instead of the photo (issue 151). The API takes features from any key.
     pub(crate) phone_features: PhoneFeatures,
+    /// The browser's extraction module the web app serves, if this build has
+    /// one (`extract_module.rs`). Phone features need it.
+    pub(crate) extract: Option<crate::extract_module::ExtractModule>,
 }
 
 /// Who the web identify page extracts features for on the phone, instead of
@@ -217,6 +220,7 @@ impl Server {
             pack_updates: None,
             staging: false,
             phone_features: PhoneFeatures::Off,
+            extract: crate::extract_module::ExtractModule::built_in(),
             misses: crate::kept::Misses::default(),
         })
     }
@@ -392,6 +396,28 @@ impl Server {
     pub fn with_phone_features(mut self, who: PhoneFeatures) -> Self {
         self.phone_features = who;
         self
+    }
+
+    /// Serves `module` instead of the one built in (tests), or none.
+    #[must_use]
+    pub fn with_extract_module(
+        mut self,
+        module: Option<crate::extract_module::ExtractModule>,
+    ) -> Self {
+        self.extract = module;
+        self
+    }
+
+    /// The extraction module served, if any.
+    #[must_use]
+    pub fn extract_module(&self) -> Option<crate::extract_module::ExtractModule> {
+        self.extract
+    }
+
+    /// Whether the web page extracts on the phone for someone with `role`: the
+    /// flag allows it and there is a module to extract with.
+    pub(crate) fn phone_features_for(&self, role: climbid_engine_store::accounts::Role) -> bool {
+        self.extract.is_some() && self.phone_features.allows(role)
     }
 
     #[must_use]

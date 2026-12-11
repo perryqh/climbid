@@ -66,9 +66,10 @@ pub(crate) const ICON_512: &[u8] = include_bytes!("../web/app/icons/icon-512.png
 /// 540x720, with no metadata.
 pub(crate) const PEDESTAL_WEBP: &[u8] = include_bytes!("../web/app/pedestal-buttress.webp");
 
-/// Pages may load Google's sign-in script and frame, and nothing else off-site.
+/// Pages may load Google's sign-in script and frame, and nothing else off-site,
+/// and may compile WebAssembly (`wasm-unsafe-eval`): the identify page's extraction module.
 const CSP: &str = "default-src 'self'; \
-    script-src 'self' https://accounts.google.com/gsi/client; \
+    script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; \
     style-src 'self' https://accounts.google.com/gsi/style; \
     frame-src https://accounts.google.com/gsi/; \
     connect-src 'self' https://accounts.google.com/gsi/; \
@@ -200,6 +201,7 @@ pub fn routes() -> Router<Arc<Server>> {
         .route("/web/me", get(me).delete(delete_me))
         .route("/web/identify", post(identify))
         .merge(crate::kept::routes())
+        .merge(crate::extract_module::routes())
         .merge(crate::admin::routes())
         .merge(crate::pack_update::routes())
         .merge(crate::invites::routes())
@@ -514,6 +516,12 @@ struct MeOut {
     /// instead of the photo (issue 151). Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     phone_features: bool,
+    /// With `phone_features`: where to import the module's JS from, and where
+    /// to fetch the module. Both change with each new module.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extract_js: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extract_wasm: Option<String>,
 }
 
 impl MeOut {
@@ -533,9 +541,12 @@ impl MeOut {
             ),
             _ => None,
         };
+        let module = st.extract.filter(|_| st.phone_features_for(w.role));
         Self {
             editor: w.can_edit(),
-            phone_features: st.phone_features.allows(w.role),
+            phone_features: module.is_some(),
+            extract_js: module.map(|m| m.js_path()),
+            extract_wasm: module.map(|m| m.wasm_path()),
             role: w.role,
             email: w.email,
             crags,
@@ -761,7 +772,7 @@ async fn identify(
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<IdentifyResponse>, ApiError> {
     let who = web_user(&st, &headers, true)?;
-    let features_ok = st.phone_features.allows(who.role);
+    let features_ok = st.phone_features_for(who.role);
     identify_as(st, account_key(&who), mp, true, features_ok).await
 }
 

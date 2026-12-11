@@ -192,6 +192,8 @@ jobs:
         run: node crates/server/web/tests/capture_library.cjs
       - name: Capture photos uploaded in the background
         run: node crates/server/web/tests/capture_background.cjs
+      - name: Service worker keeps the extraction module
+        run: node crates/server/web/tests/extract_cache.cjs
       - name: Capture notes and voice clips
         run: node crates/server/web/tests/capture_notes.cjs
       - name: Capture climb starts
