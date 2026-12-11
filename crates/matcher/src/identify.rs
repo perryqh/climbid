@@ -258,8 +258,12 @@ pub struct Identification {
     pub fell_back: bool,
     pub verdict: Verdict,
     /// One line per climb, from the best-matching references that pass the checks.
-    /// Empty unless the verdict is a match.
+    /// Empty unless the verdict is a match. Fractions of the whole photo.
     pub lines: Vec<IdentifiedLine>,
+    /// The crop that matched, as fractions `[x, y, w, h]` of the photo, when
+    /// the answer came from [`identify_crops`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
 }
 
 impl Identification {
@@ -351,6 +355,106 @@ pub fn identify_with(
     p: &Params,
     use_line: &dyn Fn(&Reference, &Line) -> bool,
 ) -> Identification {
+    identify_inner(index, query, gps, exclude, radius_m, p, use_line, true)
+}
+
+/// At most this many crops in one [`identify_crops`].
+pub const MAX_CROPS: usize = 4;
+
+/// A zoomed-in part of the climber's photo, read at full resolution: its
+/// features, and where it lies in the photo as fractions `[x, y, w, h]`.
+pub struct Crop {
+    pub features: Extracted,
+    pub rect: [f64; 4],
+}
+
+impl Crop {
+    /// Whether `rect` is a part of the photo: inside it, and not empty.
+    pub fn valid_rect(rect: [f64; 4]) -> bool {
+        let [x, y, w, h] = rect;
+        rect.iter().all(|v| v.is_finite())
+            && x >= 0.0
+            && y >= 0.0
+            && w > 0.01
+            && h > 0.01
+            && x + w <= 1.0 + 1e-6
+            && y + h <= 1.0 + 1e-6
+    }
+}
+
+/// Looks closer at a photo that matched nothing as taken: identifies each
+/// crop in turn (references near `gps` only, with their shrunk copies) and
+/// answers with the first that matches, its lines carried into fractions of
+/// the whole photo. A wall far away fills few pixels of a photo shrunk to the
+/// working size, so a crop read at full resolution shows it larger and
+/// sharper, and without the foreground taking its keypoints.
+///
+/// Short of a match it answers no match, never "not sure": several crops give
+/// chance agreement several chances, and the photo as taken already had its
+/// own "not sure". Candidates from every crop are listed, best first.
+pub fn identify_crops(
+    index: &Index,
+    crops: &[Crop],
+    gps: Option<[f64; 2]>,
+    exclude: &[&str],
+    radius_m: f64,
+    p: &Params,
+) -> Identification {
+    let mut candidates = Vec::new();
+    let mut out_of_range = 0;
+    for crop in crops.iter().take(MAX_CROPS) {
+        let mut id = identify_inner(
+            index,
+            &crop.features,
+            gps,
+            exclude,
+            radius_m,
+            p,
+            &|_, _| true,
+            false,
+        );
+        if id.matched() {
+            let [x, y, w, h] = crop.rect;
+            for l in &mut id.lines {
+                for q in &mut l.line.points {
+                    *q = [x + q[0] * w, y + q[1] * h];
+                }
+            }
+            id.crop = Some(crop.rect);
+            return id;
+        }
+        out_of_range = id.out_of_range;
+        candidates.extend(id.candidates);
+    }
+    candidates.sort_by(|a, b| {
+        b.inliers
+            .cmp(&a.inliers)
+            .then(a.reference.cmp(&b.reference))
+    });
+    Identification {
+        gps,
+        candidates,
+        out_of_range,
+        fell_back: false,
+        verdict: Verdict::NoMatch,
+        lines: vec![],
+        crop: None,
+    }
+}
+
+/// [`identify_with`]; `far`: when nothing nearby verifies, also compare the
+/// far references most alike.
+#[allow(clippy::too_many_arguments)]
+fn identify_inner(
+    index: &Index,
+    query: &Extracted,
+    gps: Option<[f64; 2]>,
+    exclude: &[&str],
+    radius_m: f64,
+    p: &Params,
+    use_line: &dyn Fn(&Reference, &Line) -> bool,
+    far: bool,
+) -> Identification {
     let compare_with = |r: &Reference, f: &Extracted, scale: f64, distance_m: Option<f64>| {
         let g = PairGeometry::new(f, query, p);
         (
@@ -388,7 +492,7 @@ pub fn identify_with(
     }
     // A phone fix under a cliff can be kilometres off (one field photo was 7 km out).
     // When nothing nearby matches, try the rest before giving up.
-    let fell_back = !scored.iter().any(|s| s.0.verified(p)) && !out_of_range.is_empty();
+    let fell_back = far && !scored.iter().any(|s| s.0.verified(p)) && !out_of_range.is_empty();
     if fell_back {
         for (r, distance_m) in fallback_shortlist(&mut out_of_range, query) {
             let (c, g) = compare(r, distance_m);
@@ -469,6 +573,7 @@ pub fn identify_with(
         fell_back,
         verdict,
         lines,
+        crop: None,
     }
 }
 
@@ -644,6 +749,7 @@ mod tests {
             fell_back: false,
             verdict,
             lines: vec![],
+            crop: None,
         }
     }
 
@@ -929,6 +1035,88 @@ mod tests {
         );
         for q in &id.lines[0].line.points {
             assert!((left..right).contains(&q[0]) && q[1] < 0.47, "{q:?}");
+        }
+    }
+
+    /// A wall far away, a quarter of its reference's size in the photo as
+    /// taken: the photo at working size matches nothing, even with the shrunk
+    /// copies, but a full-resolution crop around it does, and its line lands
+    /// on the wall in fractions of the whole photo.
+    #[test]
+    fn a_far_wall_matches_in_a_full_resolution_crop() {
+        use crate::features::tests_support::{busy, texture};
+        use crate::matcher::shrink;
+        let wall = texture(1600, 1200, 7);
+        let mut r = reference("wall", None, 7);
+        r.sidecar.photo.width = 1600;
+        r.sidecar.photo.height = 1200;
+        r.features = Extracted::from_image(wall.clone()).unwrap();
+        r.scaled = SCALES
+            .iter()
+            .map(|&s| Extracted::shrunk(&wall, s).unwrap())
+            .collect();
+        let index = Index {
+            references: vec![r],
+        };
+        // The phone's original, 4000 x 3000: boulder everywhere, the wall
+        // 1000 px wide in the top right (a quarter of 1600 at working size).
+        let (big_w, big_h) = (4000u32, 3000u32);
+        let mut photo = busy(big_w, big_h, 99);
+        let small = image::imageops::resize(
+            &wall.to_rgb8(),
+            1000,
+            750,
+            image::imageops::FilterType::Triangle,
+        );
+        image::imageops::replace(&mut photo, &small, 2700, 300);
+        let photo = image::DynamicImage::ImageRgb8(photo);
+        let p = Params::default();
+        let whole = Extracted::from_image(shrink(&photo, 0.4)).unwrap();
+        assert!(!identify(&index, &whole, None, &[], RADIUS_M, &p).matched());
+
+        let crops: Vec<Crop> = [[0.0, 0.0], [0.45, 0.0], [0.0, 0.45], [0.45, 0.45]]
+            .iter()
+            .map(|&[x, y]| {
+                let rect = [x, y, 0.55, 0.55];
+                let px = |v: f64, side: u32| (v * f64::from(side)).round() as u32;
+                let part =
+                    photo.crop_imm(px(x, big_w), px(y, big_h), px(0.55, big_w), px(0.55, big_h));
+                Crop {
+                    features: Extracted::from_image(part).unwrap(),
+                    rect,
+                }
+            })
+            .collect();
+        let id = identify_crops(&index, &crops, None, &[], RADIUS_M, &p);
+        assert!(id.matched(), "{}", summary(&id));
+        assert_eq!(id.crop, Some([0.45, 0.0, 0.55, 0.55]));
+        // The reference's line runs x 0.4 to 0.5, y 0.9 to 0.1 of the wall,
+        // which spans x 0.675..0.925 and y 0.1..0.35 of the photo.
+        assert_eq!(id.lines.len(), 1);
+        for q in &id.lines[0].line.points {
+            assert!(
+                (0.74..0.82).contains(&q[0]) && (0.11..0.35).contains(&q[1]),
+                "{q:?}"
+            );
+        }
+        // Crops of other rock: no match, and never "not sure".
+        let none = identify_crops(&index, &crops[..1], None, &[], RADIUS_M, &p);
+        assert_eq!(none.verdict, Verdict::NoMatch);
+        assert!(none.lines.is_empty() && none.crop.is_none());
+    }
+
+    #[test]
+    fn crop_rects_must_lie_inside_the_photo() {
+        assert!(Crop::valid_rect([0.45, 0.45, 0.55, 0.55]));
+        assert!(Crop::valid_rect([0.0, 0.0, 1.0, 1.0]));
+        for bad in [
+            [0.5, 0.0, 0.6, 0.5],
+            [-0.1, 0.0, 0.5, 0.5],
+            [0.0, 0.0, 0.0, 0.5],
+            [0.0, f64::NAN, 0.5, 0.5],
+            [0.0, 0.0, 0.5, f64::INFINITY],
+        ] {
+            assert!(!Crop::valid_rect(bad), "{bad:?}");
         }
     }
 

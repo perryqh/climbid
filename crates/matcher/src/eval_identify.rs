@@ -582,6 +582,7 @@ mod tests {
                 fell_back: false,
                 verdict: verdict.clone(),
                 lines: vec![],
+                crop: None,
             },
             expect,
             verdict,

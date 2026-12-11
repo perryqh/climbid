@@ -65,6 +65,47 @@ pub fn identify(
     })
 }
 
+/// Looks closer: identifies crops of the photo (their XFD1 bytes one after
+/// another, `lengths` long, with `rects` as x, y, w, h per crop) against the
+/// crags held, as JSON.
+pub fn identify_crops(
+    features: &[u8],
+    lengths: &[u32],
+    rects: &[f64],
+    gps: Option<[f64; 2]>,
+    accuracy_m: Option<f64>,
+) -> anyhow::Result<String> {
+    use climbid_engine_matcher::identify::{Crop, MAX_CROPS};
+    anyhow::ensure!(
+        !lengths.is_empty() && lengths.len() <= MAX_CROPS && rects.len() == lengths.len() * 4,
+        "send 1 to {MAX_CROPS} crops, each with x, y, w, h"
+    );
+    let mut at = 0usize;
+    let mut crops = Vec::with_capacity(lengths.len());
+    for (&len, r) in lengths.iter().zip(rects.as_chunks::<4>().0) {
+        let end = at
+            .checked_add(len as usize)
+            .filter(|&e| e <= features.len())
+            .ok_or_else(|| anyhow::anyhow!("crop lengths run past the features"))?;
+        let rect = *r;
+        anyhow::ensure!(Crop::valid_rect(rect), "a crop must lie inside the photo");
+        crops.push(Crop {
+            features: Extracted::from_wire(climbid_engine_extract::wire::decode(
+                &features[at..end],
+            )?),
+            rect,
+        });
+        at = end;
+    }
+    anyhow::ensure!(at == features.len(), "bytes after the last crop");
+    HELD.with_borrow(|off| {
+        anyhow::ensure!(!off.crags().is_empty(), "no crags downloaded");
+        Ok(serde_json::to_string(
+            &off.identify_crops(&crops, gps, accuracy_m),
+        )?)
+    })
+}
+
 fn gps(lat: Option<f64>, lng: Option<f64>) -> Option<[f64; 2]> {
     lat.zip(lng)
         .filter(|(a, b)| a.is_finite() && b.is_finite())
@@ -108,6 +149,29 @@ pub fn offline_identify(
 ) -> Result<String, JsError> {
     identify(
         features,
+        gps(lat, lng),
+        accuracy_m.filter(|a| a.is_finite()),
+    )
+    .map_err(|e| crate::js(&e))
+}
+
+/// Looks closer at a photo that matched nothing: identifies up to four crops
+/// of it, read at full resolution, and answers as the server's crops request
+/// would, as JSON. `features` holds each crop's XFD1 bytes in turn, `lengths`
+/// long; `rects` is x, y, w, h (fractions of the photo) per crop.
+#[wasm_bindgen]
+pub fn offline_identify_crops(
+    features: &[u8],
+    lengths: &[u32],
+    rects: &[f64],
+    lat: Option<f64>,
+    lng: Option<f64>,
+    accuracy_m: Option<f64>,
+) -> Result<String, JsError> {
+    identify_crops(
+        features,
+        lengths,
+        rects,
         gps(lat, lng),
         accuracy_m.filter(|a| a.is_finite()),
     )
@@ -179,6 +243,30 @@ mod tests {
         assert_eq!(answer["climbs"][0]["climb_uuid"], "climb");
         assert_eq!(gps(Some(f64::INFINITY), Some(1.0)), None);
         assert_eq!(gps(Some(1.0), None), None);
+
+        // Looking closer: the crag's rock in the photo's middle quarter.
+        let other = climbid_engine_extract::extract_image(&texture(480, 360, 77)).unwrap();
+        let both = [other.as_slice(), features.as_slice()].concat();
+        let lengths = [other.len() as u32, features.len() as u32];
+        let rects = [0.0, 0.0, 0.5, 0.5, 0.25, 0.25, 0.5, 0.5];
+        let answer: serde_json::Value =
+            serde_json::from_str(&identify_crops(&both, &lengths, &rects, Some(AT), None).unwrap())
+                .unwrap();
+        assert_eq!(answer["status"], "match", "{answer}");
+        assert_eq!(answer["image"]["width"], 960);
+        let x = answer["climbs"][0]["line"]["points"][0][0]
+            .as_f64()
+            .unwrap();
+        assert!((0.25..=0.75).contains(&x), "{answer}");
+        for (l, r) in [
+            (&lengths[..1], &rects[..]),
+            (&[], &[][..]),
+            (&[both.len() as u32 + 1], &rects[..4]),
+            (&lengths[..1], &[0.6, 0.0, 0.5, 0.5][..]),
+        ] {
+            assert!(identify_crops(&both, l, r, Some(AT), None).is_err());
+        }
+        assert!(identify_crops(&both, &lengths[..1], &rects[..4], Some(AT), None).is_err());
 
         assert!(add(b"not a bundle").is_err());
         assert!(identify(b"not features", Some(AT), None).is_err());

@@ -122,6 +122,133 @@ async fn no_features_at_all_is_a_valid_answer_asking_for_more_rock() {
     assert_eq!(v["retake"], "more_rock");
 }
 
+// ---- Look closer: crops ----
+
+#[tokio::test]
+async fn a_crop_that_matches_answers_with_lines_on_the_whole_photo() {
+    let app = server(None, None);
+    let near = near();
+    let (_, _, whole) = post(&app, &[Part::features(&features(7))], &fields(&near)).await;
+    // The wall fills the middle quarter of a photo twice the size.
+    let wire = features(7);
+    let other = features(1234);
+    let mut fs = fields(&near);
+    fs.push(("crop_rect", "0,0,0.5,0.5"));
+    fs.push(("crop_rect", "0.25,0.25,0.5,0.5"));
+    let (s, _, v) = post(&app, &[Part::crop(&other), Part::crop(&wire)], &fs).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_fits("IdentifyResponse", &v);
+    assert_eq!(v["status"], "match");
+    assert_eq!(v["area_uuid"], AREA);
+    assert_eq!(
+        v["image"],
+        serde_json::json!({"width": 960, "height": 1280})
+    );
+    let (a, b) = (
+        whole["climbs"].as_array().unwrap(),
+        v["climbs"].as_array().unwrap(),
+    );
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(b) {
+        assert_eq!(a["climb_uuid"], b["climb_uuid"]);
+        let (pa, pb) = (
+            a["line"]["points"].as_array().unwrap(),
+            b["line"]["points"].as_array().unwrap(),
+        );
+        assert_eq!(pa.len(), pb.len());
+        for (p, q) in pa.iter().zip(pb) {
+            for k in 0..2 {
+                let want = 0.25 + 0.5 * p[k].as_f64().unwrap();
+                assert!((q[k].as_f64().unwrap() - want).abs() < 1e-3, "{p} -> {q}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn crops_of_other_rock_are_no_match_never_not_sure() {
+    let app = server(None, None);
+    let wire = features(1234);
+    let near = near();
+    let mut fs = fields(&near);
+    fs.push(("crop_rect", "0,0,0.55,0.55"));
+    let (s, _, v) = post(&app, &[Part::crop(&wire)], &fs).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_fits("IdentifyResponse", &v);
+    assert_eq!(v["status"], "no_match");
+    assert_eq!(v["suggestions"], serde_json::json!([]));
+}
+
+/// Parts, text fields, and what the refusal says.
+type Case<'a> = (Vec<Part<'a>>, Vec<(&'a str, &'a str)>, &'a str);
+
+#[tokio::test]
+async fn refuses_crops_sent_wrong() {
+    let app = server(None, None);
+    let wire = features(7);
+    let near = near();
+    let with = |rects: &[&'static str]| {
+        let mut fs = fields(&near);
+        for r in rects {
+            fs.push(("crop_rect", r));
+        }
+        fs
+    };
+    let cases: Vec<Case> = vec![
+        (
+            vec![Part::crop(&wire)],
+            with(&[]),
+            "one crop_rect for each crop",
+        ),
+        (
+            vec![],
+            with(&["0,0,0.5,0.5"]),
+            "one crop_rect for each crop",
+        ),
+        (
+            vec![Part::crop(&wire), Part::features(&wire)],
+            with(&["0,0,0.5,0.5"]),
+            "on their own",
+        ),
+        (
+            vec![Part::crop(&wire)],
+            with(&["0.6,0,0.5,0.5"]),
+            "crop_rect must be",
+        ),
+        (
+            vec![Part::crop(&wire)],
+            with(&["0,0,0.5"]),
+            "crop_rect must be",
+        ),
+        (
+            vec![Part::crop(&wire)],
+            with(&["a,0,0.5,0.5"]),
+            "crop_rect must be",
+        ),
+        (
+            vec![Part::crop(&b"nope"[..])],
+            with(&["0,0,0.5,0.5"]),
+            "malformed",
+        ),
+        (
+            (0..5).map(|_| Part::crop(&wire)).collect(),
+            with(&["0,0,0.5,0.5"; 4]),
+            "at most 4 crops",
+        ),
+        (
+            vec![Part::crop(&wire)],
+            with(&["0,0,0.5,0.5"; 5]),
+            "at most 4 crops",
+        ),
+    ];
+    for (parts, fs, why) in cases {
+        let (s, _, v) = post(&app, &parts, &fs).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{why}: {v}");
+        let msg = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(msg.contains(why), "{why}: {v}");
+    }
+}
+
 /// `good` with `edit` applied.
 fn edited(good: &[u8], edit: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
     let mut b = good.to_vec();

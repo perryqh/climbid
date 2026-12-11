@@ -265,6 +265,7 @@ mod tests {
                     fell_back: false,
                     verdict,
                     lines: vec![],
+                    crop: None,
                 },
                 phone: None,
             }

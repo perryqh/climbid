@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use climbid_engine_extract::wire;
-use climbid_engine_matcher::identify::{Index, identify};
+use climbid_engine_matcher::identify::{Crop, Index, MAX_CROPS, identify, identify_crops};
 use climbid_engine_matcher::matcher::Extracted;
 use climbid_engine_matcher::transfer::Params;
 use climbid_engine_store::accounts::Accounts;
@@ -1339,6 +1339,13 @@ pub(crate) struct Form {
     /// climber later asks to keep the photo, so the keep can be checked
     /// against this answer the way a photo upload's is.
     pub(crate) photo_sha256: Option<[u8; 32]>,
+    /// "Look closer" (contract 2.4): features of up to `MAX_CROPS` zoomed-in
+    /// parts of the photo, read at full resolution on the phone after the photo
+    /// as taken matched nothing, sent instead of the photo or its features.
+    pub(crate) crops: Vec<Vec<u8>>,
+    /// Where each crop lies in the photo, as fractions `[x, y, w, h]`, in the
+    /// order of `crops`.
+    pub(crate) crop_rects: Vec<[f64; 4]>,
     pub(crate) lat: Option<f64>,
     pub(crate) lng: Option<f64>,
     pub(crate) accuracy_m: Option<f64>,
@@ -1384,12 +1391,20 @@ pub(crate) async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
             f.photo = Some(bytes.to_vec());
             continue;
         }
-        if name == "features" {
+        if name == "features" || name == "crop" {
             let bytes = field.bytes().await.map_err(ApiError::multipart)?;
             if bytes.len() > wire::MAX_LEN {
                 return Err(ApiError::features_too_large());
             }
-            f.features = Some(bytes.to_vec());
+            if name == "features" {
+                f.features = Some(bytes.to_vec());
+            } else if f.crops.len() < MAX_CROPS {
+                f.crops.push(bytes.to_vec());
+            } else {
+                return Err(ApiError::bad_request(format!(
+                    "send at most {MAX_CROPS} crops"
+                )));
+            }
             continue;
         }
         if !matches!(
@@ -1401,6 +1416,7 @@ pub(crate) async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
                 | "keep_photo"
                 | "request_id"
                 | "photo_sha256"
+                | "crop_rect"
         ) {
             continue; // Unknown fields are ignored, so the app can send more later.
         }
@@ -1420,10 +1436,34 @@ pub(crate) async fn read_form(mut mp: Multipart) -> Result<Form, ApiError> {
             "keep_photo" => f.keep_photo = text.trim() == "true",
             "request_id" => f.request_id = Some(text.trim().to_string()),
             "photo_sha256" => f.photo_sha256 = Some(sha256_hex(&text)?),
+            "crop_rect" => {
+                if f.crop_rects.len() == MAX_CROPS {
+                    return Err(ApiError::bad_request(format!(
+                        "send at most {MAX_CROPS} crops"
+                    )));
+                }
+                f.crop_rects.push(crop_rect(&text)?);
+            }
             _ => unreachable!(),
         }
     }
     Ok(f)
+}
+
+/// A crop's place in the photo: "x,y,w,h", fractions of the upright photo.
+fn crop_rect(text: &str) -> Result<[f64; 4], ApiError> {
+    let bad =
+        || ApiError::bad_request("crop_rect must be x,y,w,h: a part of the photo, as fractions");
+    let v: Vec<f64> = text
+        .split(',')
+        .map(|t| t.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| bad())?;
+    let rect: [f64; 4] = v.try_into().map_err(|_| bad())?;
+    if !Crop::valid_rect(rect) {
+        return Err(bad());
+    }
+    Ok(rect)
 }
 
 /// 64 hex digits as the 32 bytes of a SHA-256.
@@ -1561,12 +1601,14 @@ async fn identify_timed(
     let _upload = st.upload_permit().await?;
     // Read the upload before taking a slot: a slow phone connection shouldn't hold one.
     let form = read_form(mp).await?;
-    if form.features.is_some() && !features_ok {
+    if (form.features.is_some() || !form.crops.is_empty()) && !features_ok {
         return Err(ApiError::forbidden(
             "this server can't take features instead of the photo; send the photo",
         ));
     }
-    let sent = if form.features.is_some() {
+    let sent = if !form.crops.is_empty() {
+        "crops"
+    } else if form.features.is_some() {
         "features"
     } else {
         "photo"
@@ -1620,21 +1662,34 @@ fn run(
         photo,
         fingerprint,
     } = Sent::of(&form)?;
-    let features = query.len();
+    let features = match &query {
+        Query::Whole(q) => q.len(),
+        Query::Crops(c) => c.iter().map(|c| c.features.len()).max().unwrap_or(0),
+    };
     let deleted = st.changes.deleted();
     let skip: Vec<&str> = deleted.iter().map(String::as_str).collect();
     let index = st
         .index
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let id = identify(
-        &index,
-        &query,
-        gps.or(exif_gps),
-        &skip,
-        st.radius_m,
-        &st.params,
-    );
+    let id = match query {
+        Query::Whole(query) => identify(
+            &index,
+            &query,
+            gps.or(exif_gps),
+            &skip,
+            st.radius_m,
+            &st.params,
+        ),
+        Query::Crops(crops) => identify_crops(
+            &index,
+            &crops,
+            gps.or(exif_gps),
+            &skip,
+            st.radius_m,
+            &st.params,
+        ),
+    };
     let Shaped {
         status,
         new_view,
@@ -1683,10 +1738,16 @@ fn run(
     Ok((resp, miss))
 }
 
-/// What one request is matched with, from its photo or from the features the
-/// phone extracted (exactly one of the two).
+/// What identify runs on: the photo as taken, or zoomed-in crops of it.
+enum Query {
+    Whole(Extracted),
+    Crops(Vec<Crop>),
+}
+
+/// What one request is matched with, from its photo, the features the phone
+/// extracted, or the phone's crops of it (exactly one of the three).
 struct Sent<'a> {
-    query: Extracted,
+    query: Query,
     /// The upright size lines are fractions of: the photo's, or the working
     /// image's the features came from (the same shape, so the same fractions).
     image: ImageSize,
@@ -1701,6 +1762,14 @@ struct Sent<'a> {
 
 impl<'a> Sent<'a> {
     fn of(form: &'a Form) -> Result<Self, ApiError> {
+        if !form.crops.is_empty() || !form.crop_rects.is_empty() {
+            if form.photo.is_some() || form.features.is_some() {
+                return Err(ApiError::bad_request(
+                    "send crops on their own, without the photo or its features",
+                ));
+            }
+            return Self::crops(form);
+        }
         match (form.photo.as_deref(), form.features.as_deref()) {
             (Some(_), Some(_)) => Err(ApiError::bad_request(
                 "send a photo or its features, not both",
@@ -1716,13 +1785,50 @@ impl<'a> Sent<'a> {
                         width: f.width,
                         height: f.height,
                     },
-                    query: Extracted::from_wire(f),
+                    query: Query::Whole(Extracted::from_wire(f)),
                     exif_gps: None,
                     photo: None,
                     fingerprint: form.photo_sha256,
                 })
             }
         }
+    }
+
+    /// Crops read on the phone: each one's features and where it lies. The
+    /// image size answered is the whole photo's at the first crop's
+    /// resolution, so lines (fractions of the whole photo) draw the same.
+    fn crops(form: &'a Form) -> Result<Self, ApiError> {
+        if form.crops.len() != form.crop_rects.len() {
+            return Err(ApiError::bad_request(
+                "send one crop_rect for each crop, in the same order",
+            ));
+        }
+        let crops = form
+            .crops
+            .iter()
+            .zip(&form.crop_rects)
+            .map(|(bytes, &rect)| {
+                let f = wire::decode(bytes).map_err(|e| {
+                    ApiError::bad_request(format!("a crop's features are malformed: {e:#}"))
+                })?;
+                Ok(Crop {
+                    features: Extracted::from_wire(f),
+                    rect,
+                })
+            })
+            .collect::<Result<Vec<_>, ApiError>>()?;
+        let first = &crops[0];
+        let side = |v: u32, frac: f64| (f64::from(v) / frac).round() as u32;
+        Ok(Self {
+            image: ImageSize {
+                width: side(first.features.width, first.rect[2]),
+                height: side(first.features.height, first.rect[3]),
+            },
+            query: Query::Crops(crops),
+            exif_gps: None,
+            photo: None,
+            fingerprint: form.photo_sha256,
+        })
     }
 
     fn photo(photo: &'a [u8]) -> Result<Self, ApiError> {
@@ -1736,7 +1842,7 @@ impl<'a> Sent<'a> {
         let query = Extracted::from_bytes(photo)
             .map_err(|_| ApiError::bad_request("the photo is not a readable JPEG"))?;
         Ok(Self {
-            query,
+            query: Query::Whole(query),
             image: ImageSize {
                 width: facts.width,
                 height: facts.height,
@@ -1850,6 +1956,7 @@ mod tests {
                 top: vec!["a1".into(), "untagged".into(), "b".into()],
             },
             lines: vec![],
+            crop: None,
         };
         let s = shape(&id, 150.0, &Params::default());
         let v = serde_json::to_value(IdentifyResponse {
@@ -1890,6 +1997,7 @@ mod tests {
         let matched = |spread: f64| {
             let id = Identification {
                 gps: Some(AT),
+                crop: None,
                 candidates: vec![Candidate {
                     reference: "a".into(),
                     distance_m: Some(20.0),
