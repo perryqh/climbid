@@ -113,7 +113,7 @@ const photoCheck = {
 
   /**
    * Checks a photo (a Blob the browser can decode): {verdict, sharpness,
-   * grayVar, features, ms}. Reads features on the phone when it can.
+   * grayVar, features, bytes (XFD1, or null), ms}. Reads features on the phone when it can.
    */
   async run(blob) {
     const started = performance.now();
@@ -130,12 +130,14 @@ const photoCheck = {
     // Before the features: reading them hands the pixels to the worker.
     const { sharpness, grayVar } = this.sharpness(image.width, image.height, image.data);
     let features = null;
+    let bytes = null;
     if (typeof phone !== "undefined" && phone.wanted()) {
       const f = await phone.extract(image);
-      if (f) features = this.featureStats(f.bytes);
+      if (f) { features = this.featureStats(f.bytes); bytes = f.bytes; }
     }
     const out = { sharpness, grayVar, features };
-    return { verdict: this.verdict(out), ...out, ms: Math.round(performance.now() - started) };
+    // The raw features too, for Field Mode's face check (capture.js).
+    return { verdict: this.verdict(out), ...out, bytes, ms: Math.round(performance.now() - started) };
   },
 };
 

@@ -9,6 +9,7 @@
 //! photo. [`offline`] identifies those features on the phone against downloaded
 //! crags, with no server (issue 167).
 
+pub mod face;
 pub mod offline;
 
 use wasm_bindgen::prelude::*;

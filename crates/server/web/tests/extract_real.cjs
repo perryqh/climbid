@@ -2,7 +2,8 @@
 // loads the module built by scripts/build_extract_wasm.sh in its worker, under
 // the server's own Content-Security-Policy,
 // reads a photo's features and uploads them. Checks the bytes are well formed
-// XFD1 for the 1600 px copy, and prints how long reading took. The server and
+// XFD1 for the 1600 px copy, and prints how long reading took. Also runs
+// Field Mode's face check on those features. The server and
 // Google's script are faked with Playwright routes on an https origin.
 //
 //   scripts/build_extract_wasm.sh
@@ -137,6 +138,17 @@ function parseMultipart(body, type) {
   const n = f.readUInt32LE(12);
   assert.ok(n > 100 && n <= 4096, `${n} features`);
   assert.equal(f.length, 16 + 76 * n);
+  // Field Mode's face check (docs/faces.md) in the real module: the photo
+  // against itself is the key's own view, and a start tap lands where it was.
+  const check = await page.evaluate(async (bytes) => {
+    const b = new Uint8Array(bytes);
+    return phone.faceCheck(b, b, [[0.5, 0.5]]);
+  }, [...f]);
+  assert.ok(check, 'face_check answered');
+  assert.equal(check.verdict, 'same_as_key', JSON.stringify(check));
+  assert.equal(check.outline.length, 4);
+  assert.ok(Math.abs(check.starts[0][0] - 0.5) < 0.01 && Math.abs(check.starts[0][1] - 0.5) < 0.01, JSON.stringify(check.starts));
+  console.log(`real module face check: ${check.verdict}, ${check.inliers} inliers`);
   console.log(`real module: ${n} features, ${(f.length / 1024).toFixed(0)} KB; ${/read on your phone in [\d.]+ s/.exec(status) || status}`);
   assert.deepEqual(errors, []);
   await browser.close();

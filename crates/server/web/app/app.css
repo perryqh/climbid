@@ -90,6 +90,16 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .starts-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .starts-buttons button { padding: 12px 16px; font-size: 16px; }
 .starts-buttons .primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+.face-banner { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--tint); border-left: 4px solid var(--accent); font-weight: 600; }
+#face-name { display: block; width: 100%; margin: 6px 0; }
+.face-check { margin: 10px 0; padding: 10px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
+.face-check p { margin: 0 0 6px; font-weight: 600; }
+.face-check[data-verdict="will_carry"] { border-left: 4px solid #2f7d4f; }
+.face-check[data-verdict="partly"], .face-check[data-verdict="same_as_key"] { border-left: 4px solid #c48a1a; }
+.face-check[data-verdict="different_face"] { border-left: 4px solid #c24e2f; }
+.face-check svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.face-check img { cursor: default; }
+.face-line { margin-top: 4px; font-size: 14px; }
 .start-line { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .start-line button { padding: 8px 12px; font-size: 14px; }
 .chip.open { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }

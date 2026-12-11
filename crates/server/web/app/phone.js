@@ -90,6 +90,22 @@ const phone = {
   },
 
   /**
+   * Field Mode (docs/faces.md): whether a face's key lines will carry onto an
+   * angle, from both photos' features (XFD1 bytes) and the key's start taps.
+   * The check's answer ({verdict, in_frame, outline, starts, ...}), or null
+   * when the module isn't ready or the check fails.
+   */
+  async faceCheck(key, angle, starts) {
+    if (!this.ready) return null;
+    try {
+      const r = await this.call("face_check", { key: key.slice().buffer, angle: angle.slice().buffer, starts: starts || [] });
+      return r.check;
+    } catch (_) {
+      return null;
+    }
+  },
+
+  /**
    * The features of `image` (ImageData) as XFD1 bytes, with how long they took:
    * {bytes, ms}. Null to send the photo instead.
    */
