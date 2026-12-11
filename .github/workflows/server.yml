@@ -3,8 +3,11 @@
 # dependency audit) and, only once all of them and the build pass, publishes the
 # Linux server binary as the `server-latest` release asset, then deploys it to
 # the Droplet (once deploy/setup-deploy-key.sh has stored the DEPLOY_* secrets).
-# A red CI run on main never ships, however fast the merge. The Droplet rolls
-# back by itself if the new version isn't healthy, and this job then fails.
+# A red CI run on main never ships, however fast the merge. Before the Droplet,
+# the build has to start on staging, which installs it on a copy of the real
+# data (deploy/wait-for-staging.sh; a staging outage only warns; set the repo
+# variable STAGING_GATE=off to skip it). The Droplet rolls back by itself if the
+# new version isn't healthy, and this job then fails.
 #
 # Every job runs on GitHub-hosted Ubuntu. This repo is public, so never point
 # a job at a self-hosted runner: a stranger's pull request could run code on it.
@@ -85,7 +88,8 @@ jobs:
     needs: [build, ci]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Up to 12 minutes of it waiting for staging.
+    timeout-minutes: 25
     permissions:
       contents: write
     env:
@@ -105,6 +109,11 @@ jobs:
             gh release create server-latest --title "Server (latest main)" --notes "Built from main by the server workflow." --prerelease
           gh release upload server-latest climbid-engine-x86_64-linux climbid-engine-x86_64-linux.sha256 --clobber
           gh release edit server-latest --notes "Built from ${GITHUB_SHA} by the server workflow."
+      - name: Wait for staging to run this build
+        if: env.DEPLOY_HOST != '' && vars.STAGING_GATE != 'off'
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL || 'https://staging.climbid.app' }}
+        run: deploy/wait-for-staging.sh "$GITHUB_SHA" "$STAGING_URL"
       - name: Deploy to the Droplet
         if: env.DEPLOY_HOST != ''
         env:
