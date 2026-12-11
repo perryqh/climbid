@@ -311,11 +311,7 @@ pub(crate) fn draw_overlay(
     projected: &[Projected],
     path: &Path,
 ) -> Result<()> {
-    let mut img: RgbImage = target
-        .image
-        .as_ref()
-        .context("overlay needs the target image")?
-        .to_rgb8();
+    let mut img = render_overlay(target, &[], &[])?;
     let size = (f64::from(img.width()), f64::from(img.height()));
     for l in truth.iter().flat_map(|t| &t.lines) {
         let pts: Vec<[f64; 2]> = l.points.iter().map(|&q| to_px(q, size)).collect();
@@ -324,21 +320,54 @@ pub(crate) fn draw_overlay(
             thick_segment(&mut img, w[0], w[1], 4.0, Rgb([255, 255, 255]), None);
         }
     }
+    // Projected lines go over the truth.
     for p in projected {
-        let color = match p.tier {
-            Tier::High => Rgb([40, 220, 90]),
-            Tier::Medium => Rgb([255, 200, 0]),
-            Tier::Low => Rgb([255, 60, 60]),
-        };
-        let pts: Vec<[f64; 2]> = p.points.iter().map(|&q| to_px(q, size)).collect();
-        for (i, w) in pts.windows(2).enumerate() {
-            let dash = p.dashed.get(i).copied().unwrap_or(false).then_some(10.0);
-            thick_segment(&mut img, w[0], w[1], 3.0, color, dash);
-        }
+        draw_projected(&mut img, p, size);
     }
     img.save(path)
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(())
+}
+
+/// The target photo (at working size) with `inliers` (working-image pixels) as
+/// small cyan dots and the `projected` lines drawn over them: green solid, yellow
+/// dashed, red legend only.
+pub fn render_overlay(
+    target: &Extracted,
+    inliers: &[[f64; 2]],
+    projected: &[Projected],
+) -> Result<RgbImage> {
+    let mut img: RgbImage = target
+        .image
+        .as_ref()
+        .context("overlay needs the target image")?
+        .to_rgb8();
+    let size = (f64::from(img.width()), f64::from(img.height()));
+    for q in inliers {
+        imageproc::drawing::draw_filled_circle_mut(
+            &mut img,
+            (q[0].round() as i32, q[1].round() as i32),
+            3,
+            Rgb([0, 220, 255]),
+        );
+    }
+    for p in projected {
+        draw_projected(&mut img, p, size);
+    }
+    Ok(img)
+}
+
+fn draw_projected(img: &mut RgbImage, p: &Projected, size: (f64, f64)) {
+    let color = match p.tier {
+        Tier::High => Rgb([40, 220, 90]),
+        Tier::Medium => Rgb([255, 200, 0]),
+        Tier::Low => Rgb([255, 60, 60]),
+    };
+    let pts: Vec<[f64; 2]> = p.points.iter().map(|&q| to_px(q, size)).collect();
+    for (i, w) in pts.windows(2).enumerate() {
+        let dash = p.dashed.get(i).copied().unwrap_or(false).then_some(10.0);
+        thick_segment(img, w[0], w[1], 3.0, color, dash);
+    }
 }
 
 fn thick_segment(
@@ -379,6 +408,45 @@ fn thick_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_marks_inliers_and_draws_each_tier_in_its_colour() {
+        use crate::transfer::Method;
+        let img =
+            image::DynamicImage::ImageRgb8(RgbImage::from_pixel(200, 100, Rgb([128, 128, 128])));
+        let mut target = Extracted::from_features(200, 100, &[]);
+        target.image = Some(img);
+        let line = |tier, x: f64| Projected {
+            climb_uuid: "c".into(),
+            climb_name: "c".into(),
+            points: vec![[x, 0.1], [x, 0.9]],
+            dashed: vec![false],
+            hidden: vec![false, false],
+            tier,
+            method: Method::Global,
+            corridor_matches: 0,
+            inliers: 0,
+            in_frame: 1.0,
+            supported: 1.0,
+        };
+        let out = render_overlay(
+            &target,
+            &[[10.0, 10.0]],
+            &[line(Tier::High, 0.5), line(Tier::Low, 0.8)],
+        )
+        .unwrap();
+        assert_eq!(out.dimensions(), (200, 100));
+        assert_eq!(*out.get_pixel(10, 10), Rgb([0, 220, 255]), "inlier dot");
+        assert_eq!(*out.get_pixel(100, 50), Rgb([40, 220, 90]), "solid line");
+        assert_eq!(
+            *out.get_pixel(160, 50),
+            Rgb([255, 60, 60]),
+            "legend-only line"
+        );
+        assert_eq!(*out.get_pixel(40, 80), Rgb([128, 128, 128]), "untouched");
+        // Features alone (from the cache) can't be drawn on.
+        assert!(render_overlay(&Extracted::from_features(200, 100, &[]), &[], &[]).is_err());
+    }
 
     fn sidecar(role: Role, climbs: &[&str]) -> Sidecar {
         let lines: Vec<serde_json::Value> = climbs

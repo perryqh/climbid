@@ -53,6 +53,11 @@ pub enum Command {
     },
     /// Serve the desk annotation tool for a folder of photos.
     Desk(DeskArgs),
+    /// The operator's MCP server over stdio, for an AI agent such as Claude
+    /// Code: run and explain identify, run the evals, see coverage and health,
+    /// review the queues (docs/mcp.md). E.g.
+    /// `claude mcp add climbid -- climbid-engine mcp --data <dir>`.
+    Mcp(McpArgs),
 }
 
 #[derive(Subcommand)]
@@ -249,6 +254,46 @@ pub struct ServeArgs {
     pub host: String,
     #[arg(long, default_value_t = 8080)]
     pub port: u16,
+}
+
+#[derive(Args)]
+pub struct McpArgs {
+    /// The folder `serve` uses: photos/, climbid.db, and pack.db, captures/,
+    /// kept/ and cache/ when there (on the server, /srv/climbid-engine).
+    #[arg(long)]
+    pub data: PathBuf,
+    /// Reference photo folder, instead of <data>/photos.
+    #[arg(long)]
+    pub photos: Option<PathBuf>,
+    /// The server's database, instead of <data>/climbid.db.
+    #[arg(long)]
+    pub db: Option<PathBuf>,
+    /// climbid-data pack.db, instead of <data>/pack.db.
+    #[arg(long)]
+    pub pack: Option<PathBuf>,
+    /// Feature cache, instead of <data>/cache.
+    #[arg(long)]
+    pub cache: Option<PathBuf>,
+    /// Web capture photos, instead of <data>/captures.
+    #[arg(long)]
+    pub captures: Option<PathBuf>,
+    /// Opted-in photos (suggestions' are in suggestions/), instead of <data>/kept.
+    #[arg(long)]
+    pub keep_dir: Option<PathBuf>,
+    /// Where `eval-identify` reports (report-*.md) are, for the newest one.
+    #[arg(long, default_value = "eval")]
+    pub eval: PathBuf,
+    /// Skip references farther than this from the photo's location, in metres.
+    #[arg(long, default_value_t = climbid_engine_matcher::identify::RADIUS_M)]
+    pub radius: f64,
+    /// Your invited email: scopes coverage and the review queues to your crags,
+    /// and is who approves or rejects. Without it, read everything, write nothing.
+    #[arg(long = "as", value_name = "EMAIL")]
+    pub operator: Option<String>,
+    /// Turn on the write tools (approve and reject suggestions). Needs --as with
+    /// the crag admin role on the suggestion's crag.
+    #[arg(long)]
+    pub allow_writes: bool,
 }
 
 #[derive(Args)]

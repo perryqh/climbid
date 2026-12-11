@@ -28,6 +28,7 @@ Accuracy is measured, not guessed: `eval-identify` reports precision when answer
 | [docs/GOALS.md](docs/GOALS.md) | What ClimbID is and isn't, and how to judge whether a feature belongs |
 | [docs/how-it-works.md](docs/how-it-works.md) | How identify works, step by step, and how its accuracy is measured |
 | [docs/command-line.md](docs/command-line.md) | The desk, sidecar checks, the matcher evals and the identify API, run locally |
+| [docs/mcp.md](docs/mcp.md) | The operator MCP server: run and debug identify, evals, coverage, health and the review queues from an AI agent |
 | [docs/web-app.md](docs/web-app.md) | Roles, crags, sign-in, invites, suggestions, reports and the database |
 | [docs/operations.md](docs/operations.md) | Deploying, backups, restoring and alerts |
 | [docs/annotation-format.md](docs/annotation-format.md) | The route-line sidecar format and what the check enforces |
@@ -47,7 +48,8 @@ The server binary is called `climbid-engine`, the repo's name before 2026-12-04;
 | `crates/matcher` | Feature matching (XFeat run in pure Rust with tract), homographies with RANSAC, route-line transfer, the hold-one-out evaluation, and the `climbid-matcher` command (`eval-lines`, `identify`, `eval-identify`) |
 | `crates/store` | What the server keeps, with no HTTP in it: accounts, sessions, invites, sign-in links, the waiting list, reports, suggestions, identify counters (SQLite) and captured photos |
 | `crates/server` | The identify API and the web app's routes over those stores: sign-in, roles, invites, desk, capture, suggestions, reports, rate limits |
-| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `serve` (runs `crates/server`), `annotations import/export` and `backup-db` |
+| `crates/mcp` | The operator MCP server (`climbid-engine mcp`): identify with its trace, explained abstains, evals, coverage, health and the review queues, in process |
+| `crates/cli` | The `climbid-engine` command: `check`, `desk`, `serve` (runs `crates/server`), `mcp` (runs `crates/mcp`), `annotations import/export` and `backup-db` |
 | `eval/` | Labels for field photos without lines, used by `eval-identify` |
 | `contracts/` | The identify API (`identify-v1.yaml`) and field export schema: this repo is their source. Plus pinned copies of climbid-data's `pack-v3.sql` and `pack-v2.sql`. Tests check against them |
 | `crates/server/web` | The web app's pages (`app/`) and the desk tool's browser page (pointer input and drawing only; everything else is in Rust) |

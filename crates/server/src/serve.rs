@@ -147,6 +147,19 @@ impl PhoneFeatures {
     }
 }
 
+/// What [`Server::operator`] turns on. Each part is off when `None`.
+#[derive(Default)]
+pub struct OperatorParts {
+    /// The desk's photos and pack, with the feature cache new references use.
+    pub desk: Option<(crate::desk::State, PathBuf)>,
+    pub reports: Option<climbid_engine_store::reports::Reports>,
+    /// Needs the desk.
+    pub captures: Option<climbid_engine_store::capture::Store>,
+    /// Needs captures.
+    pub suggestions: Option<climbid_engine_store::suggestions::Suggestions>,
+    pub metrics: Option<climbid_engine_store::metrics::Metrics>,
+}
+
 /// Burst a key may spend at once before the hourly rate applies.
 const BURST: u32 = 10;
 /// Sign-in attempts per client address: a burst of 10, then 30 an hour. A climber
@@ -181,26 +194,36 @@ impl Server {
             !key_hashes.is_empty() || sign_in.is_some(),
             "no way in: set CLIMBID_ENGINE_API_KEYS, pass --api-keys-file, or set up Google sign-in"
         );
-        Ok(Self {
+        let mut s = Self::bare(index, radius_m, max_inflight);
+        s.key_hashes = key_hashes;
+        s.key_limit = rate_per_hour
+            .filter(|&r| r > 0)
+            .map(|r| Limiter::new(r, BURST));
+        s.keep_dir = keep_dir;
+        s.sign_in = sign_in;
+        Ok(s)
+    }
+
+    /// A server with nothing turned on and no way in: no keys, no sign-in, no web.
+    fn bare(index: Index, radius_m: f64, max_inflight: usize) -> Self {
+        Self {
             index: Arc::new(RwLock::new(index)),
-            key_hashes,
+            key_hashes: Vec::new(),
             batch_key_hashes: Vec::new(),
-            keep_dir,
+            keep_dir: None,
             radius_m,
             params: Params::default(),
             slots: Slots::new(max_inflight),
             slot_wait: SLOT_WAIT,
             changes: Arc::default(),
             background: Background::default(),
-            key_limit: rate_per_hour
-                .filter(|&r| r > 0)
-                .map(|r| Limiter::new(r, BURST)),
+            key_limit: None,
             sign_in_limit: Limiter::new(SIGN_IN_PER_HOUR, SIGN_IN_BURST),
             stranger_link_limit: Limiter::per_day(
                 climbid_engine_store::email_links::STRANGER_LINKS_PER_NETWORK_PER_DAY,
                 climbid_engine_store::email_links::STRANGER_LINKS_BURST,
             ),
-            sign_in,
+            sign_in: None,
             web: None,
             desk: None,
             captures: None,
@@ -218,7 +241,41 @@ impl Server {
             staging: false,
             phone_features: PhoneFeatures::Off,
             misses: crate::kept::Misses::default(),
-        })
+        }
+    }
+
+    /// The same data and logic as `serve`, for the operator's MCP server
+    /// (`climbid-engine mcp`), which calls it in process and serves no HTTP: no
+    /// keys, no sign-in, no web pages. Each part is on when given, as `serve`
+    /// turns it on, but without the web pages it would otherwise need. One
+    /// identify runs at a time.
+    pub fn operator(index: Index, radius_m: f64, parts: OperatorParts) -> Self {
+        let mut s = Self::bare(index, radius_m, 1);
+        if let Some((desk, cache)) = parts.desk {
+            s = s.attach_desk(desk, cache);
+        }
+        s.reports = parts.reports.map(Arc::new);
+        // Captures and suggestions need the desk, as for `serve`.
+        if s.desk.is_some() {
+            s.captures = parts.captures.map(Arc::new);
+        }
+        if s.captures.is_some() {
+            s.suggestions = parts.suggestions.map(Arc::new);
+        }
+        if let Some(m) = parts.metrics {
+            s.metrics = Arc::new(m);
+        }
+        s
+    }
+
+    /// Waits until every job started in the background has finished: index
+    /// rebuilds after a save, and lines carried to other photos after an
+    /// approval. For callers that must report the result, such as the
+    /// operator's MCP server.
+    pub async fn settle(&self) {
+        while self.background.running() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Keys that open the batch routes (`/v1/batch/...`): blank ones are skipped.
@@ -239,11 +296,15 @@ impl Server {
     /// Serves the desk at `/desk/` for editors. Each save swaps that photo's
     /// reference into the live index (features from `cache`), so identify uses
     /// the new lines within seconds, and keeps the sidecar's previous version.
-    pub fn with_desk(mut self, desk: crate::desk::State, cache: PathBuf) -> Result<Self> {
+    pub fn with_desk(self, desk: crate::desk::State, cache: PathBuf) -> Result<Self> {
         anyhow::ensure!(
             self.web.is_some(),
             "the desk needs the web pages (--web-origin)"
         );
+        Ok(self.attach_desk(desk, cache))
+    }
+
+    fn attach_desk(mut self, desk: crate::desk::State, cache: PathBuf) -> Self {
         self.cache = Some(cache.clone());
         let (on_save, on_remove) = index_updater(
             self.index.clone(),
@@ -257,7 +318,7 @@ impl Server {
                 .with_on_save(on_save)
                 .with_on_remove(on_remove),
         ));
-        Ok(self)
+        self
     }
 
     /// Turns on "This is wrong" reports from the identify page, and the review
@@ -275,6 +336,11 @@ impl Server {
     /// The suggested-lines store, when suggestions are on.
     pub fn suggestions(&self) -> Option<&Arc<climbid_engine_store::suggestions::Suggestions>> {
         self.suggestions.as_ref()
+    }
+
+    /// The identify counters (the health page's).
+    pub fn metrics(&self) -> &Arc<climbid_engine_store::metrics::Metrics> {
+        &self.metrics
     }
 
     /// The people, their roles and sessions, when sign-in is on.
@@ -583,7 +649,6 @@ impl Background {
     }
 
     /// Jobs still running.
-    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn running(&self) -> usize {
         self.0.load(Ordering::SeqCst)
     }
@@ -940,8 +1005,11 @@ pub(crate) async fn security_headers(mut r: Response) -> Response {
 
 // ---- Errors ----
 
+/// Why a request was refused or failed. Routes answer it as JSON; in-process
+/// callers (the operator's MCP server) read [`ApiError::code`] and
+/// [`ApiError::message`].
 #[derive(Debug)]
-pub(crate) struct ApiError {
+pub struct ApiError {
     pub(crate) status: StatusCode,
     code: &'static str,
     message: String,
@@ -950,6 +1018,16 @@ pub(crate) struct ApiError {
 }
 
 impl ApiError {
+    /// A short machine-readable reason, such as `forbidden` or `not_found`.
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// What went wrong, in words.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(crate) fn bad_request(m: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
@@ -1127,6 +1205,12 @@ impl ApiError {
         } else {
             Self::bad_request(format!("reading the form: {}", e.body_text()))
         }
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
     }
 }
 

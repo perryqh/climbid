@@ -19,6 +19,7 @@ Everything else exists to make that answer right:
 4. **Suggestions and reports**: any signed-in climber can fix or add lines after an identify, or say "this is wrong". Crag admins approve them for their own crags.
 5. **People and roles** (`/admin`): regular, crag admin and super admin, with crag admins scoped to the crags they know.
 6. **Coverage and health**: `/coverage` shows anyone signed in which walls have reference photos with lines (so Identify works there), which have photos only, and which have nothing, as dots on a plain plot of crags ClimbID already has photos for (not a map for planning). `/health` shows super admins answer, no-match and busy rates and identify time, from counters only.
+7. **An operator MCP server** (`climbid-engine mcp`, [mcp.md](mcp.md)): lets Perry and crag admins run, debug and maintain ClimbID from an AI agent: identify a photo with its full trace, explain why it abstained, run the accuracy eval, and see coverage, health and the review queues.
 
 ## How it's built (decided)
 
@@ -38,7 +39,7 @@ Everything else exists to make that answer right:
 - **Not offline matching** in v1. Identify needs the server; offline means "queue it and send when there's signal".
 - **Not a community or social site, for now.** No comments, public ticks, ratings or user profiles; Mountain Project does those. The sends list is the one exception Perry approved (2026-12-05): kept on the phone only, never on the server or shown to anyone, and each climb links to Mountain Project to log the tick there.
 - **Not a photo host.** Climbers' photos are the input to one answer, not content to collect.
-- **Not an open platform.** The identify API (`/v1/identify`) is for scripts and evals with API keys, not for other apps to identify climbs through.
+- **Not an open platform.** The identify API (`/v1/identify`) is for scripts and evals with API keys, not for other apps to identify climbs through. The MCP server is for operators (Perry and crag admins) on their own machine; it doesn't open identify to other apps, and has no tools for browsing or planning climbs.
 
 ## Money
 

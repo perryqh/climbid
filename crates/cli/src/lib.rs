@@ -8,6 +8,7 @@
 //! - `climbid-engine serve`: the web app at climbid.app and the identify API (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
 //! - `climbid-engine users list|set|remove`: see and change who is invited, and their roles.
+//! - `climbid-engine mcp --data <dir>`: the operator's MCP server over stdio.
 //!
 //! [`cli`] parses the command line; [`run`] hands each command to its module.
 
@@ -17,7 +18,7 @@ pub mod cli;
 pub mod database;
 pub mod serve;
 
-use cli::{CheckArgs, Cli, Command, DeskArgs};
+use cli::{CheckArgs, Cli, Command, DeskArgs, McpArgs};
 use climbid_engine_server::desk;
 use std::process::ExitCode;
 
@@ -54,6 +55,36 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let state = desk::State::load(&photos, &annotations, pack.as_deref())?;
             tokio::runtime::Runtime::new()?.block_on(desk::serve(state, &host, port))?;
         }
+        Command::Mcp(args) => climbid_engine_mcp::run(mcp_config(args))?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The MCP server's config: the data folder's layout, with each flag given
+/// taking the place of its part.
+pub fn mcp_config(a: McpArgs) -> climbid_engine_mcp::Config {
+    let mut c = climbid_engine_mcp::Config::from_data(&a.data);
+    if let Some(p) = a.photos {
+        c.photos = p;
+    }
+    if let Some(p) = a.db {
+        c.db = p;
+    }
+    if let Some(p) = a.pack {
+        c.pack = Some(p);
+    }
+    if let Some(p) = a.cache {
+        c.cache = p;
+    }
+    if let Some(p) = a.captures {
+        c.captures = Some(p);
+    }
+    if let Some(p) = a.keep_dir {
+        c.keep_dir = Some(p);
+    }
+    c.eval_dir = a.eval;
+    c.radius_m = a.radius;
+    c.operator = a.operator;
+    c.allow_writes = a.allow_writes;
+    c
 }
