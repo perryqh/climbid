@@ -14,6 +14,7 @@ pub mod descriptors;
 pub mod eval;
 #[cfg(feature = "native")]
 pub mod eval_identify;
+pub mod face_check;
 pub mod features;
 pub mod homography;
 pub mod identify;

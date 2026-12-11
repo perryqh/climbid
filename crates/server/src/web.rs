@@ -863,6 +863,64 @@ struct CaptureOut {
     id: String,
     /// False when this was a retry of a photo already saved.
     created: bool,
+    /// The face this photo joined (docs/faces.md), as its key or an angle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    face: Option<String>,
+    /// Whether it joined as an angle: its lines come from the key, not pre-fill.
+    #[serde(skip)]
+    angle: bool,
+}
+
+/// The longest photo id a capture may name as its face's key.
+const MAX_FACE_KEY: usize = 120;
+
+/// Puts capture `id` in a face (docs/faces.md): `face_key` is the key photo's
+/// id, its own for a key photo. The face is made if it isn't there yet (an
+/// angle can arrive before its key when the queue sends them out of order; the
+/// key joins it on arrival). An angle is carried onto at once. Returns the
+/// face's id. A failure here doesn't lose the photo: it's logged, and the photo
+/// stays on the desk to be added by hand.
+fn join_face(
+    desk: &crate::desk::State,
+    id: &str,
+    face_key: &str,
+    name: &str,
+    by: UserId,
+) -> Option<String> {
+    if face_key.is_empty() {
+        return None;
+    }
+    let store = desk.store();
+    let want = crate::faces::face_id(face_key);
+    let face = match store.create_face(&want, face_key, name, Some(by)) {
+        Ok(Ok(f)) => f.id,
+        // The key photo leads another face already (the desk swapped keys): join that one.
+        Ok(Err(climbid_engine_topo::store::FaceError::KeyOfAnother(other))) => other,
+        Ok(Err(e)) => {
+            eprintln!("capture: {id} can't join face {want}: {e}");
+            return None;
+        }
+        Err(e) => {
+            eprintln!("capture: {id} can't join face {want}: {e:#}");
+            return None;
+        }
+    };
+    if face_key != id {
+        match store.add_face_angle(&face, id) {
+            Ok(Ok(())) => {
+                desk.face_changed(&face, None, false);
+            }
+            Ok(Err(e)) => {
+                eprintln!("capture: {id} can't join face {face}: {e}");
+                return None;
+            }
+            Err(e) => {
+                eprintln!("capture: {id} can't join face {face}: {e:#}");
+                return None;
+            }
+        }
+    }
+    Some(face)
 }
 
 /// Saves a reference photo from the capture page and adds it to the desk.
@@ -877,8 +935,9 @@ async fn capture(
     };
     match save_capture(&st, &headers, mp, store, desk).await {
         Ok((status, out)) => {
-            // Another angle of a wall with lines opens on the desk with them guessed.
-            if out.created {
+            // Another angle of a wall with lines opens on the desk with them
+            // guessed. A face's angle gets its key's lines instead.
+            if out.created && !out.angle {
                 st.background
                     .spawn(crate::prefill::prefill(st.clone(), out.id.clone()));
             }
@@ -908,6 +967,8 @@ async fn save_capture(
     let mut photo: Option<Vec<u8>> = None;
     let mut captured_at = None;
     let mut pretend = false;
+    let mut face_key = String::new();
+    let mut face_name = String::new();
     while let Some(field) = mp.next_field().await.map_err(ApiError::multipart)? {
         let name = field.name().unwrap_or_default().to_string();
         if name == "photo" {
@@ -944,10 +1005,27 @@ async fn save_capture(
                     .map_err(|e| ApiError::bad_request(format!("targets: {e}")))?;
             }
             "pretend" => pretend = pretend_on(text),
+            "face_key" => face_key = text.to_string(),
+            "face_name" => face_name = text.to_string(),
             _ => {} // Unknown fields are ignored, so the page can send more later.
         }
     }
     refuse_pretend(st, pretend)?;
+    if face_key.len() > MAX_FACE_KEY
+        || !face_key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return Err(ApiError::bad_request(
+            "face_key must be a photo id (letters, digits, - and _)",
+        ));
+    }
+    if face_name.chars().count() > climbid_engine_topo::store::MAX_FACE_NAME {
+        return Err(ApiError::bad_request(format!(
+            "face_name is at most {} characters",
+            climbid_engine_topo::store::MAX_FACE_NAME
+        )));
+    }
     c.captured_at_millis =
         captured_at.ok_or_else(|| ApiError::bad_request("no captured_at_millis"))?;
     c.check(now_millis()).map_err(ApiError::bad_request)?;
@@ -981,6 +1059,10 @@ async fn save_capture(
         .ok_or_else(|| ApiError::bad_request("the photo must be a readable JPEG"))?;
     climbid_engine_topo::photo::check_pixels(facts.raw_width, facts.raw_height)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    // A held-out test photo keeps only lines drawn by hand: it never joins a face.
+    if c.shot_type.as_deref() == Some("test") {
+        face_key.clear();
+    }
     let id = c.id();
     let saved = tokio::task::spawn_blocking(move || store.save(&c, &photo))
         .await
@@ -991,7 +1073,17 @@ async fn save_capture(
             desk.add_photo(entry);
             // If this fails the page tries again, and the retry records it.
             record_uploader(&desk, &id, who.id).await?;
-            Ok((StatusCode::CREATED, CaptureOut { id, created: true }))
+            let face = join_face(&desk, &id, &face_key, &face_name, who.id);
+            let angle = face.is_some() && face_key != id;
+            Ok((
+                StatusCode::CREATED,
+                CaptureOut {
+                    id,
+                    created: true,
+                    face,
+                    angle,
+                },
+            ))
         }
         Ok(Saved::Again(entry)) => {
             // Listed already unless the server restarted without it; either way, list it.
@@ -999,7 +1091,18 @@ async fn save_capture(
                 desk.add_photo(entry);
             }
             record_uploader(&desk, &id, who.id).await?;
-            Ok((StatusCode::OK, CaptureOut { id, created: false }))
+            // A retry joins the face too, in case the first try stopped short.
+            let face = join_face(&desk, &id, &face_key, &face_name, who.id);
+            let angle = face.is_some() && face_key != id;
+            Ok((
+                StatusCode::OK,
+                CaptureOut {
+                    id,
+                    created: false,
+                    face,
+                    angle,
+                },
+            ))
         }
         Err(SaveError::Conflict) => Err(ApiError::conflict(format!(
             "{id} is already a different photo"
