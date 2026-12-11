@@ -105,7 +105,7 @@ function parseMultipart(body, type) {
  * /web/identify does, in turn: 'match', 'miss', 'refuse' (403) or 'offline'.
  */
 async function fakeServer(context, o) {
-  const s = { uploads: [], raw: [], keeps: [], moduleRequests: [] };
+  const s = { uploads: [], keeps: [], moduleRequests: [] };
   await context.route('https://accounts.google.com/**', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: FAKE_GSI }));
   await context.route(`${ORIGIN}/**`, async (route) => {
@@ -132,7 +132,6 @@ async function fakeServer(context, o) {
     if (p === '/web/identify' && req.method() === 'POST') {
       const what = o.identify[Math.min(s.uploads.length, o.identify.length - 1)];
       s.uploads.push(parseMultipart(req.postDataBuffer(), req.headers()['content-type']));
-      s.raw.push(req.postDataBuffer().toString('latin1'));
       if (what === 'offline') return route.abort('internetdisconnected');
       if (what === 'refuse') return json({ error: { code: 'forbidden', message: "sending features instead of the photo isn't turned on for this account" } }, 403);
       return json(what === 'miss' ? MISS : MATCH);
@@ -164,6 +163,7 @@ async function open(browser, o) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   const s = await fakeServer(context, { flag: true, module: 'ok', identify: ['match'], ...o });
   await browserEngine.recordForms(context);
+  if (o.init) await context.addInitScript(o.init);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -320,22 +320,37 @@ async function featuresReadWithNoSignalWaitForIt(browser) {
 
 /** After a miss, a big photo gets a closer look: four crops, read on the phone. */
 async function aMissOnABigPhotoLooksCloser(browser) {
-  const { context, page, errors, s } = await open(browser, { identify: ['miss', 'match'] });
+  const { context, page, errors, s } = await open(browser, {
+    identify: ['miss', 'match'],
+    init: () => {
+      const parts = [];
+      Object.defineProperty(window, '__formParts', { value: parts });
+      const original = window.fetch;
+      window.fetch = function fetch(input, init) {
+        const body = init && init.body;
+        if (body instanceof FormData) parts.push({ crop: body.getAll('crop').length, crop_rect: body.getAll('crop_rect') });
+        return original.apply(this, arguments);
+      };
+    },
+  });
   await settled(page);
   await page.setInputFiles('#camera', await photo(page, 4000, 3000));
   for (let i = 0; i < 400 && s.uploads.length < 2; i++) await page.waitForTimeout(25);
   assert.equal(s.uploads.length, 2, 'the photo, then its crops');
-  const raw = s.raw[1];
-  assert.equal(raw.split('name="crop"').length - 1, 4, 'four crops');
-  const rects = [...raw.matchAll(/name="crop_rect"\r\n\r\n([^\r]+)/g)].map((m) => m[1]);
-  assert.deepEqual(rects, ['0,0,0.55,0.55', '0.45,0,0.55,0.55', '0,0.45,0.55,0.55', '0.45,0.45,0.55,0.55']);
-  const crop = s.uploads[1].crop;
+  // As the page built the form (WebKit leaves blobs out of the request body
+  // Playwright sees, and a part name repeats here).
+  const [first, second] = await page.evaluate(() => window.__formParts);
+  assert.equal(first.crop, 0, 'the photo as taken: no crops');
+  assert.equal(second.crop, 4, 'four crops');
+  assert.deepEqual(second.crop_rect, ['0,0,0.55,0.55', '0.45,0,0.55,0.55', '0,0.45,0.55,0.55', '0.45,0.45,0.55,0.55']);
+  const [took, sent] = await browserEngine.sentForms(page, '/web/identify');
+  const crop = sent.crop;
   assert.equal(crop.subarray(0, 4).toString('latin1'), 'XFD1');
   // 0.55 of 4000 x 3000 is 2200 x 1650, read at 1600 x 1200.
   assert.deepEqual([crop.readUInt16LE(4), crop.readUInt16LE(6)], [1600, 1200]);
-  assert.equal(s.uploads[1].photo, undefined, 'no photo');
-  assert.equal(s.uploads[1].features, undefined, 'no features of the whole photo');
-  assert.equal(s.uploads[1].photo_sha256.toString(), s.uploads[0].photo_sha256.toString());
+  assert.equal(sent.photo, undefined, 'no photo');
+  assert.equal(sent.features, undefined, 'no features of the whole photo');
+  assert.equal(sent.photo_sha256.toString(), took.photo_sha256.toString());
   await page.waitForFunction(() => /Balanced Rock/.test(document.getElementById('status').textContent));
   assert.equal(await page.locator('.keep-offer').count(), 0, 'a match offers no keep');
   assert.deepEqual(errors, []);
