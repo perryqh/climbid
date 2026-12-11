@@ -83,7 +83,10 @@ async fn pages_carry_security_headers() {
         let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
         assert!(csp.contains("default-src 'self'"));
         assert!(csp.contains("frame-ancestors 'none'"));
-        assert!(csp.contains("script-src 'self' https://accounts.google.com/gsi/client;"));
+        // WebAssembly may compile (the extraction module), and nothing else off-site.
+        assert!(csp.contains(
+            "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client;"
+        ));
         assert!(!csp.contains("unsafe-inline"), "no inline script or style");
         // The capture page plays back a voice clip it just recorded.
         assert!(csp.contains("media-src 'self' blob:;"));

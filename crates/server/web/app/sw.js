@@ -37,6 +37,13 @@ const SHELL = [
 // that fetched them: who is signed in, and the climbs the capture page tags.
 const DATA = ["/web/me", "/desk/api/climbs/all"];
 
+// The extraction module (/web/extract/<version>/...), kept in a cache of its own
+// named for its version: about 17 MB, so it's fetched once, used from here
+// after that, and only replaced when a new version is asked for. The server
+// sends it with a new URL whenever it changes, so a kept copy is never stale.
+const EXTRACT_PREFIX = "/web/extract/";
+const EXTRACT_CACHE = "climbid-extract-";
+
 // How long to wait for the network before using the kept copy (2 bars is slow).
 const WAIT_MS = 4000;
 
@@ -51,7 +58,8 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // The module's cache stays: a new shell doesn't mean a new module.
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && !k.startsWith(EXTRACT_CACHE)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -61,6 +69,10 @@ self.addEventListener("fetch", (e) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith(EXTRACT_PREFIX)) {
+    e.respondWith(extractFile(req, url.pathname));
+    return;
+  }
   if (!SHELL.includes(url.pathname) && !DATA.includes(url.pathname)) return;
   e.respondWith(networkFirst(req, url.pathname));
 });
@@ -85,6 +97,25 @@ async function networkFirst(req, path) {
   if (first) return first;
   fresh.catch(() => {}); // still updates the copy if it lands later
   return kept;
+}
+
+/**
+ * Cache first for the module's files, since a version never changes. Once a
+ * version is kept, older versions' caches go.
+ */
+async function extractFile(req, path) {
+  const version = path.slice(EXTRACT_PREFIX.length).split("/")[0];
+  const name = EXTRACT_CACHE + version;
+  const cache = await caches.open(name);
+  const kept = await cache.match(path);
+  if (kept) return kept;
+  const res = await fetch(req);
+  if (res.ok) {
+    await cache.put(path, res.clone());
+    const old = (await caches.keys()).filter((k) => k.startsWith(EXTRACT_CACHE) && k !== name);
+    await Promise.all(old.map((k) => caches.delete(k)));
+  }
+  return res;
 }
 
 // ---- Capture photos, uploaded in the background ----

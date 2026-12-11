@@ -29,7 +29,17 @@ pub struct Opts {
     pub references: bool,
     pub storage: Option<climbid_engine_store::storage::Storage>,
     pub phone_features: crate::serve::PhoneFeatures,
+    /// The extraction module served: [`TEST_MODULE`] unless set.
+    pub extract: Option<crate::extract_module::ExtractModule>,
 }
+
+/// A stand-in extraction module: empty JS glue and the smallest valid wasm,
+/// gzipped, as the real one is served.
+pub const TEST_MODULE: crate::extract_module::ExtractModule = crate::extract_module::ExtractModule {
+    version: "0123456789abcdef",
+    js: b"export default async function init() {}\n",
+    wasm_gz: b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x63\x48\x2c\xce\x65\x64\x60\x60\x00\x00\xce\x33\x4b\x1c\x08\x00\x00\x00",
+};
 
 impl Default for Opts {
     fn default() -> Self {
@@ -41,6 +51,7 @@ impl Default for Opts {
             references: false,
             storage: None,
             phone_features: crate::serve::PhoneFeatures::Off,
+            extract: Some(TEST_MODULE),
         }
     }
 }
@@ -63,7 +74,8 @@ pub fn build(o: Opts) -> Router {
         Some((verifier(), accounts)),
     )
     .unwrap()
-    .with_phone_features(o.phone_features);
+    .with_phone_features(o.phone_features)
+    .with_extract_module(o.extract);
     let s = match o.storage {
         Some(st) => s.with_storage(st, climbid_engine_store::storage::Retention::default()),
         None => s,
