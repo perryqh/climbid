@@ -32,6 +32,7 @@ Accuracy is measured, not guessed: `eval-identify` reports precision when answer
 | [docs/operations.md](docs/operations.md) | Deploying, backups, restoring and alerts |
 | [docs/annotation-format.md](docs/annotation-format.md) | The route-line sidecar format and what the check enforces |
 | [docs/field-export.md](docs/field-export.md) | The reference photo inventory format |
+| [docs/xfeat-on-the-phone.md](docs/xfeat-on-the-phone.md) | Spike: running feature extraction in the phone's browser (wasm), with results |
 | [docs/gold-set.md](docs/gold-set.md) | The hand-drawn gold test set for line accuracy |
 | [docs/rock-pieces.md](docs/rock-pieces.md) | Nightly rock segmentation for the desk's rock mask |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and sending a pull request |
@@ -81,6 +82,6 @@ The code is here; the data is not. Reference photos, drawn lines, accounts and e
 
 Copyright 2026 Perry Hertler. ClimbID is source available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): you may read, run, change and share it for any noncommercial purpose. Commercial use needs a separate licence; ask. It is not "open source" in the OSI sense.
 
-Third-party parts keep their own licences: the XFeat model in `crates/matcher/models/` is Apache-2.0 (`LICENSE-xfeat` beside it), and Rust dependencies are checked by `cargo deny` against `deny.toml`.
+Third-party parts keep their own licences: the XFeat model in `crates/extract/models/` is Apache-2.0 (`LICENSE-xfeat` beside it), and Rust dependencies are checked by `cargo deny` against `deny.toml`.
 
 Contributions are welcome, but pull requests can only be merged after you agree that Perry may license your change under these terms or others.
