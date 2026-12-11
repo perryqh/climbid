@@ -25,6 +25,8 @@ const FILES = {
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
   '/web/pretend.js': ['pretend.js', 'text/javascript'],
+  '/web/phone.js': ['phone.js', 'text/javascript'],
+  '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/capture.js': ['capture.js', 'text/javascript'],
 };
 
@@ -97,6 +99,12 @@ async function jpeg(browser, w, h, orientation) {
     c.width = w; c.height = h;
     const g = c.getContext('2d');
     g.fillStyle = '#887766'; g.fillRect(0, 0, w, h);
+    // Speckles, like rock: a flat photo would get Field Mode's "little rock" warning.
+    for (let i = 0; i < w * h / 20; i++) {
+      const v = Math.floor(Math.random() * 256);
+      g.fillStyle = `rgb(${v},${v},${v})`;
+      g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+    }
     return c.toDataURL('image/jpeg', 0.8).split(',')[1];
   }, [w, h]);
   await page.close();

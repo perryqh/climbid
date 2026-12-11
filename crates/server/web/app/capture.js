@@ -827,6 +827,10 @@ async function askBackgroundSync() {
 }
 
 const saved = []; // ids saved this visit, for the list
+// Photos whose upload waits while they're checked, or while their warning asks
+// the admin to keep or retake them (photo-check.js). In memory only: a photo
+// left behind when the page goes is uploaded as usual.
+const held = new Set();
 const waiting = new Map(); // id -> {reason, at}: the last failed try, this visit
 let uploadingId = null;
 let signedOut = false;
@@ -843,7 +847,8 @@ async function flush() {
   try {
     // Look again after each photo, so one taken mid-upload goes in this round.
     for (;;) {
-      const item = (await queue.all()).find((i) => !i.error); // refused ones: retrying won't help
+      // Refused ones: retrying won't help. Held ones wait for their check, or the admin.
+      const item = (await queue.all()).find((i) => !i.error && !held.has(i.id));
       if (!item) break;
       uploadingId = item.id;
       await render();
@@ -908,6 +913,69 @@ function renderStatus(pending) {
 
 let lastPhotoId = null; // the newest photo taken this visit: its note buttons sit by the camera button
 
+/** Drops a photo that hasn't uploaded yet, with its note and starts. */
+async function dropPhoto(id) {
+  await queue.remove(id);
+  await notesDb.remove(id);
+  notes.delete(id);
+  await startsDb.remove(id);
+  starts.delete(id);
+  if (tapping && tapping.id === id) { tapping = null; document.getElementById("starts").hidden = true; }
+  const shot = shots.get(id);
+  if (shot) { URL.revokeObjectURL(shot.url); shots.delete(id); }
+  waiting.delete(id);
+  held.delete(id);
+  if (warned && warned.id === id) closeWarning();
+  if (lastPhotoId === id) lastPhotoId = null;
+  await render();
+}
+
+// ---- Checking each photo (issue 164): advice while a retake is still free ----
+
+// The photo whose warning is open: {id, input}, the input it came from, to retake with.
+let warned = null;
+
+function closeWarning() {
+  warned = null;
+  document.getElementById("photo-warning").hidden = true;
+}
+
+/** Lets a held photo upload, and opens its starts unless `quiet` (a newer photo is coming). */
+function release(id, quiet = false) {
+  held.delete(id);
+  if (warned && warned.id === id) closeWarning();
+  flush();
+  if (!quiet) openStarts(id);
+}
+
+/**
+ * Checks the photo just taken, holding its upload meanwhile. A poor one gets a
+ * warning with Retake and Keep it; anything that goes wrong lets it go as is.
+ */
+async function check(item, input) {
+  const status = document.getElementById("status");
+  status.textContent = "Checking the photo…";
+  let r = null;
+  try {
+    r = await photoCheck.run(item.blob);
+  } catch (_) {
+    r = null; // a photo this browser can't decode here: the server will say
+  }
+  lastCheck = r;
+  if (!held.has(item.id)) return; // removed, or kept by a newer photo, meanwhile
+  if (!r || !r.verdict) { release(item.id); return; }
+  warned = { id: item.id, input };
+  const box = document.getElementById("photo-warning");
+  document.getElementById("photo-warning-text").textContent = photoCheck.advice(r.verdict);
+  document.getElementById("photo-retake").textContent = input === "library" ? "Choose another" : "Retake";
+  box.dataset.verdict = r.verdict;
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  await render();
+}
+// The last check's numbers: shown nowhere, read by tests.
+let lastCheck = null;
+
 async function render(opening = false) {
   // Redrawing would close the keyboard under a note being typed.
   if (editingNote && !opening) return;
@@ -930,6 +998,7 @@ async function render(opening = false) {
     const w = waiting.get(item.id);
     if (item.error) li.textContent = `Not saved: ${item.error}`;
     else if (item.id === uploadingId) li.textContent = "Uploading…";
+    else if (held.has(item.id)) li.textContent = warned && warned.id === item.id ? "Waiting for you: keep or retake" : "Checking the photo…";
     else if (w) li.textContent = `Waiting to upload: ${w.reason} (tried ${agoText(Date.now() - w.at)})`;
     else li.textContent = "Waiting to upload";
     if (item.error) li.className = "error";
@@ -937,19 +1006,7 @@ async function render(opening = false) {
     drop.type = "button";
     drop.className = "link";
     drop.textContent = "Remove";
-    drop.addEventListener("click", async () => {
-      await queue.remove(item.id);
-      await notesDb.remove(item.id);
-      notes.delete(item.id);
-      await startsDb.remove(item.id);
-      starts.delete(item.id);
-      if (tapping && tapping.id === item.id) { tapping = null; document.getElementById("starts").hidden = true; }
-      const shot = shots.get(item.id);
-      if (shot) { URL.revokeObjectURL(shot.url); shots.delete(item.id); }
-      waiting.delete(item.id);
-      if (lastPhotoId === item.id) lastPhotoId = null;
-      await render();
-    });
+    drop.addEventListener("click", () => dropPhoto(item.id));
     li.append(" ", drop);
     if (!item.error && item.id !== lastPhotoId) {
       li.append(noteControls(item.id));
@@ -999,18 +1056,31 @@ async function render(opening = false) {
   document.getElementById("search").addEventListener("input", (e) => search(e.target.value));
   const took = async (f, fromLibrary) => {
     const now = Date.now();
+    if (warned) release(warned.id, true); // a new photo instead of an answer: the last one is kept
     if (tapping) await finishStarts(); // the next photo: the last one's taps are kept
     document.getElementById("status").textContent = "Saving on this phone…";
     const library = fromLibrary ? { gps: await exifGps(f), takenAt: takenAt(f, now) } : null;
     const item = record(await prepare(f), now, library);
+    held.add(item.id); // before it's queued, so an upload already running can't take it
     await queue.put(item);
     lastPhotoId = item.id;
     const climbs = startOrder(item.targets);
     if (climbs.length) keepShot(item.id, item.blob, climbs);
     await render();
     flush();
-    openStarts(item.id);
+    await check(item, fromLibrary ? "library" : "camera");
   };
+  document.getElementById("photo-keep").addEventListener("click", () => { if (warned) release(warned.id); });
+  document.getElementById("photo-retake").addEventListener("click", () => {
+    if (!warned) return;
+    const { id, input } = warned;
+    // Open the camera first, inside the tap: a browser only lets a tap open it.
+    document.getElementById(input).click();
+    dropPhoto(id);
+  });
+  // The features are read with the extraction module where it's on: load it now,
+  // so the first photo doesn't wait for it.
+  phone.warm();
   for (const id of ["camera", "library"]) {
     document.getElementById(id).addEventListener("change", async (e) => {
       const f = e.target.files[0];

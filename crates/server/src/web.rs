@@ -64,6 +64,8 @@ pub(crate) const CAPTURE_JS: &str = include_str!("../web/app/capture.js");
 pub(crate) const SENSORS_JS: &str = include_str!("../web/app/sensors.js");
 pub(crate) const PRETEND_JS: &str = include_str!("../web/app/pretend.js");
 pub(crate) const EXTRACT_WORKER_JS: &str = include_str!("../web/app/extract-worker.js");
+pub(crate) const PHONE_JS: &str = include_str!("../web/app/phone.js");
+pub(crate) const PHOTO_CHECK_JS: &str = include_str!("../web/app/photo-check.js");
 pub(crate) const SW_JS: &str = include_str!("../web/app/sw.js");
 pub(crate) const MANIFEST: &str = include_str!("../web/app/manifest.webmanifest");
 pub(crate) const ICON_192: &[u8] = include_bytes!("../web/app/icons/icon-192.png");
@@ -73,8 +75,8 @@ pub(crate) const ICON_512: &[u8] = include_bytes!("../web/app/icons/icon-512.png
 pub(crate) const PEDESTAL_WEBP: &[u8] = include_bytes!("../web/app/pedestal-buttress.webp");
 
 /// Pages may load Google's sign-in script and frame, and nothing else off-site,
-/// and may compile WebAssembly (`wasm-unsafe-eval`): the identify page's extraction
-/// module and the route-line module (`lines.wasm`).
+/// and may compile WebAssembly (`wasm-unsafe-eval`): the extraction module Identify and
+/// Field Mode run, and the route-line module (`lines.wasm`).
 const CSP: &str = "default-src 'self'; \
     script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; \
     style-src 'self' https://accounts.google.com/gsi/style; \
@@ -196,6 +198,14 @@ pub fn routes() -> Router<Arc<Server>> {
         .route(
             "/web/extract-worker.js",
             get(|s| asset(s, "text/javascript", EXTRACT_WORKER_JS)),
+        )
+        .route(
+            "/web/phone.js",
+            get(|s| asset(s, "text/javascript", PHONE_JS)),
+        )
+        .route(
+            "/web/photo-check.js",
+            get(|s| asset(s, "text/javascript", PHOTO_CHECK_JS)),
         )
         // The service worker must be served from the root to cover every page.
         .route("/sw.js", get(service_worker))

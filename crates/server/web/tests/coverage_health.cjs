@@ -27,6 +27,8 @@ const FILES = {
   '/web/reference.js': ['reference.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
   '/web/pretend.js': ['pretend.js', 'text/javascript'],
+  '/web/phone.js': ['phone.js', 'text/javascript'],
+  '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/index.js': ['index.js', 'text/javascript'],
   '/web/history.js': ['history.js', 'text/javascript'],

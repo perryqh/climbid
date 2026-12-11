@@ -221,5 +221,9 @@ jobs:
         run: node crates/server/web/tests/capture_notes.cjs
       - name: Capture climb starts
         run: node crates/server/web/tests/capture_starts.cjs
+      - name: Field Mode photo check measures
+        run: node crates/server/web/tests/photo_check_unit.cjs
+      - name: Field Mode warns about poor photos
+        run: node crates/server/web/tests/capture_check.cjs
       - name: Desk notes and voice clips
         run: node crates/server/web/tests/desk_notes.cjs

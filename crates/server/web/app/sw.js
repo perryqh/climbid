@@ -6,7 +6,7 @@
 // uploads always go straight to the server.
 "use strict";
 
-const CACHE = "climbid-shell-v7";
+const CACHE = "climbid-shell-v8";
 
 // Pages and the files they load, fetched when the worker installs.
 const SHELL = [
@@ -28,6 +28,8 @@ const SHELL = [
   "/web/sends.js",
   "/web/share.js",
   "/web/autoshoot.js",
+  "/web/phone.js",
+  "/web/photo-check.js",
   "/web/capture.js",
   "/web/sensors.js",
   "/web/pretend.js",

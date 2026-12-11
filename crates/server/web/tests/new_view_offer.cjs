@@ -38,6 +38,8 @@ const FILES = {
   '/web/pretend.js': ['pretend.js', 'text/javascript'],
   '/web/share.js': ['share.js', 'text/javascript'],
   '/web/autoshoot.js': ['autoshoot.js', 'text/javascript'],
+  '/web/phone.js': ['phone.js', 'text/javascript'],
+  '/web/photo-check.js': ['photo-check.js', 'text/javascript'],
   '/web/identify.js': ['identify.js', 'text/javascript'],
   '/web/history.js': ['history.js', 'text/javascript'],
   '/web/index.js': ['index.js', 'text/javascript'],

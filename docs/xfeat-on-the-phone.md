@@ -112,6 +112,29 @@ cargo run --release -p climbid-engine-matcher --bin climbid-matcher -- eval-iden
 The eval photos are private, so this runs where they are, not in CI. CI runs the
 feature reader on synthetic photos so it keeps working.
 
+## Field Mode photo check
+
+Field Mode (`/capture`) uses the same module to check each reference photo right after
+it's taken (issue 164), in `crates/server/web/app/photo-check.js`. A blurry photo, or one with little
+rock in it, gets a warning with **Retake** and **Keep it**, and its upload waits for the
+answer. It never blocks: Keep it, a new photo, or leaving the page sends it as usual.
+
+Where the phone reads features, the check uses what the matcher will see. Elsewhere (the
+flag off, the module not loaded yet, a phone slower than the 3 s budget) it measures
+sharpness on the pixels: the variance of the Laplacian over the variance of the gray image,
+so dim light isn't called blur.
+
+| Signal | Warns when | Calibration (field photos at 1600 px, 2026-12-11) |
+|---|---|---|
+| Median feature score | under 0.10: "blurry" | sharp 0.14 to 0.19; 3 px blur 0.07 to 0.10; 60 px motion blur 0.06 to 0.09; 1.5 px blur and 25 px motion still 0.12 or more, and not flagged |
+| Cells of an 8 x 8 grid with features | under 20: "little rock" | rock everywhere 64; two thirds sky 24; a thin strip of rock 16; a 60 px strip 8 |
+| Feature count | under 400: "little rock" | 4096 on nearly anything with texture, so this only catches a blank frame |
+| Sharpness (no features) | under 3: "blurry" | sharp 42 to 950; 3 px blur under 2.3 |
+
+The calibration photos were downscaled phone photos, blurred and cropped on purpose.
+The numbers have not yet been checked against full-size photos straight from a phone,
+which should score sharper, so the warnings lean towards staying quiet.
+
 ## Measuring on a phone
 
 On the Mac, with the phone on the same Wi-Fi:

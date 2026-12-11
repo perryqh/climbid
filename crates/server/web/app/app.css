@@ -80,6 +80,9 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .last-note { margin: 10px 0; font-size: 14px; color: var(--muted); }
 /* Capture: tap where each climb starts, right after the photo. */
 .starts { margin: 12px 0; }
+/* Capture: advice on a poor photo, Retake or Keep it. */
+.photo-warning { margin: 12px 0; padding: 12px; border: 1px solid var(--accent); border-left-width: 4px; border-radius: 8px; background: var(--tint); }
+.photo-warning p { margin: 0 0 4px; font-weight: 600; }
 .starts-ask { font-weight: 600; margin: 0 0 8px; }
 .starts-photo { position: relative; display: inline-block; max-width: 100%; touch-action: manipulation; line-height: 0; }
 .starts-photo img { display: block; max-width: 100%; max-height: 65vh; border-radius: 8px; cursor: crosshair; }
