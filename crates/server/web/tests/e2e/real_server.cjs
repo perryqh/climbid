@@ -128,15 +128,19 @@ async function theDeskSavesALine(browser, server) {
 
 async function identifyAnswersWithThatLineAndTakesAReport(browser, server) {
   const { context, page, errors } = await signedIn(browser, server, PERRY);
-  // The saved line reaches Identify's index in the background, within seconds.
-  let names = [];
-  for (let attempt = 0; attempt < 10 && !names.includes('Synthetic Crack'); attempt++) {
-    if (attempt) await page.waitForTimeout(1000);
-    await page.goto(`${server.origin}/identify`);
-    await page.setInputFiles('#library', path.join(DATA, 'identify.jpg'));
-    await page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
-    names = await page.$$eval('#climbs li .climb > span:first-child', (els) => els.map((e) => e.textContent));
+  // The saved line reaches Identify's index in the background: wait until
+  // the Health page's numbers count it, rather than racing it (WebKit lost).
+  let references = 0;
+  for (let attempt = 0; attempt < 60 && references < 1; attempt++) {
+    if (attempt) await page.waitForTimeout(500);
+    const health = await (await page.request.get(`${server.origin}/web/health`)).json();
+    references = health.live.references;
   }
+  assert.ok(references >= 1, 'the saved line never reached the identify index');
+  await page.goto(`${server.origin}/identify`);
+  await page.setInputFiles('#library', path.join(DATA, 'identify.jpg'));
+  await page.waitForSelector('#result:not([hidden])', { timeout: 60000 });
+  const names = await page.$$eval('#climbs li .climb > span:first-child', (els) => els.map((e) => e.textContent));
   assert.ok(names.includes('Synthetic Crack'), `the answer named ${JSON.stringify(names)}`);
   assert.ok(await page.locator('#lines polyline:not(.halo)').count() >= 1, 'the line is drawn on the photo');
 
