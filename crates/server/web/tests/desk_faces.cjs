@@ -157,6 +157,9 @@ const tests = {
     const { ctx, page, server, errors } = await open(browser);
     await page.click('nav#photos .photo >> text=Head-on');
     await page.waitForFunction(() => /Key photo of/.test(document.querySelector('#face-roles').textContent));
+    // Let the photo finish opening: its last step clears the hint, which on a
+    // busy machine could wipe "Carrying the lines" below before it was seen.
+    await page.waitForLoadState('networkidle');
     assert.match(await page.textContent('#face-roles'), /Key photo of Pine east\. Lines drawn here are carried to its 1 angle; 1 needs a look\./);
     assert.equal(await page.isVisible('#face-make-key'), false, 'already a key');
     await page.fill('#face-name', 'Pine east face');

@@ -108,21 +108,35 @@ async function draw(page, name, pts) {
 }
 
 const offered = async (page) => ((await page.isVisible('#next-bar')) ? page.textContent('#next-name') : null);
+/**
+ * Waits up to 3 s for the offer to be `want` (null: none), then checks it. The
+ * desk redraws the offer just after each tap or key, so reading it at once
+ * raced the redraw on a busy machine.
+ */
+async function expectOffered(page, want, message) {
+  const deadline = Date.now() + 3000;
+  let got = await offered(page);
+  while (got !== want && Date.now() < deadline) {
+    await page.waitForTimeout(25);
+    got = await offered(page);
+  }
+  assert.equal(got, want, message);
+}
 const hintText = (page) => page.textContent('#hint');
 const drawnNames = (page) => page.evaluate(() => cur.sidecar.lines.map((l) => [l.climb_name, l.points.length]));
 
 const tests = {
   async 'after Done the next climb with no line is offered, left to right, and the next tap starts it'(browser) {
     const { ctx, page, errors } = await open(browser);
-    assert.equal(await offered(page), null, 'nothing is offered before a line is drawn');
+    await expectOffered(page, null, 'nothing is offered before a line is drawn');
     await draw(page, 'Left Crack', [[0.1, 0.9], [0.12, 0.3]]);
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     assert.match(await hintText(page), /Next: Middle Way\. Tap its start, or Skip \(N\)\./);
     await tapPhoto(page, [[0.3, 0.9], [0.32, 0.3]]);
-    assert.equal(await offered(page), null, 'the bar goes while the line is drawn');
+    await expectOffered(page, null, 'the bar goes while the line is drawn');
     assert.equal(await page.isVisible('#tools'), true);
     await page.click('#tool-done');
-    assert.equal(await offered(page), 'Right Arete');
+    await expectOffered(page, 'Right Arete');
     assert.deepEqual(await drawnNames(page), [['Left Crack', 2], ['Middle Way', 2]]);
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -133,13 +147,13 @@ const tests = {
     const order = await page.evaluate(() => walkOrder().map((c) => c.name));
     assert.deepEqual(order, ['Left Crack', 'Middle Way', 'Right Arete', 'Who Knows', 'Far Right', 'No Order']);
     await draw(page, 'Right Arete', [[0.6, 0.9], [0.62, 0.3]]);
-    assert.equal(await offered(page), 'Who Knows');
+    await expectOffered(page, 'Who Knows');
     await page.keyboard.press('n');
-    assert.equal(await offered(page), 'Far Right');
+    await expectOffered(page, 'Far Right');
     await page.keyboard.press('n');
-    assert.equal(await offered(page), 'No Order');
+    await expectOffered(page, 'No Order');
     await page.keyboard.press('n');
-    assert.equal(await offered(page), 'Left Crack', 'it wraps round to the left end');
+    await expectOffered(page, 'Left Crack', 'it wraps round to the left end');
     assert.deepEqual(errors, []);
     await ctx.close();
   },
@@ -149,11 +163,11 @@ const tests = {
       tagged: TAGGED.slice(0, 3), areas: [],
     });
     await draw(page, 'Left Crack', [[0.1, 0.9], [0.12, 0.3]]);
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await page.click('#next-skip');
-    assert.equal(await offered(page), 'Who Knows');
+    await expectOffered(page, 'Who Knows');
     await page.click('#next-skip');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     assert.match(await hintText(page), /No more climbs without a line here \(2 skipped\)\./);
     // Skipping draws nothing and changes nothing.
     assert.deepEqual(await drawnNames(page), [['Left Crack', 2]]);
@@ -164,10 +178,10 @@ const tests = {
   async 'when every climb has a line the walk says so and stops'(browser) {
     const { ctx, page, errors } = await open(browser, { tagged: TAGGED.slice(0, 2), areas: [] });
     await draw(page, 'Middle Way', [[0.3, 0.9], [0.32, 0.3]]);
-    assert.equal(await offered(page), 'Who Knows');
+    await expectOffered(page, 'Who Knows');
     await tapPhoto(page, [[0.5, 0.9], [0.52, 0.3]]);
     await page.click('#tool-done');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     assert.equal(await hintText(page), 'Every climb on this photo has a line.');
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -177,15 +191,15 @@ const tests = {
     const { ctx, page, errors } = await open(browser);
     await draw(page, 'Left Crack', [[0.1, 0.9], [0.12, 0.3]]);
     await page.click('#next-stop');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     await tapPhoto(page, [[0.5, 0.5]]);
     assert.equal(await hintText(page), 'Pick a climb in the list first.');
     assert.equal(await page.evaluate(() => cur.sidecar.lines.length), 1);
     // Esc: the same.
     await page.keyboard.press('n');
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await page.keyboard.press('Escape');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     assert.deepEqual(errors, []);
     await ctx.close();
   },
@@ -194,11 +208,11 @@ const tests = {
     const { ctx, page, errors } = await open(browser);
     await page.click('#tagged li:has-text("Left Crack")');
     await page.click('#tool-done');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     await page.click('#tagged li:has-text("Middle Way")');
     await tapPhoto(page, [[0.3, 0.9]]);
     await page.keyboard.press('Enter');
-    assert.equal(await offered(page), null, 'one point is not a drawn line');
+    await expectOffered(page, null, 'one point is not a drawn line');
     assert.deepEqual(errors, []);
     await ctx.close();
   },
@@ -206,7 +220,7 @@ const tests = {
   async 'with a climb offered, a tap on another line\'s start begins the new line there instead of selecting the other'(browser) {
     const { ctx, page, errors } = await open(browser);
     await draw(page, 'Left Crack', [[0.3, 0.9], [0.32, 0.3]]);
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await tapPhoto(page, [[0.301, 0.901]]);
     const r = await page.evaluate(() => ({ sel: sel.line, lines: cur.sidecar.lines.map((l) => [l.climb_name, l.points]) }));
     assert.equal(r.sel, 1);
@@ -221,7 +235,7 @@ const tests = {
     await page.click('#tagged li:has-text("Left Crack")');
     await tapPhoto(page, [[0.1, 0.9], [0.12, 0.3]]);
     await page.click('#tool-done');
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await tapPhoto(page, [[0.3, 0.9]]);
     assert.deepEqual(await drawnNames(page), [['Middle Way', 1], ['Left Crack', 2]]);
     assert.deepEqual(errors, []);
@@ -242,15 +256,15 @@ const tests = {
   async 'opening another photo or picking a climb drops the offer'(browser) {
     const { ctx, page, errors } = await open(browser);
     await draw(page, 'Left Crack', [[0.1, 0.9], [0.12, 0.3]]);
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await page.click('#tagged li:has-text("Right Arete")');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     await page.click('#tool-done');
     await page.keyboard.press('n');
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await page.click('nav#photos .photo:has-text("Oak Wall")');
     await page.waitForFunction(() => cur && cur.id === 'p2');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     assert.deepEqual(errors, []);
     await ctx.close();
   },
@@ -258,10 +272,10 @@ const tests = {
   async 'the walk skips climbs saved earlier and the drawn lines save under the right names'(browser) {
     const { ctx, page, server, errors } = await open(browser, { saved: { p1: [line('c-left', 'Left Crack', 0.1), line('c-mid', 'Middle Way', 0.3)] } });
     await page.click('#walk');
-    assert.equal(await offered(page), 'Right Arete');
+    await expectOffered(page, 'Right Arete');
     await tapPhoto(page, [[0.6, 0.9], [0.62, 0.3]]);
     await page.keyboard.press('Enter');
-    assert.equal(await offered(page), 'Who Knows');
+    await expectOffered(page, 'Who Knows');
     await page.click('#save');
     await page.waitForFunction(() => /Saved at/.test(document.getElementById('save-status').textContent));
     assert.deepEqual(server.puts[0].lines.map((l) => l.climb_name), ['Left Crack', 'Middle Way', 'Right Arete']);
@@ -272,7 +286,7 @@ const tests = {
   async 'on a phone, by touch: the side button starts the walk, a tap draws, Done offers the next'(browser) {
     const { ctx, page, errors } = await open(browser, {}, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await page.tap('#walk');
-    assert.equal(await offered(page), 'Left Crack');
+    await expectOffered(page, 'Left Crack');
     const bar = await page.locator('#next-bar').boundingBox();
     const stage = await page.locator('#stage').boundingBox();
     assert.ok(bar.y >= stage.y && bar.y + bar.height <= stage.y + stage.height, 'the offer sits over the photo');
@@ -281,9 +295,9 @@ const tests = {
     const box = await page.locator('#img').boundingBox();
     for (const [u, v] of [[0.1, 0.9], [0.12, 0.3]]) await page.touchscreen.tap(box.x + u * box.width, box.y + v * box.height);
     await page.tap('#tool-done');
-    assert.equal(await offered(page), 'Middle Way');
+    await expectOffered(page, 'Middle Way');
     await page.tap('#next-skip');
-    assert.equal(await offered(page), 'Right Arete');
+    await expectOffered(page, 'Right Arete');
     assert.deepEqual(await drawnNames(page), [['Left Crack', 2]]);
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -292,7 +306,7 @@ const tests = {
   async 'a photo with no climbs listed offers nothing and says nothing'(browser) {
     const { ctx, page, errors } = await open(browser, { tagged: [], areas: [] });
     await page.click('#walk');
-    assert.equal(await offered(page), null);
+    await expectOffered(page, null);
     assert.equal(await hintText(page), '');
     assert.deepEqual(errors, []);
     await ctx.close();

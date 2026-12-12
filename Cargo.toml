@@ -26,12 +26,24 @@ tower = { version = "0.5.3", default-features = false, features = ["util"] }
 
 # Tests run the real XFeat model and matcher, which are ~50x slower unoptimized:
 # a single desk-rebuild test took ~95 s in debug and timed out under full-suite
-# load. Optimizing dependencies and the matcher keeps tests fast while the
-# server and web crates stay debuggable.
+# load. Optimizing dependencies and the image crates keeps tests fast while
+# the server and web crates stay debuggable. `"*"` covers only crates outside
+# the workspace, so each workspace crate that does image work is listed: the
+# XFeat model (extract), the matcher, and the photo and line geometry (topo,
+# lines). Without extract here, tests/serve.rs took 223 s instead of 53 s.
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.dev.package.climbid-engine-extract]
+opt-level = 3
+
 [profile.dev.package.climbid-engine-matcher]
+opt-level = 3
+
+[profile.dev.package.climbid-engine-topo]
+opt-level = 3
+
+[profile.dev.package.climbid-engine-lines]
 opt-level = 3
 
 # Pedantic Clippy on for every crate. CI runs clippy with `-D warnings`, so any
