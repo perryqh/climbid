@@ -161,16 +161,20 @@ async function identifyAnswersWithThatLineAndTakesAReport(browser, server) {
 async function fieldModeAddsAPhotoToTheDesk(browser, server) {
   const { context, page, errors } = await signedIn(browser, server, PERRY);
   await page.goto(`${server.origin}/capture`);
-  await page.setInputFiles('#library', path.join(DATA, 'capture.jpg'));
-  // The phone's own photo check may question a synthetic photo (it did in
-  // WebKit): keep it, as a person would, and say so in the log.
   const state = () => page.evaluate(() => ({
+    ready: document.body.dataset.ready || '',
     status: document.getElementById('status').innerText,
     queue: document.getElementById('queue').innerText,
     warning: document.getElementById('photo-warning').hidden ? '' : document.getElementById('photo-warning-text').innerText,
   }));
   const waitFor = (test, what) => page.waitForFunction(test, null, { timeout: 60000 })
     .catch(async (e) => { throw new Error(`${what}: ${e.message}\npage: ${JSON.stringify(await state())}`); });
+  // The page opens its on-phone queues before its inputs listen: a photo
+  // chosen sooner is never seen (it was in WebKit).
+  await waitFor(() => document.body.dataset.ready === 'true', 'Field Mode never got ready');
+  await page.setInputFiles('#library', path.join(DATA, 'capture.jpg'));
+  // The phone's own photo check may question a synthetic photo: keep it, as
+  // a person would, and say so in the log.
   await waitFor(() => document.getElementById('queue').innerText.includes('Saved')
     || !document.getElementById('photo-warning').hidden, 'the photo was neither saved nor questioned');
   const questioned = (await state()).warning;
