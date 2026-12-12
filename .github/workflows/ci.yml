@@ -54,6 +54,9 @@ jobs:
         run: |
           cargo build -p climbid-engine --locked
           deploy/test_restore.sh "target/debug/climbid-engine"
+      # Archives every reference photo and puts it back, as the operator script does.
+      - name: Archive drill
+        run: deploy/test_archive_references.sh "target/debug/climbid-engine"
 
   # Issue 144 spike: XFeat extraction built for the browser (wasm32 + SIMD) and
   # checked against the native build on the same photos: same keypoints, descriptors

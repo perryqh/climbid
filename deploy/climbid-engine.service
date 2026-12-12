@@ -14,8 +14,6 @@ EnvironmentFile=-/etc/climbid-engine/mcp.env
 ExecStart=/usr/local/bin/climbid-engine serve \
   --photos /srv/climbid-engine/photos \
   --db /srv/climbid-engine/climbid.db \
-  --merge-from /srv/climbid-engine \
-  --import-annotations /srv/climbid-engine/annotations \
   --cache /srv/climbid-engine/cache \
   --api-keys-file /etc/climbid-engine/api-keys \
   --batch-keys-file /etc/climbid-engine/batch-keys \

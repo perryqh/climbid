@@ -256,4 +256,8 @@ fn the_production_unit_parses() {
     // Issue 167: past super admins, every signed-in account may download crags (Perry, 2026-12-11).
     assert_eq!(a.offline_identify, Rollout::Everyone);
     assert_eq!(a.max_inflight, 1);
+    // The old files were merged and imported on 2026-12-09; after the 2026-12
+    // fresh start (`references archive`) they would bring the old photos' lines
+    // back, so the unit no longer names them.
+    assert!(a.merge_from.is_none() && a.import_annotations.is_none());
 }
