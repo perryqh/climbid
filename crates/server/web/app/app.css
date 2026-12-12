@@ -79,7 +79,7 @@ figure:has(> .photo-wrap) { margin: 0; }
 .choices { display: flex; gap: 18px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .chip { padding: 4px 10px; border-radius: 999px; font-size: 14px; }
-input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+input[type=search], main input[type=text] { width: 100%; font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
 .matches, .queue { list-style: none; padding: 0; margin: 6px 0; }
 .matches li { padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .queue li { padding: 6px 0; font-size: 14px; }
@@ -212,6 +212,7 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
 }
 .account .danger { color: var(--error); }
 .notice { max-width: 420px; margin: 0 auto 16px; padding: 10px 14px; border-radius: 10px; background: var(--tint); color: var(--fg); text-align: center; }
+.account button.link { min-height: 44px; padding: 0 4px; }
 .account { margin-top: 28px; text-align: center; color: var(--muted); font-size: 14px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; }
 
 /* While Identify works: the photo, a terracotta beam sweeping it, the points the
@@ -407,7 +408,10 @@ body.vf-open { overflow: hidden; }
 .offline-crags { list-style: none; padding: 0; margin: 8px 0; }
 .offline-crag { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .help-list { padding-left: 22px; }
-.help-list li { margin: 6px 0; }
+.help-list li { margin: 0; }
+.help-list li { padding: 4px 0; }
+/* The climb is the link: on its own line, tall enough for a thumb, with where and why under it. */
+.help-list li > a { display: block; padding: 6px 0 2px; }
 
 /* Health page: the climb data card. */
 .pack-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
@@ -426,3 +430,33 @@ body.vf-open { overflow: hidden; }
 .pretend-walls { list-style: none; padding: 0; margin: 6px 0; }
 .pretend-walls li { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .pretend-walls button.link { color: var(--fg); text-align: left; }
+
+/* ---- One-line intros, with the rest a tap away ---- */
+.lede { margin: 0 0 4px; }
+details.more { margin: 0 0 14px; font-size: 14px; }
+details.more > summary { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--accent); }
+details.more > p { margin: 0 0 8px; }
+
+/* ---- Field Mode ---- */
+/* Shot types as one segmented control, each a full-height tap target. */
+.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.segmented label { display: grid; place-items: center; min-height: 44px; cursor: pointer; border-left: 1px solid var(--line); }
+.segmented label:first-child { border-left: 0; }
+.segmented input { position: absolute; opacity: 0; pointer-events: none; }
+.segmented label:has(input:checked) { background: var(--pine); color: var(--pine-fg); font-weight: 600; }
+.segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+#test-shot-hint { display: none; margin: 8px 0 0; }
+.field:has(input[value=test]:checked) #test-shot-hint { display: block; }
+.face-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.face-row input { flex: 1 1 200px; min-width: 0; }
+.face-row button { flex: 1 0 auto; }
+/* Take a photo stays on screen: sticky at the bottom until the page scrolls past it. */
+.action-bar { position: sticky; bottom: 0; z-index: 5; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 -16px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); box-shadow: 0 -6px 16px rgba(0, 0, 0, .08); }
+.action-bar .button { text-align: center; margin: 0; }
+.action-bar .button.primary { grid-column: 1 / -1; min-height: 56px; font-size: 18px; display: grid; place-items: center; }
+.pretend > button.link { min-height: 44px; }
+/* On the pine hero the usual grey link is too faint to read. */
+.hero button.link { color: var(--pine-muted); }
+/* Walls near you and chosen climbs: big enough to tap at the wall. */
+#near .chip, #chosen .chip { min-height: 40px; padding: 8px 12px; }
+.desk-link { display: inline-block; padding: 10px 0; }

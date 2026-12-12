@@ -210,6 +210,8 @@ jobs:
         run: node crates/server/web/tests/home_page.cjs
       - name: Header menu (roles, Reports count, current page) tests
         run: node crates/server/web/tests/header_menu.cjs
+      - name: Field Mode layout (Take a photo always on screen, segmented shot types, short intros) tests
+        run: node crates/server/web/tests/field_mode_layout.cjs
       - name: Suggest page (one photo, consent before sending) tests
         run: node crates/server/web/tests/suggest_page.cjs
       - name: Route-line module (Rust line code in the browser) tests

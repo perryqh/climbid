@@ -170,7 +170,7 @@ const tests = {
     ]);
     // The status is in words for screen readers, not colour alone.
     assert.equal(await page.getAttribute(`#wall-${PEDESTAL} .dot`, 'aria-label'), 'Photos, no lines yet');
-    assert.equal(await page.locator('details').count(), 0, 'a regular user has nothing to fix');
+    assert.equal(await page.locator('.wall details').count(), 0, 'a regular user has nothing to fix');
     assert.equal(await page.locator('.wall-links').count(), 0);
     assert.equal(await page.locator('#unplaced').isVisible(), false);
     assert.equal(await page.getAttribute(`#wall-${WEST} a.mp`, 'href'), 'https://www.mountainproject.com/area/1');
@@ -239,7 +239,7 @@ const tests = {
   async aCragAdminSeesWhatToPhotographNext(browser) {
     const page = await open(browser, '/coverage', { me: CRAG });
     await page.waitForSelector(`#wall-${PEDESTAL} details`);
-    assert.equal(await page.locator('details').count(), 1, 'only on their own wall');
+    assert.equal(await page.locator('.wall details').count(), 1, 'only on their own wall');
     assert.equal(await page.textContent(`#wall-${PEDESTAL} summary`), 'Climbs without lines (2)');
     await page.click(`#wall-${PEDESTAL} summary`);
     const names = await page.$$eval(`#wall-${PEDESTAL} .missing li`, (ls) => ls.map((l) => l.textContent));
