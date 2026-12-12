@@ -51,6 +51,13 @@ pub enum Command {
         #[command(subcommand)]
         action: AnnotationsAction,
     },
+    /// Move every reference photo and its records (lines, faces, notes, rock
+    /// pieces, suggestions, reports and the rest) into an archive folder, to start
+    /// again with none, or put an archive back. Stop the server first.
+    References {
+        #[command(subcommand)]
+        action: ReferencesAction,
+    },
     /// Serve the desk annotation tool for a folder of photos.
     Desk(DeskArgs),
     /// The operator's MCP server over stdio, for an AI agent such as Claude
@@ -68,6 +75,38 @@ pub enum AnnotationsAction {
     /// Write a database out in the older folder layout, to read or diff. The
     /// folder must be empty or not exist yet.
     Export { db: PathBuf, folder: PathBuf },
+}
+
+#[derive(Subcommand)]
+pub enum ReferencesAction {
+    /// Move them all into TO, a new folder on the same filesystem as the photos,
+    /// with a full copy of the database. People, roles, invites, metrics, the
+    /// climb data pack and photos kept from Identify stay.
+    Archive {
+        /// The server's database (as for `serve`).
+        #[arg(long, default_value = "climbid.db")]
+        db: PathBuf,
+        /// As for `serve`.
+        #[arg(long)]
+        photos: PathBuf,
+        /// As for `serve`.
+        #[arg(long)]
+        captures: Option<PathBuf>,
+        /// As for `serve`: its suggestions/ and reports/ move.
+        #[arg(long)]
+        keep_dir: Option<PathBuf>,
+        #[arg(long)]
+        to: PathBuf,
+    },
+    /// Put the archive in FROM back where it came from. The server must have no
+    /// reference photos of its own.
+    Restore {
+        /// The server's database (as for `serve`).
+        #[arg(long, default_value = "climbid.db")]
+        db: PathBuf,
+        #[arg(long)]
+        from: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]

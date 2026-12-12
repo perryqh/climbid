@@ -11,6 +11,7 @@
 //! - [`metrics`]: identify counters by hour.
 //! - [`capture`]: reference photos uploaded from the web capture page.
 //! - [`storage`]: the free-space floor for uploads, and photo retention.
+//! - [`archive`]: moves every reference photo and its records aside, and back.
 //! - [`merge`]: merges the older separate database files into the one database.
 //! - [`clock`]: the wall clock, in one place.
 //!
@@ -18,6 +19,7 @@
 //! `users` table the others refer to.
 
 pub mod accounts;
+pub mod archive;
 pub mod capture;
 pub mod clock;
 pub mod digest;

@@ -4,6 +4,8 @@
 //! - `climbid-engine backup-db <src> <dest>`: copy a database while the server runs.
 //! - `climbid-engine annotations import|export`: move annotations between the
 //!   database and the older folder layout.
+//! - `climbid-engine references archive|restore`: move every reference photo
+//!   and its records aside to start again, and back.
 //! - `climbid-engine desk <photos>`: draw route lines in the browser.
 //! - `climbid-engine serve`: the web app at climbid.app and the identify API (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
@@ -17,6 +19,7 @@ pub mod accounts;
 pub mod check;
 pub mod cli;
 pub mod database;
+pub mod references;
 pub mod serve;
 
 use cli::{CheckArgs, Cli, Command, DeskArgs, McpArgs};
@@ -46,6 +49,7 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::BackupDb { src, dest } => database::backup(&src, &dest)?,
         Command::Db { action } => database::db(action)?,
         Command::Annotations { action } => database::annotations(action)?,
+        Command::References { action } => references::run(action)?,
         Command::Desk(DeskArgs {
             photos,
             annotations,
