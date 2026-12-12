@@ -477,6 +477,9 @@ async fn a_new_capture_of_an_annotated_wall_opens_with_its_lines_guessed() {
         lines_if_any(&d, &id).is_some_and(|l| l.len() == 2)
     })
     .await;
+    // The pre-fill job records where the lines came from just after it saves
+    // them, so let it finish before asking.
+    climbid_engine_server::testing::settled(&d.server).await;
     // The wall's two climbs, where the wall has them, simplified like any
     // carried line; nothing from the other rock.
     let got = saved_lines(&d, &id);

@@ -18,6 +18,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 
+Each crate has one integration test binary, `tests/integration/main.rs`, with a module per area; unit tests sit in the file they test. Run one area with, say, `cargo test -p climbid-engine-server --test integration desk::`. CI runs the same tests with [cargo-nextest](https://nexte.st) (`cargo nextest run --workspace --all-targets --profile ci`), which runs every crate's tests in one pool and names any test slower than a minute.
+
 To run the format and Clippy checks before every commit, turn on the checked-in hook once per clone. Tests stay in CI because they're slow; `git commit --no-verify` skips the hook for one commit.
 
 ```sh

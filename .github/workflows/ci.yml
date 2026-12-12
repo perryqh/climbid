@@ -52,8 +52,12 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # cargo-nextest runs every crate's tests in one pool and names slow ones
+      # (.config/nextest.toml). From crates.io; rust-cache keeps the binary.
+      - name: Install cargo-nextest
+        run: cargo nextest --version 2>/dev/null | grep -qF ' 0.9.114' || cargo install cargo-nextest --locked --version 0.9.114 --force
       - name: Tests
-        run: cargo test --workspace --all-targets --locked
+        run: cargo nextest run --workspace --all-targets --locked --profile ci
       # Backs up a running server, restores the encrypted copy into an empty
       # folder, and checks a server started there has the same data.
       - name: Restore drill
