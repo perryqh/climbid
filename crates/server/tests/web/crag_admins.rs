@@ -156,6 +156,28 @@ async fn a_crag_admin_adds_reference_photos_to_their_crags_only() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+    // The photo list's thumbnail: a small JPEG, for their crags only.
+    let res = tower::ServiceExt::oneshot(
+        d.app.clone(),
+        get(&format!("/desk/api/photos/{}/thumb", id(0)), Some(&east)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/jpeg");
+    let body = http_body_util::BodyExt::collect(res.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let thumb = image::load_from_memory(&body).unwrap();
+    assert!(
+        thumb.width().max(thumb.height()) <= 96,
+        "{}x{}",
+        thumb.width(),
+        thumb.height()
+    );
+    let (s, _, _) = send(&d.app, get("/desk/api/photos/wall/thumb", Some(&east))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
 
     // The pages are told whose crags they are.
     let (_, _, body) = send(&d.app, get("/web/me", Some(&east))).await;

@@ -1,40 +1,53 @@
 :root {
-  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --quiet: #6b6a66; --line: #d9d6cf;
-  --accent: #1f6feb; --bad: #c62828; --warn: #b26a00; --good: #2e7d32;
+  /* The app's colours (web/app/app.css): pine, terracotta and sand on cream. */
+  --bg: #f3ece2; --panel: #fffdf9; --ink: #1c1915; --quiet: #5c564e; --line: #ddd4c8;
+  --accent: #c24e2f; --bad: #b91c1c; --warn: #9a5b00; --good: #2e7d32;
+  --pine: #24382e; --pine-fg: #f3ece2; --pine-muted: #cfd8d2; --sand: #e8c4a0;
+  color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --quiet: #a3a19b; --line: #3a3935; }
+  :root { --bg: #141815; --panel: #1f2521; --ink: #ecebe8; --quiet: #a8aea9; --line: #353d37;
+    --accent: #e0673f; --bad: #f87171; --warn: #f0b552; --good: #6fcf7a;
+    --pine: #1b2a22; --pine-fg: #ecebe8; --pine-muted: #a9b8af; }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
   font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 body { display: flex; flex-direction: column; height: 100dvh; }
 header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px;
-  border-bottom: 1px solid var(--line); background: var(--panel); }
+  background: var(--pine); color: var(--pine-fg); }
+header strong { font-size: 16px; }
+header button { background: transparent; color: var(--pine-fg); border-color: rgba(255,255,255,.3); }
+header button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 header .spacer { flex: 1; }
 /* The way back: ‹ ClimbID on the web desk, ‹ Identify in suggest mode. */
-header a.back { color: var(--accent); text-decoration: none; font-weight: 600; }
-#photo-name { color: var(--quiet); font-family: ui-monospace, monospace; font-size: 12px; }
-#dirty { color: var(--warn); font-weight: 600; }
+header a.back { color: var(--pine-fg); text-decoration: none; font-weight: 600; }
+#photo-name { color: var(--pine-muted); font-family: ui-monospace, monospace; font-size: 12px; }
+#dirty { color: var(--sand); font-weight: 600; }
 /* The save result sits in the header: on a phone the Check list is below the fold. */
 #save-status { flex-basis: 100%; order: 99; padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; }
 #save-status[hidden] { display: none; }
-#save-status.ok { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
-#save-status.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); font-weight: 600; }
-#save-status.busy { color: var(--quiet); }
-#save-status.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); font-weight: 600; }
+#save-status.ok { color: var(--good); background: color-mix(in srgb, var(--good) 12%, var(--panel)); }
+#save-status.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, var(--panel)); font-weight: 600; }
+#save-status.busy { color: var(--quiet); background: var(--panel); }
+#save-status.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--panel)); font-weight: 600; }
 button:disabled { opacity: .55; cursor: default; }
-#mode { color: var(--accent); font-weight: 600; }
-button { font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
+#mode { color: var(--sand); font-weight: 600; }
+button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--panel); color: var(--ink); cursor: pointer; }
+input[type=search], input[type=text], select { font: inherit; padding: 7px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); color: var(--ink); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--bad); }
 button.on { outline: 2px solid var(--accent); }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr) 320px; }
 #photos-toggle { display: none; }
 nav#photos { overflow: auto; border-right: 1px solid var(--line); background: var(--panel); }
+/* Each row has a small picture on its left (api/photos/{id}/thumb). */
+nav#photos .photo .thumb { position: absolute; left: 10px; top: 8px; width: 48px; height: 48px; object-fit: cover;
+  border-radius: 6px; background: var(--line); }
 nav#photos .photo { display: block; width: 100%; text-align: left; border: 0; border-radius: 0;
-  border-bottom: 1px solid var(--line); padding: 8px 10px; }
+  border-bottom: 1px solid var(--line); padding: 8px 10px 8px 68px; position: relative; min-height: 64px; }
 nav#photos .photo.current { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 nav#photos .meta { display: block; color: var(--quiet); font-size: 12px; }
 .status-ok { color: var(--good); } .status-warnings { color: var(--warn); }
@@ -149,13 +162,15 @@ nav#photos .trashed button { grid-column: 2; grid-row: 1 / span 2; }
 #history-list small { grid-column: 1; color: var(--quiet); }
 #history-list button { grid-column: 2; grid-row: 1 / span 2; }
 
-/* Touch screens: bigger targets. */
+/* Touch screens: targets a finger can hit (44 px, as the app), and no Keys:
+   there's no keyboard. */
 @media (pointer: coarse) {
-  button { padding: 8px 14px; min-height: 40px; }
-  aside select, aside input[type=text], aside input[type=search] { padding: 8px; font-size: 16px; }
+  button { padding: 8px 14px; min-height: 44px; }
+  select, input[type=text], input[type=search] { padding: 8px; font-size: 16px; min-height: 44px; }
   #lines li, ul.climbs li { padding: 9px 6px; }
   #areas summary { padding: 9px 0; }
-  aside input[type=checkbox] { width: 20px; height: 20px; }
+  input[type=checkbox] { width: 22px; height: 22px; }
+  #help-toggle { display: none; }
 }
 
 /* Narrower than a landscape tablet: the photo list becomes a drawer. */
@@ -247,3 +262,6 @@ nav#photos .face-status.todo { opacity: 1; color: #d98200; }
 #face-props .face-block { margin: 6px 0 10px; }
 #face-props .face-block p { margin: 4px 0; }
 #face-props .face-draw button { margin: 2px; }
+
+/* Suggest mode speaks to climbers, not desk admins: no point counts. */
+body[data-mode=suggest] #lines .count { display: none; }

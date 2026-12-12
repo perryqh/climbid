@@ -20,12 +20,20 @@
 <main>
   <label id="digest-box" class="choice" hidden><input id="digest" type="checkbox"> Email me a daily summary of new suggested lines and reports in my crags</label>
   <h1>Suggested lines</h1>
-  <p class="muted">Lines climbers drew on their own photos after Identify. Approve one and the photo becomes a reference photo with those lines, and they become the lines that count: each climb is redrawn on the other reference photos that have it. Identify uses them within seconds, and you can tidy them on the <a href="/desk/">desk</a>. Reject one and its photo is deleted.</p>
+  <p class="muted lede">Lines climbers drew on their own photos after Identify.</p>
+  <details class="more">
+    <summary>What approving does</summary>
+    <p class="muted">Approve one and the photo becomes a reference photo with those lines, and they become the lines that count: each climb is redrawn on the other reference photos that have it. Identify uses them within seconds, and you can tidy them on the <a href="/desk/">desk</a>. Reject one and its photo is deleted.</p>
+  </details>
   <label class="choice"><input id="show-decided" type="checkbox"> Show approved and rejected too</label>
   <ul id="suggestions" class="reports"></ul>
   <p id="no-suggestions" class="muted" hidden>No suggestions waiting.</p>
   <h1>Reports</h1>
-  <p class="muted">Climbers' "This is wrong" flags on identify answers, and old lines ClimbID set aside when a corrected line couldn't be carried onto another photo. Fix the reference photo or its lines on the <a href="/desk/">desk</a>, then mark the report resolved.</p>
+  <p class="muted lede">"This is wrong" flags from climbers, and lines set aside when a fix couldn't be carried.</p>
+  <details class="more">
+    <summary>What to do with one</summary>
+    <p class="muted">Climbers' "This is wrong" flags on identify answers, and old lines ClimbID set aside when a corrected line couldn't be carried onto another photo. Fix the reference photo or its lines on the <a href="/desk/">desk</a>, then mark the report resolved.</p>
+  </details>
   <label class="choice"><input id="show-all" type="checkbox"> Show resolved reports too</label>
   <p id="error" class="error" hidden></p>
   <ul id="reports" class="reports"></ul>
