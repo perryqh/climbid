@@ -5,7 +5,8 @@
 # The staging box installs each published build within about 5 minutes
 # (staging/box-autoupdate.sh) on a full copy of the real data. This waits for
 # staging's /v1/health to report <commit>:
-# - it does: the build started on real data; exit 0, deploy.
+# - it does: the build started on real data and identified staging's own real
+#   photos (box-autoupdate.sh checks that before serving it); exit 0, deploy.
 # - staging answers but never reports it: the box put the build back as
 #   unhealthy; exit 1, so production keeps the version it has.
 # - staging never answers (home box or its internet down): warn and exit 0, so

@@ -78,6 +78,15 @@ This runs the real identify (GPS prior and fall-back to every reference included
 
 `eval-identify/report.md` gives precision when answering, answer rate on reference rock, false matches on the rest, the strongest chance agreement seen between photos of different rock, and what an inliers-only rule would do at other thresholds. It takes about 3 minutes on 11 references.
 
+## Checking a running server on its own photos
+
+```sh
+climbid-engine identify-check --url http://127.0.0.1:8092 --db climbid.db \
+  --photos photos --captures captures --api-key-file key
+```
+
+Sends a few of the server's own photos that have lines to its `/v1/identify`, without a location, and prints `ok` or `MISS` with the reason for each. `--references N` (default 5) picks reference photos, one per wall first; each must come back as a match on its own wall with at least one of its climbs, or the command exits 1. `--gold N` (default 5) also sends gold-set photos (role Test, held out of matching); those are reported but don't fail the check. It reads a snapshot of the database, so it's safe while the server runs. Staging runs it on every new build before serving it (`deploy/staging/box-autoupdate.sh`), and every night with `--references 0` and a large `--gold` to measure the whole gold set (`deploy/staging/box-eval.sh`).
+
 ## Running the identify API
 
 Scripts and the evals call `POST /v1/identify` with a JPEG and its GPS fix, and gets back the climbs on the photo with a line for each, as 0 to 1 fractions of the upright photo. The contract is `contracts/identify-v1.yaml`, owned here: change it in the same PR as the server.

@@ -154,17 +154,10 @@ async fn identify_page_offers_the_camera_and_the_library() {
         "the old single picker is gone"
     );
 
-    // The script wires both, and keeps the browser's fix off a library photo.
+    // What the page does with each (a library photo keeps its own location,
+    // not the browser's; a photo with no signal waits): identify_upload.cjs and
+    // identify_phone.cjs. Here, only that its limits are the server's.
     let (_, _, js) = send(&server(), get("/web/identify.js", None)).await;
-    assert!(js.contains("[\"camera\", \"library\"]"));
-    assert!(js.contains("if (!fromLibrary && fix)"));
-    assert!(js.contains("if (!fromLibrary && heading != null)"));
-    // With no signal the photo waits on the phone and goes when signal is back.
-    assert!(js.contains("await waitingQueue.add(item)"));
-    assert!(js.contains("await waitingQueue.start()"));
-    assert!(STORE_JS.contains(r#"indexedDB.open("climbid-identify", 3)"#));
-    assert!(STORE_JS.contains(r#"window.addEventListener("online", () => this.flush())"#));
-    assert!(html.contains(r#"<p id="waiting" class="muted" hidden></p>"#));
     // Originals stay under the server's photo limit, or get shrunk.
     let limit = format!(
         "MAX_ORIGINAL = {} * 1024 * 1024",
@@ -174,8 +167,6 @@ async fn identify_page_offers_the_camera_and_the_library() {
     // Uploads are shrunk to the size the matcher works at: bigger only costs signal.
     let edge = format!("const MAX_EDGE = {};", climbid_engine_matcher::WORK_SIZE);
     assert!(js.contains(&edge), "{edge}");
-    // A library photo's own location survives the shrinking, sent beside it.
-    assert!(js.contains("if (fromLibrary && own)"));
 }
 
 #[tokio::test]
@@ -207,17 +198,11 @@ async fn auto_shoot_share_and_sends_are_served_and_wired_in() {
         assert!(button[..button.find('>').unwrap()].contains(" hidden"));
         assert!(html.contains("href=\"/sends\""), "a way to the sends");
     }
-    assert!(IDENTIFY_JS.contains("autoshoot.available()"));
-    assert!(IDENTIFY_JS.contains("onShot: (file) => identify(file, false)"));
-    assert!(IDENTIFY_JS.contains("slot.append(shareButton(entry))"));
-    assert!(IDENTIFY_JS.contains("addSendToggles(resp,"));
+    // What auto-shoot, share and sends do: identify_extras.cjs.
     assert!(HISTORY_HTML.contains("<script src=\"/web/share.js\""));
-    // The share image's layout comes from the route-line module (issue 145).
-    assert!(SHARE_JS.contains("climbidLines.shareScene("));
     for html in [INDEX_HTML, IDENTIFY_HTML, HISTORY_HTML] {
         assert!(html.contains("<script src=\"/web/lines.js\" defer>"));
     }
-    assert!(HISTORY_JS.contains("shareButton(e)") && HISTORY_JS.contains("addSendToggles("));
     for src in ["/web/common.js", "/web/store.js", "/web/sends.js"] {
         assert!(
             SENDS_HTML.contains(&format!("<script src=\"{src}\" defer>")),

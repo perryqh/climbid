@@ -258,6 +258,8 @@ async function scanRunsWhileWaitingAndStopsAfter(browser) {
     assert.match(await page.getAttribute('#scan img', 'src'), /^blob:/);
     assert.equal(await page.getAttribute('#scan .scan-marks', 'viewBox'), '0 0 1000 750', 'shaped like the photo');
     assert.equal(await page.locator('#scan .scan-marks circle').count(), 28);
+    // Staggered through the style property: the server's CSP refuses style="".
+    assert.equal(await page.$eval('#scan .scan-marks circle:nth-child(2)', (c) => c.style.animationDelay), '0.11s');
     assert.equal(await page.locator('#scan .scan-marks path.route').count(), 2);
     assert.equal(await page.locator('#scan .scan-beam').isVisible(), true);
     const anim = await page.evaluate(() => getComputedStyle(document.querySelector('#scan .scan-beam')).animationName);

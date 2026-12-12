@@ -25,9 +25,12 @@ install -m 644 "$DIR/climbid-staging.service" /etc/systemd/system/climbid-stagin
 # Follows main: every 5 minutes, installs main's newest build if it's new.
 install -m 755 "$DIR/box-autoupdate.sh" /usr/local/sbin/climbid-staging-update
 install -m 644 "$DIR/climbid-staging-update.service" "$DIR/climbid-staging-update.timer" /etc/systemd/system/
+# Every night: how many gold-set photos the build identifies (box-eval.sh).
+install -m 755 "$DIR/box-eval.sh" /usr/local/sbin/climbid-staging-eval
+install -m 644 "$DIR/climbid-staging-eval.service" "$DIR/climbid-staging-eval.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable climbid-staging.service >/dev/null
-systemctl enable --now climbid-staging-update.timer >/dev/null
+systemctl enable --now climbid-staging-update.timer climbid-staging-eval.timer >/dev/null
 
 if [ -n "$TOKEN" ]; then
   if ! command -v cloudflared >/dev/null; then

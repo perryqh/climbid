@@ -349,10 +349,7 @@ async fn the_people_page_offers_crags_for_crag_admins() {
     let (s, _, html) = send(&app, get("/admin", None)).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains(r#"<datalist id="area-list"></datalist>"#));
-    let (_, _, js) = send(&app, get("/web/admin.js", None)).await;
-    assert!(js.contains(r#"climbid.call("/web/admin/areas")"#));
-    assert!(js.contains("`${path(email)}/crags`"));
-    assert!(js.contains(r#"u.role === "crag_admin""#));
+    // Picking crags on the page: waitlist.cjs.
     // Without a pack (this server has no desk) the list is empty, not an error.
     let perry = signed_in(&app, PERRY).await;
     let (s, _, body) = send(&app, get("/web/admin/areas", Some(&perry))).await;
@@ -499,6 +496,9 @@ async fn a_new_capture_of_an_annotated_wall_opens_with_its_lines_guessed() {
         lines_if_any(&d, &id).is_some_and(|l| l.len() == 2)
     })
     .await;
+    // The pre-fill job records where the lines came from just after it saves
+    // them, so let it finish before asking.
+    climbid_engine_server::testing::settled(&d.server).await;
     // The wall's two climbs, where the wall has them, simplified like any
     // carried line; nothing from the other rock.
     let got = saved_lines(&d, &id);

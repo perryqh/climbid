@@ -6,6 +6,8 @@
 //!   database and the older folder layout.
 //! - `climbid-engine references archive|restore`: move every reference photo
 //!   and its records aside to start again, and back.
+//! - `climbid-engine identify-check --url <server>`: try a running server's
+//!   identify on its own photos (staging runs it on each build).
 //! - `climbid-engine desk <photos>`: draw route lines in the browser.
 //! - `climbid-engine serve`: the web app at climbid.app and the identify API (`POST /v1/identify`).
 //! - `climbid-engine sessions list|revoke`: see and end sign-in sessions.
@@ -19,6 +21,7 @@ pub mod accounts;
 pub mod check;
 pub mod cli;
 pub mod database;
+pub mod identify_check;
 pub mod references;
 pub mod serve;
 
@@ -37,6 +40,14 @@ pub fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             json,
         }) => {
             let ok = check::run(&annotations, photos.as_deref(), pack.as_deref(), json)?;
+            return Ok(if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
+        }
+        Command::IdentifyCheck(a) => {
+            let ok = identify_check::run(&a)?;
             return Ok(if ok {
                 ExitCode::SUCCESS
             } else {

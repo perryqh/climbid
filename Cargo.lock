@@ -428,6 +428,7 @@ dependencies = [
  "climbid-engine-server",
  "climbid-engine-store",
  "climbid-engine-topo",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",

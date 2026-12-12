@@ -177,3 +177,32 @@ async fn a_report_goes_in_without_its_photo_when_the_disk_is_nearly_full() {
     assert_eq!(reports[0]["has_photo"], false);
     assert_eq!(reports[0]["note"], "It's the Pedestal");
 }
+
+#[tokio::test]
+async fn a_report_names_a_local_climb_from_the_line_drawn_for_it() {
+    // OpenBeta doesn't list a local climb, so the pack can't name it: the name
+    // comes from the reference photo it's drawn on.
+    let (d, _) = suggest_server_full(false, &[("wall", 7)], true);
+    let perry = signed_in(&d.app, PERRY).await;
+    draw(&d, &perry, "wall", &[("Left Crack", 0.3)]).await;
+    wait_for_index(&d.server, &["Left Crack"]).await;
+    let fields = [
+        ("request_id", "3f9c2a7e61b04d0c"),
+        ("status", "match"),
+        ("what", "wrong_lines"),
+        ("climbs", "local:left-crack,local:never-drawn"),
+    ];
+    let (s, _, body) = send(
+        &d.app,
+        report_req(Some(&perry), Some(ORIGIN), None, &fields),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let (s, _, body) = send(&d.app, get("/web/reports", Some(&perry))).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let climbs = &json(&body)["reports"][0]["climbs"];
+    assert_eq!(climbs[0]["climb_uuid"], "local:left-crack");
+    assert_eq!(climbs[0]["name"], "Left Crack");
+    // A climb drawn nowhere stays unnamed; the page shows its id.
+    assert!(climbs[1]["name"].is_null(), "{climbs}");
+}

@@ -242,7 +242,7 @@ fn unit_args(unit: &str) -> Vec<String> {
 
 #[test]
 fn the_production_unit_parses() {
-    let unit = include_str!("../../../deploy/climbid-engine.service");
+    let unit = include_str!("../../../../deploy/climbid-engine.service");
     let args = unit_args(unit);
     assert_eq!(args[0], "serve");
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();

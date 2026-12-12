@@ -1296,7 +1296,7 @@ fn the_desk_draws_in_the_answers_colours() {
     assert!(lines < state, "lines.js before the desk's scripts");
     let (_, state_js) = DESK_SCRIPTS.iter().find(|(n, _)| *n == "state.js").unwrap();
     assert!(state_js.contains("const COLORS = LINE_COLORS;"));
-    assert!(include_str!("../web/app/lines.js").contains("const LINE_COLORS = ["));
+    assert!(include_str!("../../web/app/lines.js").contains("const LINE_COLORS = ["));
 }
 
 #[tokio::test]

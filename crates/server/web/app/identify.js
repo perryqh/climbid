@@ -388,15 +388,27 @@ const scan = {
       pts.push([x0 + Math.sin(t * 5 + x0) * W * 0.05 + t * rnd(-0.08, 0.08) * W, H * (0.92 - 0.8 * t)]);
     }
     const d = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(0)} ${y.toFixed(0)}`).join(" ");
-    let dots = "";
+    // Built as elements, not markup: the CSP refuses style="" attributes, so
+    // each dot's delay is set through its style property instead.
+    const make = (tag, attrs) => {
+      const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+      return e;
+    };
+    svg.replaceChildren();
     for (let i = 0; i < 28; i++) {
       // Near the line, mostly: that's where the rock (and the texture) is.
       const near = i % 3 !== 0;
       const x = near ? x0 + rnd(-0.22, 0.22) * W : rnd(0.05, 0.95) * W;
       const y = rnd(0.1, 0.92) * H;
-      dots += `<circle cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" r="7" style="animation-delay:${(i * 0.11).toFixed(2)}s"/>`;
+      const dot = make("circle", { cx: x.toFixed(0), cy: y.toFixed(0), r: 7 });
+      dot.style.animationDelay = `${(i * 0.11).toFixed(2)}s`;
+      svg.append(dot);
     }
-    svg.innerHTML = `${dots}<path class="route halo" d="${d}" pathLength="100"/><path class="route" d="${d}" pathLength="100"/>`;
+    svg.append(
+      make("path", { class: "route halo", d, pathLength: 100 }),
+      make("path", { class: "route", d, pathLength: 100 }),
+    );
   },
 
   start(blob) {

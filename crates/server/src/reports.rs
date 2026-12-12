@@ -28,6 +28,7 @@ use climbid_engine_store::accounts::Who;
 use climbid_engine_store::reports::{NewReport, Report, Reports};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -178,16 +179,35 @@ pub fn for_crags(st: &Server, reports: &Reports, who: &Who, all: bool) -> Result
     let mut out = reports.list(all)?;
     // A crag admin sees the reports for their crags only.
     out.retain(|r| in_crags(st, who, r));
-    if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
-        for r in &mut out {
+    let pack = st.desk.as_ref().and_then(|d| d.pack());
+    // A local climb (one OpenBeta doesn't list) is named only where its line
+    // is drawn: on the reference photos Identify answered from.
+    let drawn: HashMap<String, String> = {
+        let index = st
+            .index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .references
+            .iter()
+            .flat_map(|r| &r.sidecar.lines)
+            .map(|l| (l.climb_uuid.clone(), l.climb_name.clone()))
+            .collect()
+    };
+    for r in &mut out {
+        if let Some(pack) = &pack {
             r.area_name = r
                 .area_uuid
                 .as_deref()
                 .and_then(|a| pack.areas.get(a))
                 .map(|a| a.name.clone());
-            for c in &mut r.climbs {
-                c.name = pack.climbs.get(&c.climb_uuid).map(|p| p.name.clone());
-            }
+        }
+        for c in &mut r.climbs {
+            c.name = pack
+                .as_ref()
+                .and_then(|p| p.climbs.get(&c.climb_uuid))
+                .map(|p| p.name.clone())
+                .or_else(|| drawn.get(&c.climb_uuid).cloned());
         }
     }
     Ok(out)

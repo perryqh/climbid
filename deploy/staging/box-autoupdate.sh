@@ -12,6 +12,15 @@
 # the old binary before the new one starts (it may migrate it). If the new
 # build doesn't come up healthy, the old binary and the snapshot go back, and
 # that build is skipped until main makes another.
+#
+# Healthy means more than answering. Before staging serves the new build, the
+# build runs once on a private port (8092) over staging's data, and
+# `climbid-engine identify-check` sends it a few of staging's own reference
+# photos (real rock, copied from production): each must match its own wall.
+# The photos never leave the box. That run has a throwaway API key of its own;
+# the real service never gets one. Only a build that passes is started on
+# 8091, so the production gate (wait-for-staging.sh) never sees a build that
+# is about to be put back.
 set -euo pipefail
 umask 022
 RELEASE=${STAGING_RELEASE:-https://github.com/perryqh/climbid/releases/download/server-latest}
@@ -20,6 +29,8 @@ BIN=${STAGING_BIN:-/usr/local/bin/climbid-staging}
 SRV=${STAGING_SRV:-/srv/climbid-staging}
 STATE=${STAGING_STATE:-/var/lib/climbid-staging-update}
 TRIES=${STAGING_HEALTH_TRIES:-60}
+CHECK_PORT=${STAGING_CHECK_PORT:-8092}
+RUN_AS=${STAGING_USER:-climbid-staging}
 mkdir -p "$STATE"
 exec 9>"$STATE/lock"
 flock -n 9 || { echo "another update is running"; exit 0; }
@@ -42,13 +53,37 @@ GOT=$(sha256sum "$NEW/$ASSET" | cut -c1-64)
 [ "$GOT" = "$WANT" ] || { echo "download doesn't match its checksum; trying again later" >&2; exit 0; }
 
 healthy() {
+  local port=${1:-8091}
   for _ in $(seq "$TRIES"); do
-    curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:8091/v1/health && return 0
+    curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$port/v1/health" && return 0
     sleep 2
   done
   return 1
 }
 
+# Runs the installed build on $CHECK_PORT, as the service's user, over the
+# service's data (the service is stopped), and asks it to identify staging's
+# own photos. Same flags as climbid-staging.service, minus sign-in.
+identifies() {
+  local key="$NEW/key" pid ok=0
+  (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$key")
+  runuser -u "$RUN_AS" -- env CLIMBID_ENGINE_API_KEYS="$(cat "$key")" "$BIN" serve \
+    --staging --photos "$SRV/photos" --db "$SRV/climbid.db" --cache "$SRV/cache" \
+    --keep-dir "$SRV/kept" --captures "$SRV/captures" --pack "$SRV/pack.db" \
+    --no-pack-updates --no-digest --max-inflight 1 \
+    --host 127.0.0.1 --port "$CHECK_PORT" &
+  pid=$!
+  if healthy "$CHECK_PORT"; then
+    "$BIN" identify-check --url "http://127.0.0.1:$CHECK_PORT" --db "$SRV/climbid.db" \
+      --photos "$SRV/photos" --captures "$SRV/captures" --api-key-file "$key" || ok=1
+  else
+    echo "the check run didn't come up on port $CHECK_PORT" >&2
+    ok=1
+  fi
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  return "$ok"
+}
 echo "Updating staging to ${WANT:0:12}..."
 systemctl stop climbid-staging
 rm -f "$STATE/prev" "$STATE/climbid.db"
@@ -61,14 +96,13 @@ if [ -f "$BIN" ]; then
   fi
 fi
 install -m 755 "$NEW/$ASSET" "$BIN.new" && mv "$BIN.new" "$BIN"
-systemctl start climbid-staging
-if healthy; then
+if identifies && systemctl start climbid-staging && healthy; then
   rm -f "$STATE/skip"
-  echo "Staging runs ${WANT:0:12}; healthy."
+  echo "Staging runs ${WANT:0:12}; healthy, and identifies its own photos."
   exit 0
 fi
 
-echo "The new build isn't healthy; putting the previous one back." >&2
+echo "The new build isn't healthy or didn't identify its own photos; putting the previous one back." >&2
 journalctl -u climbid-staging --no-pager -n 20 >&2 || true
 echo "$WANT" > "$STATE/skip"
 [ -f "$STATE/prev" ] || exit 1

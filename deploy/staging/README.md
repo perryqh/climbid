@@ -20,9 +20,26 @@ whenever you want a clean start.
 
 Staging follows main on its own: `climbid-staging-update.timer` checks the
 public `server-latest` release every 5 minutes and installs a new build, with
-the same database snapshot and rollback as the Droplet's deploy. A build that
-fails its health check is put back and skipped until main makes another. See
+the same database snapshot and rollback as the Droplet's deploy. Before staging
+serves a new build, the build runs once on a private port (8092) over staging's
+data, and `climbid-engine identify-check` sends it up to 5 of staging's own
+reference photos (one per wall) and up to 5 gold-set photos. Each reference
+photo must come back as its own wall with one of its climbs; gold photos are
+only reported. The photos never leave the box, and that run's API key is
+thrown away afterwards. A build that fails its health check or misses a
+reference photo is put back and skipped until main makes another, so it never
+reaches production either. See
 what it did with `sudo journalctl -u climbid-staging-update`.
+
+Every night at about 3:30 the box also measures the build on the gold set:
+photos drawn like references but held out of matching (role Test), so each is
+a real "would this be recognised?" question. `climbid-staging-eval.timer`
+starts the build a second time on a private port (8093) over a snapshot of
+staging's data and sends it every gold photo. Reports are in
+`/var/lib/climbid-staging-eval/<date>.txt` (the last 60), one line per photo
+with the build's commit first. The run fails, so `systemctl --failed` shows
+it, when a smaller share of the gold set matched than the night before. See
+the latest with `sudo journalctl -u climbid-staging-eval -n 30`.
 
 Production waits for it: after publishing a build, the server workflow waits
 up to 12 minutes for staging's `/v1/health` to report that commit before

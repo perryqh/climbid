@@ -659,19 +659,10 @@ async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names(
         assert_eq!(s, StatusCode::OK, "{script}");
         assert_eq!(h[header::CONTENT_TYPE], "text/javascript");
     }
+    // What the page does (queues on the phone, walls near the fix, search,
+    // editors only): the capture_*.cjs browser tests and page_access.cjs.
+    // Here, only that it speaks the server's language.
     let (_, _, js) = send(&app, get("/web/capture.js", None)).await;
-    assert!(js.contains(r#"climbid.call("/web/captures""#));
-    assert!(
-        js.contains(r#"climbid.call("/desk/api/climbs/all")"#),
-        "searches a kept list, so it works with no signal"
-    );
-    // Walls near the fix, search and left-to-right come from the same list, in
-    // the server's own Rust catalogue (issue 181), not a JS copy.
-    assert!(html.contains(r#"<div id="near" class="chips muted"></div>"#));
-    assert!(js.contains("await climbidLines.catalog(all)"));
-    assert!(js.contains("catalog.wallsNear(") && js.contains("catalog.search(q, 8)"));
-    assert!(!js.contains("function metres") && !js.contains("function placeOf"));
-    assert!(js.contains("requireSignIn({ editor: true })"));
     // Every field the page sends is one the server reads, and the id matches.
     for f in [
         "client_id",
@@ -696,10 +687,6 @@ async fn capture_page_takes_photos_and_queues_them_with_the_servers_field_names(
     assert!(
         js.contains("/^[a-z0-9]{8,32}$/"),
         "same client id rule as the server"
-    );
-    assert!(
-        js.contains("indexedDB.open"),
-        "queued on the phone while offline"
     );
     let limit = format!(
         "MAX_ORIGINAL = {} * 1024 * 1024",

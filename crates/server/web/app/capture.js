@@ -1314,5 +1314,7 @@ async function render(opening = false) {
   // Keep the countdown and "tried ... ago" current while photos wait.
   setInterval(() => { if (!flushing && waiting.size && document.visibilityState === "visible") render(); }, 5000);
   await render();
+  // Every button and photo input listens now (tests wait for this).
+  document.body.dataset.ready = "true";
   flush();
 })();

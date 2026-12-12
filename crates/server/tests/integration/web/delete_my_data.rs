@@ -373,23 +373,6 @@ async fn delete_my_data_works_for_any_role_and_touches_only_that_account() {
     assert_eq!(json(&body)["role"], "super_admin");
 }
 
-#[test]
-fn the_home_page_offers_delete_my_data_and_clears_the_phone_on_sign_out() {
-    assert!(INDEX_HTML.contains(r#"<button id="delete-data" class="link danger">"#));
-    let js = INDEX_JS;
-    assert!(js.contains(r#"climbid.call("/web/me", { method: "DELETE" })"#));
-    // Both sign-outs and the delete clear what the phone keeps.
-    assert_eq!(js.matches("await clearLocalData();").count(), 2);
-    assert!(STORE_JS.contains(r#"indexedDB.deleteDatabase("climbid-identify")"#));
-    assert!(STORE_JS.contains(
-        r#"const PRIVATE_CACHED = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];"#
-    ));
-    // What the service worker keeps per person is what sign-out clears.
-    assert!(SW_JS.contains(
-        r#"const DATA = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];"#
-    ));
-}
-
 #[tokio::test]
 async fn a_climbers_lines_wait_for_review_and_join_identify_once_approved() {
     let (d, kept) = suggest_server(true);

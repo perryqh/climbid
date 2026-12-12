@@ -184,7 +184,7 @@ pub fn fixture() -> Fixture {
     std::fs::create_dir_all(&eval).unwrap();
     std::fs::write(
         eval.join("report-2026-12-03.md"),
-        include_str!("../../../../eval/report-2026-12-03.md"),
+        include_str!("../../../../../eval/report-2026-12-03.md"),
     )
     .unwrap();
 
