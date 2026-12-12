@@ -1287,6 +1287,15 @@ async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
     let f = fixture();
     let st = State::load(&f.dir.path().join("field"), &f.annotations, None).unwrap();
     let app: Router = app_at(Arc::new(st), "/desk");
+    // The server serves every script the page loads, in the page's order (list.js
+    // was once loaded by the page but not served, so the desk showed no photos).
+    let loaded: Vec<&str> = INDEX_HTML
+        .split("<script src=\"desk/")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let served: Vec<&str> = DESK_SCRIPTS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(loaded, served, "index.html's desk scripts and DESK_SCRIPTS");
     let scripts: Vec<String> = DESK_SCRIPTS
         .iter()
         .map(|(name, _)| format!("/desk/desk/{name}"))
