@@ -22,6 +22,9 @@ const FILES = {
   '/web/app.css': ['app.css', 'text/css'],
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/store.js': ['store.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
+  '/web/lines-glue.js': ['lines-glue.js', 'text/javascript'],
+  '/web/lines.wasm': ['lines.wasm', 'application/wasm'],
   '/web/reports.js': ['reports.js', 'text/javascript'],
 };
 
