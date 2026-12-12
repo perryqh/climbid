@@ -35,6 +35,7 @@ mod photos;
 mod starts;
 #[cfg(test)]
 mod test_fixtures;
+mod thumbs;
 
 use aliases::{delete_alias, list_aliases, put_alias};
 pub use annotation::{LINE_METHODS_HEADER, line_methods, method_of, version_of};
@@ -150,6 +151,8 @@ pub struct State {
     pack: RwLock<Option<Arc<Pack>>>,
     /// Photo facts by id. Reading one hashes a 5 MB file, so keep them.
     facts: Mutex<HashMap<String, PhotoFacts>>,
+    /// Small thumbnails for the photo list, made on first ask.
+    thumbs: thumbs::Thumbs,
     /// Keep the previous version of a sidecar in the store's history on save.
     keep_history: bool,
     on_save: Option<SaveHook>,
@@ -212,6 +215,7 @@ impl State {
             folder: RwLock::new(folder),
             pack: RwLock::new(pack.map(Arc::new)),
             facts: Mutex::default(),
+            thumbs: thumbs::Thumbs::new(),
             keep_history: false,
             on_save: None,
             on_remove: None,
@@ -731,6 +735,7 @@ pub fn app_at<S: Clone + Send + Sync + 'static>(state: Arc<State>, prefix: &str)
         )
         .route(&at("/api/photos"), get(list_photos))
         .route(&at("/api/photos/{id}/image"), get(photo_image))
+        .route(&at("/api/photos/{id}/thumb"), get(thumbs::photo_thumb))
         .route(
             &at("/api/photos/{id}/trace"),
             post(crate::trace::trace_segment),

@@ -1517,6 +1517,7 @@ async fn a_crag_admin_sees_and_changes_only_photos_in_their_crags() {
         for (method, uri, body) in [
             ("GET", format!("/api/photos/{id}/annotation"), None),
             ("GET", format!("/api/photos/{id}/image"), None),
+            ("GET", format!("/api/photos/{id}/thumb"), None),
             ("GET", format!("/api/photos/{id}/climbs"), None),
             ("GET", format!("/api/photos/{id}/history"), None),
             (

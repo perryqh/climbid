@@ -309,6 +309,15 @@ function photoButton(p) {
     n.title = p.note || '';
     b.appendChild(n);
   }
+  // A small picture, so photos of one wall (which share its name) tell apart.
+  const thumb = document.createElement('img');
+  thumb.className = 'thumb';
+  thumb.alt = '';
+  thumb.loading = 'lazy';
+  thumb.decoding = 'async';
+  thumb.src = `api/photos/${encodeURIComponent(p.id)}/thumb`;
+  thumb.onerror = () => { thumb.style.visibility = 'hidden'; };
+  b.appendChild(thumb);
   b.onclick = () => openPhoto(p.id);
   return b;
 }

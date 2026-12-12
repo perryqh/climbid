@@ -269,7 +269,7 @@ async function theFaceLastsAReloadButTheLiveCheckDoesNot(browser) {
 async function aTestShotNeverJoinsAndNoModuleMeansNoLiveCheck(browser) {
   const { context, page, errors, s } = await open(browser, { module: false });
   // Arming a face on a test shot switches to a reference shot: a key is never a test photo.
-  await page.check('input[name=shot][value=test]');
+  await page.click('#shot-types label:has(input[value=test])'); // a segmented control: the label is what's tapped
   await page.click('#face-start');
   assert.equal(await page.isChecked('input[name=shot][value=base]'), true);
   const key = await shoot(page);
@@ -280,7 +280,7 @@ async function aTestShotNeverJoinsAndNoModuleMeansNoLiveCheck(browser) {
   assert.equal(s.posts[1].face_key, key);
   assert.match(await page.locator('#face-check-text').innerText(), /No live check on this phone/);
   // A held-out test photo taken while the face is on stays out of it.
-  await page.check('input[name=shot][value=test]');
+  await page.click('#shot-types label:has(input[value=test])'); // a segmented control: the label is what's tapped
   await shoot(page);
   await uploaded(s, 3);
   assert.equal(s.posts[2].shot_type, 'test');
@@ -291,7 +291,7 @@ async function aTestShotNeverJoinsAndNoModuleMeansNoLiveCheck(browser) {
   await page.click('#face-done');
   await page.click('#face-start');
   await page.click('#face-cancel');
-  await page.check('input[name=shot][value=base]');
+  await page.click('#shot-types label:has(input[value=base])'); // a segmented control: the label is what's tapped
   await shoot(page);
   await uploaded(s, 4);
   assert.equal(s.posts[3].face_key, null);

@@ -23,12 +23,16 @@
 <header class="bar"><a class="brand" href="/app">ClimbID</a><span id="who"></span></header>
 <main>
   <h1>Add reference photos</h1>
-  <p class="muted">Photos go to the desk, where you draw their lines. With no signal they wait on this phone and upload when it's back. Add a note or a voice clip to any photo, to tell which rock it is at the desk. Each photo is checked as it's taken, and a blurry one, or one with little rock in it, gets a warning while you can still retake it. After a photo, tap where each climb starts while you can see it; the desk draws up from there.</p>
+  <p class="muted lede">Photos go to the desk for their lines. With no signal they wait here and upload later.</p>
+  <details class="more">
+    <summary>How this works</summary>
+    <p class="muted">Add a note or a voice clip to any photo, to tell which rock it is at the desk. Each photo is checked as it's taken, and a blurry one, or one with little rock in it, gets a warning while you can still retake it. After a photo, tap where each climb starts while you can see it; the desk draws up from there.</p>
+  </details>
   <p id="my-crags" class="muted" hidden></p>
 
   <fieldset class="field">
     <legend>Shot</legend>
-    <div class="choices" id="shot-types">
+    <div class="choices segmented" id="shot-types">
       <label><input type="radio" name="shot" value="wide"> Wide</label>
       <label><input type="radio" name="shot" value="base" checked> Base</label>
       <label><input type="radio" name="shot" value="up"> Up</label>
@@ -41,9 +45,14 @@
   <fieldset class="field" id="face-field">
     <legend>Face</legend>
     <div id="face-idle">
-      <p class="muted">Take one head-on key photo of a face's climbs, then more from other angles. Draw the key's lines on the desk once and they're carried to the angles. Each angle is checked against the key as you take it.</p>
-      <input id="face-name" type="text" maxlength="80" placeholder="Face name, like Pedestal left face (optional)" autocomplete="off">
-      <button type="button" id="face-start">Next photo is the key</button>
+      <div class="face-row">
+        <input id="face-name" type="text" maxlength="80" placeholder="Face name (optional)" aria-label="Face name, like Pedestal left face (optional)" autocomplete="off">
+        <button type="button" id="face-start">Next photo is the key</button>
+      </div>
+      <details class="more">
+        <summary>What's a face?</summary>
+        <p class="muted">Take one head-on key photo of a face's climbs, then more from other angles. Draw the key's lines on the desk once and they're carried to the angles. Each angle is checked against the key as you take it.</p>
+      </details>
     </div>
     <div id="face-armed" hidden>
       <p class="face-banner">Take the key photo now: head-on, all of the face's climbs in frame.</p>
@@ -67,13 +76,16 @@
     <ul id="matches" class="matches"></ul>
   </fieldset>
 
-  <label class="button primary" for="camera">Take a photo</label>
-  <label class="button" for="library">Choose from library</label>
+  <!-- Stays at the bottom of the screen while the settings above scroll by: the button pressed over and over at the wall. -->
+  <div class="action-bar">
+    <label class="button primary" for="camera">Take a photo</label>
+    <label class="button" for="library">Library</label>
+    <label class="button" for="coverage-camera">Check coverage</label>
+  </div>
   <!-- A library photo was taken somewhere else, so it goes with its own EXIF location, never this phone's fix. -->
   <input id="camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
   <input id="library" type="file" accept="image/jpeg,image/*" hidden>
   <!-- Is this wall already covered from here? A photo just for the check, never kept (offline.js, issue 168). -->
-  <label class="button" for="coverage-camera">Check coverage here</label>
   <input id="coverage-camera" type="file" accept="image/jpeg,image/*" capture="environment" hidden>
   <p id="coverage-result" class="coverage-result" role="status" hidden></p>
   <!-- After a photo: advice when it looks poor (photo-check.js). Its upload waits for an answer; a new photo keeps it. -->
@@ -102,7 +114,7 @@
   <p id="fix" class="muted">Location: asking…</p>
   <p id="status" role="status"></p>
   <ul id="queue" class="queue"></ul>
-  <p><a href="/desk/">Open the desk</a></p>
+  <p><a class="desk-link" href="/desk/">Open the desk</a></p>
 </main>
 </body>
 </html>
