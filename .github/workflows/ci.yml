@@ -30,7 +30,13 @@ jobs:
       # age for the off-site backup tests; Ubuntu's caddy, the Droplet's
       # version, to check the rendered Caddyfile for real.
       - name: Install age and caddy
-        run: sudo apt-get update -q && sudo apt-get install -y -q age caddy && sudo systemctl stop caddy || true
+        # The runner's own extra package sources (Microsoft's, for one) sometimes
+        # refuse apt-get update; that mustn't fail CI. Installing age and caddy
+        # still has to work, so a real failure shows there.
+        run: |
+          sudo apt-get update -q -o Acquire::Retries=3 || echo "apt-get update had errors; installing anyway"
+          sudo apt-get install -y -q -o Acquire::Retries=3 age caddy
+          sudo systemctl stop caddy || true
       - name: Deploy script tests
         env:
           CADDY_VALIDATE: "1"
@@ -107,7 +113,11 @@ jobs:
       - name: Install Playwright, Chromium and WebKit
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0
-          npx playwright install --with-deps chromium webkit
+          for try in 1 2 3; do
+            npx playwright install --with-deps chromium webkit && break
+            [ "$try" = 3 ] && exit 1
+            echo "Playwright install failed; trying again in 20 s"; sleep 20
+          done
       - name: The identify page reads features with the real module
         run: node crates/server/web/tests/extract_real.cjs target/extract-wasm/web/pkg
       - name: Coverage downloads a crag and Identify answers on the phone with the real module
@@ -157,114 +167,26 @@ jobs:
   # The desk in a phone- and tablet-sized headless Chrome: portrait and
   # landscape layout, finger and pen drawing, naming, deleting and restoring
   # photos. The server is faked in the tests.
+  # The web app's browser tests in headless Chrome: Identify, Field Mode, the
+  # desk, sign-in and invites, the header, health, offline and dark mode. The
+  # server is faked in these tests. scripts/browser_tests.cjs runs every file in
+  # crates/server/web/tests, a few at a time, so a new test needs no line here.
   desk-browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # WebKit too: a few key tests run again in Safari's engine (below).
       - name: Install Playwright, Chromium and WebKit
         run: |
           npm install --no-save --no-package-lock playwright@1.63.0
-          npx playwright install --with-deps chromium webkit
-      - name: Desk touch tests
-        run: node crates/server/web/tests/desk_touch.cjs
-      - name: Desk photo name, delete and restore tests
-        run: node crates/server/web/tests/desk_photos.cjs
-      - name: Desk line origins and climb finder tests
-        run: node crates/server/web/tests/desk_origins.cjs
-      - name: Desk carry lines by matching spots tests
-        run: node crates/server/web/tests/desk_carry.cjs
-      - name: Desk faces (key photo and angles) tests
-        run: node crates/server/web/tests/desk_faces.cjs
-      - name: Desk photo list by place, sector and wall tests
-        run: node crates/server/web/tests/desk_places.cjs
-      - name: Desk stale saves and earlier versions tests
-        run: node crates/server/web/tests/desk_versions.cjs
-      - name: Desk save errors, unsaved marks, drafts and Save all tests
-        run: node crates/server/web/tests/desk_save.cjs
-      - name: Desk Follow rock (lines along cracks and edges) tests
-        run: node crates/server/web/tests/desk_follow.cjs
-      - name: Desk link back to the home page
-        run: node crates/server/web/tests/desk_home.cjs
-      - name: Desk records how each line was made
-        run: node crates/server/web/tests/desk_methods.cjs
-      - name: Desk lines checked at the crag
-        run: node crates/server/web/tests/desk_checks.cjs
-      - name: Desk gold test set panel
-        run: node crates/server/web/tests/desk_gold.cjs
-      - name: Desk links local climbs to OpenBeta
-        run: node crates/server/web/tests/desk_aliases.cjs
-      - name: Desk walk to the next climb with no line tests
-        run: node crates/server/web/tests/desk_walk.cjs
-      - name: Desk name unnamed lines by left-to-right order tests
-        run: node crates/server/web/tests/desk_name_order.cjs
-      - name: Desk rock pieces (tap to fix, then use as the rock mask)
-        run: node crates/server/web/tests/desk_pieces.cjs
-      - name: Desk checks before Save (browser)
-        run: node crates/server/web/tests/desk_precheck.cjs
-      - name: App home page tests
-        run: node crates/server/web/tests/home_page.cjs
-      - name: Header menu (roles, Reports count, current page) tests
-        run: node crates/server/web/tests/header_menu.cjs
-      - name: Suggest page (one photo, consent before sending) tests
-        run: node crates/server/web/tests/suggest_page.cjs
-      - name: Route-line module (Rust line code in the browser) tests
-        run: node crates/server/web/tests/lines_module.cjs
-      - name: Invite links (people page and /join) tests
-        run: node crates/server/web/tests/invite_links.cjs
-      - name: Sign-in page (/app signed out and /join) tests
-        run: node crates/server/web/tests/sign_in_page.cjs
-      - name: Dark mode (landing page and every page's bar colour)
-        run: node crates/server/web/tests/dark_mode.cjs
-      - name: Waiting list and crag admin requests
-        run: node crates/server/web/tests/waitlist.cjs
-      - name: Identify upload and scan
-        run: node crates/server/web/tests/identify_upload.cjs
-      - name: Identify reads features on the phone, else sends the photo
-        run: node crates/server/web/tests/identify_phone.cjs
-      - name: New-view offer (consent before sending a reference photo)
-        run: node crates/server/web/tests/new_view_offer.cjs
-      - name: Keep-photo offer after no match (consent before keeping)
-        run: node crates/server/web/tests/keep_offer.cjs
-      - name: Identify auto-shoot, share image and sends
-        run: node crates/server/web/tests/identify_extras.cjs
-      - name: Coverage map and health page
-        run: node crates/server/web/tests/coverage_health.cjs
-      - name: Climb data updates on the health page
-        run: node crates/server/web/tests/pack_update.cjs
-      - name: Capture upload queue on a weak signal
-        run: node crates/server/web/tests/capture_queue.cjs
-      - name: Capture records the phone's tilt
-        run: node crates/server/web/tests/capture_tilt.cjs
-      - name: Pretend I'm at a wall, and the staging badge
-        run: node crates/server/web/tests/pretend.cjs
-      - name: Capture from the photo library
-        run: node crates/server/web/tests/capture_library.cjs
-      - name: Capture photos uploaded in the background
-        run: node crates/server/web/tests/capture_background.cjs
-      - name: Service worker keeps the extraction module
-        run: node crates/server/web/tests/extract_cache.cjs
-      - name: Service worker keeps the suggest page for no signal
-        run: node crates/server/web/tests/sw_suggest.cjs
-      - name: Capture notes and voice clips
-        run: node crates/server/web/tests/capture_notes.cjs
-      - name: Capture climb starts
-        run: node crates/server/web/tests/capture_starts.cjs
-      - name: Field Mode photo check measures
-        run: node crates/server/web/tests/photo_check_unit.cjs
-      - name: Field Mode warns about poor photos
-        run: node crates/server/web/tests/capture_check.cjs
-      - name: Field Mode faces (key photo, angles checked against it)
-        run: node crates/server/web/tests/capture_faces.cjs
-      - name: Offline identify and coverage check rules
-        run: node crates/server/web/tests/offline_unit.cjs
-      - name: Field Mode checks whether a wall is covered from here
-        run: node crates/server/web/tests/capture_coverage.cjs
-      - name: Desk notes and voice clips
-        run: node crates/server/web/tests/desk_notes.cjs
-      - name: Private tabs say they can't save photos
-        run: node crates/server/web/tests/private_tab.cjs
+          for try in 1 2 3; do
+            npx playwright install --with-deps chromium webkit && break
+            [ "$try" = 3 ] && exit 1
+            echo "Playwright install failed; trying again in 20 s"; sleep 20
+          done
+      - name: Browser tests
+        run: node scripts/browser_tests.cjs
       # A few key tests again in Safari's engine, to catch Safari-only breakage in
       # the route-line module (loading under both CSPs, retry after no signal),
       # Identify reading features on the phone (and the photo going when the module
@@ -274,9 +196,4 @@ jobs:
       - name: Key browser tests in WebKit (Safari's engine)
         env:
           CLIMBID_BROWSER: webkit
-        run: |
-          node crates/server/web/tests/lines_module.cjs
-          node crates/server/web/tests/identify_phone.cjs
-          node crates/server/web/tests/desk_carry.cjs
-          node crates/server/web/tests/capture_coverage.cjs
-          node crates/server/web/tests/private_tab.cjs
+        run: node scripts/browser_tests.cjs lines_module.cjs identify_phone.cjs desk_carry.cjs capture_coverage.cjs private_tab.cjs
