@@ -24,6 +24,8 @@ pub(super) struct AreaOut {
     id: String,
     area: Option<folder::Tag>,
     area_from: Option<AreaFrom>,
+    /// Its area with every area above it, top first, as the photo list has it.
+    area_path: Vec<folder::Tag>,
 }
 
 /// Sets the area a photo is in (needs the pack), or with `null` goes back to the
@@ -90,8 +92,13 @@ pub(super) async fn put_area(
     }
     let entry = st.entry(&id)?;
     eprintln!("desk: area of {id} set");
+    let area_path = match (&entry.area, st.pack().as_deref()) {
+        (Some(a), Some(pack)) => area_path(pack, &a.uuid),
+        _ => Vec::new(),
+    };
     Ok(Json(AreaOut {
         area_from: entry.area.as_ref().and(st.area_from(&id)),
+        area_path,
         area: entry.area,
         id,
     }))
@@ -104,6 +111,26 @@ pub struct AreaChoice {
     pub name: String,
     /// Its name with every area above it, top first: "East Bluff › 4. Flatiron".
     pub path: String,
+}
+
+/// Area `uuid` with every area above it in the pack, top first: East Bluff,
+/// then 4. Flatiron. Empty when the pack doesn't have it.
+pub(super) fn area_path(pack: &Pack, uuid: &str) -> Vec<folder::Tag> {
+    let mut path = Vec::new();
+    let mut cur = pack.areas.get(uuid);
+    while let Some(a) = cur {
+        // A loop in the pack's parents would never end.
+        if path.len() > 64 || path.iter().any(|t: &folder::Tag| t.uuid == a.uuid) {
+            break;
+        }
+        path.push(folder::Tag {
+            uuid: a.uuid.clone(),
+            name: a.name.clone(),
+        });
+        cur = a.parent_uuid.as_deref().and_then(|p| pack.areas.get(p));
+    }
+    path.reverse();
+    path
 }
 
 /// Every area that holds climbs (itself or below), by path; with `crags`, only
@@ -130,22 +157,14 @@ pub fn area_choices(pack: &Pack, crags: &Crags) -> Vec<AreaChoice> {
         .values()
         .filter(|a| with_climbs.contains(a.uuid.as_str()))
         .filter(|a| crags.allows(Some(pack), Some(&a.uuid)))
-        .map(|a| {
-            let mut names = vec![a.name.clone()];
-            let mut cur = a.parent_uuid.as_deref();
-            while let Some(p) = cur.and_then(|u| pack.areas.get(u)) {
-                if names.len() > 64 {
-                    break;
-                }
-                names.push(p.name.clone());
-                cur = p.parent_uuid.as_deref();
-            }
-            names.reverse();
-            AreaChoice {
-                uuid: a.uuid.clone(),
-                name: a.name.clone(),
-                path: names.join(" › "),
-            }
+        .map(|a| AreaChoice {
+            uuid: a.uuid.clone(),
+            name: a.name.clone(),
+            path: area_path(pack, &a.uuid)
+                .into_iter()
+                .map(|t| t.name)
+                .collect::<Vec<_>>()
+                .join(" › "),
         })
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.uuid.cmp(&b.uuid)));
@@ -161,4 +180,47 @@ pub(super) async fn list_areas(
         Some(pack) => area_choices(pack, &crags(scope)),
         None => vec![],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use climbid_engine_topo::pack::testing as pk;
+
+    fn pack() -> (tempfile::TempDir, Pack) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack.db");
+        pk::write(&path);
+        let pack = Pack::open(&path).unwrap();
+        (dir, pack)
+    }
+
+    fn names(path: &[folder::Tag]) -> Vec<&str> {
+        path.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_area_path_runs_from_the_top_down() {
+        let (_dir, pack) = pack();
+        assert_eq!(
+            names(&area_path(&pack, pk::FLATIRON)),
+            ["East Bluff", "4. Flatiron"]
+        );
+        assert_eq!(names(&area_path(&pack, pk::WEST_BLUFF)), ["West Bluff"]);
+        assert_eq!(area_path(&pack, "not-in-the-pack"), []);
+    }
+
+    #[test]
+    fn area_choices_name_each_area_with_the_ones_above_it() {
+        let (_dir, pack) = pack();
+        let paths: Vec<String> = area_choices(&pack, &Crags::All)
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert!(
+            paths.contains(&"East Bluff › 4. Flatiron".to_string()),
+            "{paths:?}"
+        );
+        assert!(paths.contains(&"West Bluff".to_string()), "{paths:?}");
+    }
 }

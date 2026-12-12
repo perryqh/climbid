@@ -177,6 +177,8 @@ jobs:
         run: node crates/server/web/tests/desk_carry.cjs
       - name: Desk faces (key photo and angles) tests
         run: node crates/server/web/tests/desk_faces.cjs
+      - name: Desk photo list by place, sector and wall tests
+        run: node crates/server/web/tests/desk_places.cjs
       - name: Desk stale saves and earlier versions tests
         run: node crates/server/web/tests/desk_versions.cjs
       - name: Desk save errors, unsaved marks, drafts and Save all tests

@@ -166,7 +166,10 @@ async function setArea(choice) {
     return;
   }
   const row = photos.find((p) => p.id === id);
-  if (row) { row.area = r.json.area; row.area_from = r.json.area_from; }
+  if (row) {
+    row.area = r.json.area; row.area_from = r.json.area_from; row.area_path = r.json.area_path;
+    showPlaceOf(row);
+  }
   input.blur();
   // The formation lists follow the wall.
   const c = await api('GET', `api/photos/${encodeURIComponent(id)}/climbs`);
@@ -240,88 +243,4 @@ function closePhoto() {
   $('area-name').textContent = '';
   for (const id of ['tagged', 'areas', 'issues']) $(id).replaceChildren();
   renderPhotoProps();
-}
-
-/** "no lines", "3 lines", or "1 line, 2 starts" with starts tapped at the crag still to draw. */
-function listLines(p) {
-  if (p.status === 'none') return 'no lines';
-  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
-  return p.starts ? `${n(p.lines, 'line')}, ${n(p.starts, 'start')} to draw` : n(p.lines, 'line');
-}
-
-function renderPhotoList() {
-  const nav = $('photos');
-  nav.replaceChildren();
-  // Each face as a group: its key photo, then its angles with what's left to
-  // check or draw. A photo in two faces is listed under both. The rest follow.
-  const byId = new Map(photos.map((p) => [p.id, p]));
-  const grouped = new Set();
-  for (const f of faces) {
-    const key = byId.get(f.key_photo);
-    if (!key) continue;
-    const g = document.createElement('div');
-    g.className = 'face-group';
-    const head = document.createElement('div');
-    head.className = 'face-head';
-    head.textContent = `Face: ${faceName(f)}`;
-    g.appendChild(head);
-    const kb = photoButton(key);
-    kb.classList.add('face-key');
-    kb.appendChild(faceTag(`key photo · ${f.key_climbs.length} line${f.key_climbs.length === 1 ? '' : 's'}`));
-    g.appendChild(kb);
-    grouped.add(key.id);
-    for (const a of f.angles) {
-      const p = byId.get(a.photo);
-      if (!p) continue;
-      const b = photoButton(p);
-      b.classList.add('face-angle');
-      const t = faceTag(angleSummary(a));
-      if (a.carried.length || a.to_draw.length) t.classList.add('todo');
-      b.appendChild(t);
-      g.appendChild(b);
-      grouped.add(p.id);
-    }
-    nav.appendChild(g);
-  }
-  for (const p of photos) if (!grouped.has(p.id)) nav.appendChild(photoButton(p));
-  if (trash.length) nav.appendChild(trashList());
-}
-
-function faceTag(text) {
-  const t = document.createElement('span');
-  t.className = 'face-status';
-  t.textContent = text;
-  return t;
-}
-
-/** One photo's row on the photo list. */
-function photoButton(p) {
-  {
-    const b = document.createElement('button');
-    b.className = 'photo' + (cur && cur.id === p.id ? ' current' : '');
-    const name = photoName(p);
-    const unsaved = cur && cur.id === p.id ? dirty : hasDraft(p.id);
-    const st = photoSave.get(p.id);
-    // Where a save got to, unless the photo has changed again since it saved.
-    const mark = st && !(st === 'saved' && unsaved) ? st : null;
-    b.innerHTML = `<span></span><span class="save-mark"></span><span class="meta"><span class="status-${p.status}">${listLines(p)}</span><span class="when"></span>${unsaved && mark !== 'queued' && mark !== 'saving' ? ' · <span class="unsaved">unsaved changes</span>' : ''}</span>`;
-    b.firstChild.textContent = name;
-    if (mark) { b.children[1].textContent = ' ' + SAVE_MARK[mark]; b.children[1].className = `save-mark ${mark}`; }
-    if (unsaved) b.classList.add('has-unsaved');
-    const when = photoWhen(p.captured_at);
-    if (when) {
-      const w = b.querySelector('.when');
-      w.textContent = ' · ' + when;
-      w.title = new Date(p.captured_at).toLocaleString();
-    }
-    if (p.note || p.voice) {
-      const n = document.createElement('span');
-      n.className = 'note';
-      n.textContent = (p.voice ? '🎙 ' : '') + (p.note || 'voice note');
-      n.title = p.note || '';
-      b.appendChild(n);
-    }
-    b.onclick = () => openPhoto(p.id);
-    return b;
-  }
 }

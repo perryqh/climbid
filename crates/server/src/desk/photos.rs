@@ -1,5 +1,6 @@
 //! The photo list, photo files, display names, and delete, trash and restore.
 
+use super::areas::area_path;
 use super::{
     Actor, ApiError, AreaFrom, ListStatus, Scope, Shared, State, clean_name, crags, newest_first,
 };
@@ -29,6 +30,10 @@ pub(super) struct PhotoRow {
     voice: Option<VoiceInfo>,
     /// How its area was found, when it has one.
     area_from: Option<AreaFrom>,
+    /// Its area with every area above it, top first ("East Bluff", then
+    /// "4. Flatiron"), so the desk can list photos by place and wall. Just its
+    /// area when the pack doesn't know it; empty when it has none.
+    area_path: Vec<folder::Tag>,
     /// The account that uploaded it, when known. Photos from before uploaders
     /// were kept, field imports, and uploaders who deleted their data have none.
     /// Only desk users of the photo's crag see this list.
@@ -67,9 +72,16 @@ impl State {
             eprintln!("desk: reading uploaders: {e:#}");
             BTreeMap::new()
         });
+        let pack = self.pack();
         newest_first(photos)
             .into_iter()
             .map(|entry| {
+                let area_path = entry.area.as_ref().map_or_else(Vec::new, |area| {
+                    match pack.as_deref().map(|p| area_path(p, &area.uuid)) {
+                        Some(path) if !path.is_empty() => path,
+                        _ => vec![area.clone()],
+                    }
+                });
                 let (status, lines, starts) = self.status(&entry.id);
                 let Note { text, voice } = self.note(&entry.id);
                 PhotoRow {
@@ -78,6 +90,7 @@ impl State {
                     note: text,
                     voice,
                     area_from: entry.area.as_ref().and(self.area_from(&entry.id)),
+                    area_path,
                     entry,
                     status,
                     lines,
@@ -326,8 +339,9 @@ pub(super) async fn restore_photo(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desk::app;
     use crate::desk::deleted_ids;
-    use crate::desk::test_fixtures::{call, fixture, save_one_line};
+    use crate::desk::test_fixtures::{call, crag, fixture, save_one_line};
     use axum::http::StatusCode;
 
     #[test]
@@ -346,6 +360,31 @@ mod tests {
                 .unwrap()
                 .contains("ghost")
         );
+    }
+
+    #[tokio::test]
+    async fn each_listed_photo_names_its_place_and_wall_top_first() {
+        let c = crag();
+        let (s, list) = call(&app(c.st.clone()), "GET", "/api/photos", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let path = |id: &str| -> Vec<String> {
+            let row = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap_or_else(|| panic!("{id} not listed: {list}"));
+            row["area_path"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(path("flat_1"), ["East Bluff", "4. Flatiron"]);
+        assert_eq!(path("ped_1"), ["East Bluff", "05: Pedestal Buttress"]);
+        assert_eq!(path("west_1"), ["West Bluff"]);
+        assert_eq!(path("none_1"), Vec::<String>::new());
     }
 
     #[tokio::test]

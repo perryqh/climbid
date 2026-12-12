@@ -227,6 +227,18 @@ body[data-mode=suggest] main { grid-template-columns: minmax(0, 1fr) 320px; }
 #order-pairs .muted { color: var(--quiet); font-weight: 400; font-style: italic; }
 
 /* Faces: a key photo and its angles, grouped on the photo list. */
+nav#photos #photo-filters { position: sticky; top: 0; z-index: 1; display: grid; gap: 6px; padding: 8px 10px;
+  background: var(--panel); border-bottom: 1px solid var(--line); }
+nav#photos #photo-filters .place { display: grid; gap: 2px; font-size: 12px; color: var(--quiet); }
+nav#photos #photo-filters .place[hidden] { display: none; }
+nav#photos #photo-filters select, nav#photos #photo-filters input[type=search] { width: 100%; }
+nav#photos #photo-filters .todo { font-size: 12px; display: flex; gap: 6px; align-items: center; }
+nav#photos .sector-group > summary { cursor: pointer; padding: 6px 10px; font-weight: 600; font-size: 13px;
+  border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--line) 30%, transparent); }
+nav#photos .sector-count { display: block; font-weight: 400; font-size: 12px; color: var(--quiet); padding-left: 14px; }
+nav#photos .sector-count.todo { color: var(--warn); }
+nav#photos .wall-head { font-size: 12px; font-weight: 600; padding: 6px 10px 2px; color: var(--quiet); }
+nav#photos .list-empty { padding: 8px 10px; color: var(--quiet); }
 nav#photos .face-group { border-top: 1px solid var(--line, #8884); padding-top: 2px; }
 nav#photos .face-head { font-size: 12px; font-weight: 600; padding: 4px 10px 0; opacity: .8; }
 nav#photos .face-angle { padding-left: 24px; }

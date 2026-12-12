@@ -127,6 +127,8 @@ async function openPhoto(id) {
   $('area-name').textContent = climbs.area_name ? `in ${climbs.area_name}` : '';
   showIssues(a.json.issues, a.json.saved);
   recheck();
+  const row = currentRow();
+  if (row) showPlaceOf(row);
   renderPhotoList(); renderClimbs(); renderSide();
   if (restored) hint(restored);
   else if (left) hint(`Your unsaved changes to ${photoName(left)} are kept on this device. Save all saves them.`);
