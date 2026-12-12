@@ -172,3 +172,37 @@ fn with_no_lines_yet_there_is_nothing_to_check() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to check"));
 }
+
+#[test]
+fn the_nightly_gold_run_reports_misses_without_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    data(dir.path());
+    // A second gold photo of rock no reference shows: it can't match.
+    std::fs::write(dir.path().join("photos/stranger.jpg"), jpeg(31)).unwrap();
+    Store::open(&dir.path().join("climbid.db"))
+        .unwrap()
+        .put_sidecar(
+            "stranger",
+            &sidecar("stranger", "test", "wall-east", "local:crack"),
+            false,
+        )
+        .unwrap();
+    let server = serve(dir.path());
+    let out = Command::new(BIN)
+        .args(["identify-check", "--url", &server.url])
+        .args(["--references", "0", "--gold", "100"])
+        .arg("--db")
+        .arg(dir.path().join("climbid.db"))
+        .arg("--photos")
+        .arg(dir.path().join("photos"))
+        .arg("--api-key-file")
+        .arg(dir.path().join("api-keys"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("reference east"), "{said}");
+    assert!(said.contains("ok   gold gold"), "{said}");
+    assert!(said.contains("MISS gold stranger"), "{said}");
+    assert!(said.contains("gold set: 1 of 2 matched"), "{said}");
+}

@@ -170,8 +170,8 @@ pub fn run(args: &IdentifyCheckArgs) -> Result<bool> {
     let all = candidates(&store, &folder, &deleted)?;
     let references = pick(&all, Role::Reference, args.references);
     let gold = pick(&all, Role::Test, args.gold);
-    if references.is_empty() {
-        println!("No reference photos with lines yet: nothing to check.");
+    if references.is_empty() && gold.is_empty() {
+        println!("No photos with lines yet: nothing to check.");
         return Ok(true);
     }
     let key = std::fs::read_to_string(&args.api_key_file)

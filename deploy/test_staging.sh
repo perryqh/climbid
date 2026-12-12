@@ -236,4 +236,74 @@ auto >/dev/null 2>&1 || true
 grep -q v4 "$A/bin" || fail "installed a download that didn't match its checksum"
 [ -s "$A/systemctl.log" ] && fail "restarted for a bad download"
 
+echo "-- box-eval.sh measures the gold set every night"
+E="$T/eval"; mkdir -p "$E/stub" "$E/srv/cache" "$E/out"
+export E
+echo "live db" > "$E/srv/climbid.db"; echo feat > "$E/srv/cache/f1"
+cat > "$E/stub/curl" <<'STUB'
+#!/bin/sh
+[ -e "$E/down" ] && exit 7
+echo '{"status":"ok","commit":"abc123def456"}'
+STUB
+cat > "$E/stub/runuser" <<'STUB'
+#!/bin/sh
+echo "$2" >> "$E/runuser.log"
+shift 3
+exec "$@"
+STUB
+# The build: serve waits to be stopped; identify-check prints $E/answer.
+cat > "$E/bin" <<'BUILD'
+#!/bin/sh
+case "$1" in
+  backup-db) cp "$2" "$3" ;;
+  serve) echo "$*" > "$E/serve.log"; echo "key=$CLIMBID_ENGINE_API_KEYS" >> "$E/serve.log"
+    exec sleep 30 ;;
+  identify-check) echo "$*" > "$E/check.log"; [ -e "$E/broken" ] && exit 2; cat "$E/answer" ;;
+esac
+BUILD
+chmod +x "$E"/stub/* "$E/bin"
+night() {
+  PATH="$E/stub:$PATH" STAGING_BIN="$E/bin" STAGING_SRV="$E/srv" STAGING_EVAL_DIR="$E/out" \
+    STAGING_USER="$(id -un)" STAGING_HEALTH_TRIES=2 bash "$HERE/staging/box-eval.sh"
+}
+printf 'ok   gold g1 (5 ms)\nMISS gold g2: no match (5 ms)\n0 of 0 reference photos matched their own wall; gold set: 1 of 2 matched\n' > "$E/answer"
+said=$(night 2>&1) || fail "first night failed: $said"
+echo "$said" | grep -q "Gold set: 1 of 2 matched." || fail "no score: $said"
+report="$E/out/$(date +%F).txt"
+[ "$(head -n1 "$report")" = "build abc123def456" ] || fail "report doesn't start with the build: $(head -n1 "$report")"
+grep -q "MISS gold g2" "$report" || fail "report lost the misses"
+grep -q -- "--references 0 --gold 100000" "$E/check.log" || fail "not a gold-only run: $(cat "$E/check.log")"
+grep -q -- "--port 8093" "$E/serve.log" || fail "eval run not on its own port"
+grep -q '^key=.' "$E/serve.log" || fail "eval run had no key"
+grep -q -- "--db $E/srv/climbid.db" "$E/serve.log" && fail "eval run used the live database"
+[ "$(cat "$E/srv/climbid.db")" = "live db" ] || fail "live database changed"
+pgrep -af "sleep 30" | grep -q . && pgrep -af "sleep 30" | grep -q "$E" && fail "eval server left running"
+
+echo "-- a night that matches a smaller share than the last fails"
+mv "$report" "$E/out/2000-01-01.txt"
+printf 'MISS gold g1: no match (5 ms)\nMISS gold g2: no match (5 ms)\ngold set: 0 of 2 matched\n' > "$E/answer"
+if night >/dev/null 2>&1; then fail "a drop in the gold set passed"; fi
+said=$(night 2>&1 || true)
+echo "$said" | grep -q "last time 1 of 2, 2000-01-01" || fail "doesn't compare with last time: $said"
+printf 'ok   gold g1 (5 ms)\nok   gold g2 (5 ms)\nok   gold g3 (5 ms)\ngold set: 3 of 3 matched\n' > "$E/answer"
+rm "$E/out/$(date +%F).txt"
+night >/dev/null 2>&1 || fail "a better night failed"
+
+echo "-- no gold photos yet, a broken check, and a server that won't start"
+rm -f "$E"/out/*.txt
+echo "No photos with lines yet: nothing to check." > "$E/answer"
+night 2>&1 | grep -q "No gold photos yet" || fail "empty gold set not said"
+touch "$E/broken"
+if night >/dev/null 2>&1; then fail "a check that crashed passed"; fi
+rm "$E/broken"; touch "$E/down"
+if night >/dev/null 2>&1; then fail "passed with the eval server down"; fi
+rm "$E/down"
+for d in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31; do
+  echo "gold set: 1 of 1 matched" > "$E/out/2001-01-$d.txt"; echo "gold set: 1 of 1 matched" > "$E/out/2001-02-$d.txt"
+done
+printf 'ok   gold g1 (5 ms)\ngold set: 1 of 1 matched\n' > "$E/answer"
+night >/dev/null 2>&1 || fail "night with history failed"
+[ "$(ls "$E"/out/*.txt | wc -l)" = 60 ] || fail "keeps $(ls "$E"/out/*.txt | wc -l) reports, not 60"
+[ -e "$E/out/2001-01-01.txt" ] && fail "the oldest report wasn't dropped"
+
 echo "all staging tests passed"

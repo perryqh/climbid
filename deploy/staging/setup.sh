@@ -16,7 +16,10 @@
 #   http://localhost:8091, and paste its token when asked (it isn't echoed).
 #   Skipped when cloudflared already runs as a service.
 # - climbid-staging-update.timer, which installs main's newest server build
-#   within about 5 minutes of it being published (box-autoupdate.sh).
+#   within about 5 minutes of it being published (box-autoupdate.sh), once
+#   it has identified staging's own reference photos;
+# - climbid-staging-eval.timer, which reports nightly how many gold-set photos
+#   that build identifies (box-eval.sh).
 #
 # Needs `gh` signed in here, for the server binary main's build made
 # (deploy/staging/update.sh fetches and installs it).
@@ -43,7 +46,8 @@ fi
 
 REMOTE=$(ssh "$BOX" mktemp -d)
 scp -q "$HERE/climbid-staging.service" "$HERE/box-setup.sh" "$HERE/box-autoupdate.sh" \
-  "$HERE/climbid-staging-update.service" "$HERE/climbid-staging-update.timer" "$BOX:$REMOTE/"
+  "$HERE/climbid-staging-update.service" "$HERE/climbid-staging-update.timer" \
+  "$HERE/box-eval.sh" "$HERE/climbid-staging-eval.service" "$HERE/climbid-staging-eval.timer" "$BOX:$REMOTE/"
 # The token goes over ssh's stdin into a file only you can read, never on a
 # command line (ps would show it); the folder goes once setup is done.
 printf '%s' "$TOKEN" | ssh "$BOX" "umask 077 && cat > $REMOTE/token"

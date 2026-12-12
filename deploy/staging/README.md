@@ -31,6 +31,16 @@ reference photo is put back and skipped until main makes another, so it never
 reaches production either. See
 what it did with `sudo journalctl -u climbid-staging-update`.
 
+Every night at about 3:30 the box also measures the build on the gold set:
+photos drawn like references but held out of matching (role Test), so each is
+a real "would this be recognised?" question. `climbid-staging-eval.timer`
+starts the build a second time on a private port (8093) over a snapshot of
+staging's data and sends it every gold photo. Reports are in
+`/var/lib/climbid-staging-eval/<date>.txt` (the last 60), one line per photo
+with the build's commit first. The run fails, so `systemctl --failed` shows
+it, when a smaller share of the gold set matched than the night before. See
+the latest with `sudo journalctl -u climbid-staging-eval -n 30`.
+
 Production waits for it: after publishing a build, the server workflow waits
 up to 12 minutes for staging's `/v1/health` to report that commit before
 deploying to the Droplet (`deploy/wait-for-staging.sh`). If staging answers but

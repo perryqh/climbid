@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly gold-set identify eval on staging's build
+After=climbid-staging.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/climbid-staging-eval

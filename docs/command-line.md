@@ -85,7 +85,7 @@ climbid-engine identify-check --url http://127.0.0.1:8092 --db climbid.db \
   --photos photos --captures captures --api-key-file key
 ```
 
-Sends a few of the server's own photos that have lines to its `/v1/identify`, without a location, and prints `ok` or `MISS` with the reason for each. `--references N` (default 5) picks reference photos, one per wall first; each must come back as a match on its own wall with at least one of its climbs, or the command exits 1. `--gold N` (default 5) also sends gold-set photos (role Test, held out of matching); those are reported but don't fail the check. It reads a snapshot of the database, so it's safe while the server runs. Staging runs it on every new build before serving it (`deploy/staging/box-autoupdate.sh`).
+Sends a few of the server's own photos that have lines to its `/v1/identify`, without a location, and prints `ok` or `MISS` with the reason for each. `--references N` (default 5) picks reference photos, one per wall first; each must come back as a match on its own wall with at least one of its climbs, or the command exits 1. `--gold N` (default 5) also sends gold-set photos (role Test, held out of matching); those are reported but don't fail the check. It reads a snapshot of the database, so it's safe while the server runs. Staging runs it on every new build before serving it (`deploy/staging/box-autoupdate.sh`), and every night with `--references 0` and a large `--gold` to measure the whole gold set (`deploy/staging/box-eval.sh`).
 
 ## Running the identify API
 
