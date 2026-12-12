@@ -1282,6 +1282,26 @@ async fn a_folder_exported_and_imported_again_reads_the_same_on_the_desk() {
     assert_eq!(list[0]["lines"], 1, "restored with its line");
 }
 
+/// Every `desk/*.js` the page loads is one the server serves, in the same order,
+/// and nothing served goes unloaded. A script added to `web/desk/` and
+/// `index.html` but not to `DESK_SCRIPTS` is a 404 on the live desk, though the
+/// browser tests (which read the files from disk) still pass.
+#[test]
+fn the_page_loads_exactly_the_scripts_the_server_serves() {
+    let loaded: Vec<&str> = INDEX_HTML
+        .split("<script src=\"desk/")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+        .collect();
+    let served: Vec<&str> = DESK_SCRIPTS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(loaded, served);
+    let on_disk = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/web/desk"))
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension() == Some("js".as_ref()))
+        .count();
+    assert_eq!(on_disk, served.len(), "every web/desk/*.js is served");
+}
+
 #[tokio::test]
 async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
     let f = fixture();
