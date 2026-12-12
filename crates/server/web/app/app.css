@@ -460,3 +460,15 @@ details.more > p { margin: 0 0 8px; }
 /* Walls near you and chosen climbs: big enough to tap at the wall. */
 #near .chip, #chosen .chip { min-height: 40px; padding: 8px 12px; }
 .desk-link { display: inline-block; padding: 10px 0; }
+
+/* Laptop and wider: the list and table pages (Health, Coverage, Reports) use
+   the room, in two columns. Their prose stays a readable width. */
+@media (min-width: 1000px) {
+  main.wide { max-width: 1120px; }
+  main.wide > p, main.wide > details, main.wide > .legend, main.wide > label { max-width: 720px; }
+  main.wide .walls, main.wide .reports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; align-items: start; }
+  main.wide .help-list { columns: 2; column-gap: 32px; }
+  main.wide .help-list li { break-inside: avoid; }
+  main.wide.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; align-items: start; }
+  main.wide.columns > :not(section) { grid-column: 1 / -1; }
+}
