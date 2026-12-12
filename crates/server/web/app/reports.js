@@ -122,6 +122,7 @@ function suggestionRow(s) {
     svg.setAttribute("preserveAspectRatio", "none");
     // drawAnswer (store.js) draws an identify answer; these lines are the same shape.
     const list = el("ol", { className: "climbs" });
+    const wrap = el("div", { className: "photo-wrap" }, img, svg); // before drawAnswer: its badges go in here
     drawAnswer({
       area_name: s.area_name,
       climbs: s.lines.map((l) => {
@@ -144,7 +145,7 @@ function suggestionRow(s) {
         ? `The climber drew or changed ${n} line${n === 1 ? "" : "s"}. Approving redraws only ${n === 1 ? "that climb" : "those climbs"} on other photos.`
         : "The climber didn't change any line. Approving adds the photo as a reference, but redraws nothing on other photos." }));
     }
-    li.append(el("div", { className: "photo-wrap" }, img, svg), list);
+    li.append(wrap, list);
     const ok = el("button", { type: "button", className: "button primary", textContent: "Approve" });
     ok.addEventListener("click", () => decide(s.id, "approve"));
     const no = el("button", { type: "button", className: "button", textContent: "Reject and delete photo" });

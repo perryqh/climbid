@@ -67,8 +67,8 @@
       <svg class="mountain" viewBox="0 0 100 60" aria-hidden="true"><path d="M0 60 30 15l12 14 18-27 40 58z" fill="#e8c4a0"/></svg>
       <h1>Identify a wall</h1>
       <p>Point your phone at the wall and see its climbs.</p>
-      <label class="button primary" for="camera"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.6"/></svg>Take a photo</label>
-      <label class="button ghost" for="library"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.6"/><path d="m21 16-5-5-9 9"/></svg>Choose from library</label>
+      <label class="button primary" for="camera"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.6"/></svg><span class="when-fresh">Take a photo</span><span class="when-answered">Take another</span></label>
+      <label class="button ghost" for="library"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.6"/><path d="m21 16-5-5-9 9"/></svg><span class="when-fresh">Choose from library</span><span class="when-answered">Library</span></label>
       <button id="autoshoot" class="button ghost" type="button" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3.4"/></svg>Auto-shoot</button>
       <p id="fix">Location: asking…</p>
     </section>
@@ -81,7 +81,7 @@
     <p id="waiting" class="muted" hidden></p>
     <figure id="result" hidden>
       <div class="photo-wrap"><img id="shot" alt="Your photo"><svg id="lines" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
-      <figcaption><ol id="climbs"></ol></figcaption>
+      <figcaption><ol id="climbs" class="climbs"></ol></figcaption>
     </figure>
     <div id="report-slot"></div>
     <nav class="rows">

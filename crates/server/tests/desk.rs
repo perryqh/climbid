@@ -1282,6 +1282,23 @@ async fn a_folder_exported_and_imported_again_reads_the_same_on_the_desk() {
     assert_eq!(list[0]["lines"], 1, "restored with its line");
 }
 
+/// The desk draws lines in Identify's colours: `LINE_COLORS` comes from
+/// lines.js, which the page loads before any desk script, so a climb keeps its
+/// colour from an answer to "Fix or add lines" (/suggest/ serves this page).
+#[test]
+fn the_desk_draws_in_the_answers_colours() {
+    let lines = INDEX_HTML
+        .find("<script src=\"lines.js\">")
+        .expect("loads lines.js");
+    let state = INDEX_HTML
+        .find("<script src=\"desk/state.js\">")
+        .expect("loads state.js");
+    assert!(lines < state, "lines.js before the desk's scripts");
+    let (_, state_js) = DESK_SCRIPTS.iter().find(|(n, _)| *n == "state.js").unwrap();
+    assert!(state_js.contains("const COLORS = LINE_COLORS;"));
+    assert!(include_str!("../web/app/lines.js").contains("const LINE_COLORS = ["));
+}
+
 #[tokio::test]
 async fn mounts_under_a_prefix_and_the_page_uses_relative_paths() {
     let f = fixture();

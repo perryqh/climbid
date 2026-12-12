@@ -49,16 +49,30 @@ main a:not([class]) { color: var(--accent); }
 .buttons .button { width: 100%; text-align: center; }
 .button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); width: 100%; text-align: center; font-weight: 600; }
 button.link { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; }
+/* An answer uses the whole width: a figure's default 40 px sides would squeeze the photo on a phone. */
+figure:has(> .photo-wrap) { margin: 0; }
 .photo-wrap { position: relative; margin: 16px 0 8px; }
 .photo-wrap img { display: block; width: 100%; height: auto; border-radius: 8px; }
 .photo-wrap svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; }
 .photo-wrap polyline { fill: none; stroke-width: 4; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
 .photo-wrap polyline.halo { stroke: rgba(0,0,0,.55); stroke-width: 7; }
 .photo-wrap polyline.selected { stroke-width: 6; }
-#climbs { padding-left: 0; list-style: none; margin: 0; }
-#climbs li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
-#climbs li.selected { font-weight: 600; }
+.climbs { padding-left: 0; list-style: none; margin: 0; }
+/* One row per climb: its number, name and grade, then Mark sent on the right;
+   a second line under the name for the tag and the Mountain Project link. */
+.climbs li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.climbs li > .swatch { grid-column: 1; grid-row: 1; }
+.climbs li > .climb { grid-column: 2; grid-row: 1; }
+.climbs li > .sent-toggle { grid-column: 3; grid-row: 1 / span 2; }
+.climbs li > .tag, .climbs li > a.mp { grid-column: 2; }
+.climbs li > .tag:empty { display: none; }
+.climbs li.selected { font-weight: 600; background: var(--tint); }
+.photo-wrap > svg.picked polyline:not(.selected) { opacity: .25; }
+.photo-wrap > svg.picked ~ .line-badge:not(.selected) { opacity: .35; }
 .swatch { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+/* A climb's number, on its line's start and beside its name. Dark on the bright line colours. */
+.climbs .swatch, .line-badge { width: 26px; height: 26px; display: grid; place-items: center; color: #111; font: 700 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif; border: 2px solid rgba(0,0,0,.55); }
+.line-badge { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.5); cursor: pointer; }
 .tag { margin-left: auto; color: var(--muted); font-size: 13px; }
 .field { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 14px; padding: 8px 12px 12px; }
 .field legend { color: var(--muted); font-size: 14px; padding: 0 4px; }
@@ -123,8 +137,8 @@ input[type=search] { width: 100%; font: inherit; padding: 10px; border-radius: 8
 .link-made input { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); min-width: 0; width: 100%; }
 .climb { min-width: 0; overflow-wrap: anywhere; }
 .grade { color: var(--muted); }
-a.mp { font-size: 13px; color: var(--accent); white-space: nowrap; flex-basis: 100%; padding-left: 24px; }
-#climbs .tag { margin-left: auto; }
+a.mp { font-size: 13px; color: var(--accent); white-space: nowrap; justify-self: start; padding: 4px 0; }
+.climbs .tag { margin: 0; font-size: 13px; }
 .hint { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 12px; }
 .suggestions { list-style: none; padding: 0; margin: 0 0 12px; }
 .suggestions li { padding: 4px 0; }
@@ -166,6 +180,17 @@ svg.i { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor;
 .hero .button.primary { min-height: 64px; font-size: 19px; font-weight: 700; border-radius: 14px; }
 .hero .button.ghost { background: transparent; color: var(--pine-fg); border: 1.5px solid #5d7468; margin-top: 10px; }
 .hero #fix { margin: 12px 0 0; color: var(--pine-muted); font-size: 14px; }
+/* Once there's an answer the hero shrinks to one row, so the answer is what
+   fills the screen; its buttons still take the next photo. */
+.hero .when-answered { display: none; }
+.hero.compact { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; padding: 10px; border-radius: 16px; }
+.hero.compact > :not(.button), .hero.compact #autoshoot { display: none; }
+.hero.compact .button { margin: 0; }
+.hero.compact .button.primary { min-height: 52px; font-size: 17px; }
+.hero.compact .when-fresh { display: none; }
+.hero.compact .when-answered { display: inline; }
+/* The wall an answer found, as its heading. */
+#status .answer-wall { display: block; font-size: 22px; line-height: 1.25; margin: 4px 0 2px; }
 .rows { display: grid; gap: 10px; margin-top: 12px; }
 .row { display: flex; align-items: center; gap: 14px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; color: var(--fg); text-decoration: none; }
 .row .icon { width: 48px; height: 48px; border-radius: 12px; display: grid; place-items: center; background: var(--tint); color: var(--pine); flex: none; }
@@ -305,7 +330,7 @@ body.vf-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) { .vf-ring .fill { transition: none; } }
 
 /* ---- Sends ---- */
-.sent-toggle { padding: 4px 10px; font-size: 13px; border-radius: 999px; }
+.sent-toggle { min-height: 40px; padding: 6px 14px; font-size: 14px; border-radius: 999px; white-space: nowrap; }
 .sent-toggle[aria-pressed="true"] { background: var(--pine); color: var(--pine-fg); border-color: var(--pine); }
 .sends { list-style: none; padding: 0; margin: 8px 0; }
 .sends li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--line); }
