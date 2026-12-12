@@ -29,8 +29,11 @@ The web app's browser tests use Playwright with headless Chromium and a faked se
 ```sh
 npm install --no-save --no-package-lock playwright
 npx playwright install chromium
-node crates/server/web/tests/desk_save.cjs
+node scripts/browser_tests.cjs                 # every test file, a few at a time
+node scripts/browser_tests.cjs desk_save.cjs   # just one
 ```
+
+`scripts/browser_tests.cjs` runs every `.cjs` file in that folder except the helpers and the two that need the built extraction module, so a new test file runs in CI with no change to the workflow.
 
 CI also runs a few key tests in WebKit (Safari's engine), the ones that load the browser modules and walk the main flows. Any test that launches through `tests/browser.cjs` runs in WebKit the same way:
 

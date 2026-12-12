@@ -119,7 +119,8 @@ async function notesWaitForTheirPhotoAndSurviveAReload(browser) {
   // The next photo isn't held up: the camera button still works and the note stays with the first.
   await page.setInputFiles('#camera', PHOTO);
   await page.waitForFunction((first) => lastPhotoId && lastPhotoId !== first, id);
-  assert.match(await queueText(page), /big roof right of the gully/);
+  // The queue redraws for the new photo; wait for that before reading it.
+  await page.waitForFunction(() => document.getElementById('queue').innerText.includes('big roof right of the gully'));
   const second = await page.evaluate(() => lastPhotoId);
 
   // Kept on the phone: a reload still shows the note under the first photo.
