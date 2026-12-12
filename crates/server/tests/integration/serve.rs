@@ -65,7 +65,7 @@ async fn health_needs_no_key() {
     );
     // Local and test builds aren't stamped.
     assert_eq!(v["commit"], "dev");
-    let text = include_str!("../../../contracts/identify-v1.yaml");
+    let text = include_str!("../../../../contracts/identify-v1.yaml");
     let mut doc: serde_json::Value = serde_norway::from_str(text).unwrap();
     doc["$ref"] = "#/paths/~1v1~1health/get/responses/200/content/application~1json/schema".into();
     let check = jsonschema::draft202012::new(&doc).unwrap();

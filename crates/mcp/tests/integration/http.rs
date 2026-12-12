@@ -3,8 +3,7 @@
 //! (synthetic textures and the test pack). Covers who gets in, what each role
 //! sees and may do, the limits, and what HTTP can't take (paths, big photos).
 
-mod common;
-
+use crate::common::*;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -23,7 +22,6 @@ use climbid_engine_topo::db::Person;
 use climbid_engine_topo::folder::Folder;
 use climbid_engine_topo::pack::testing::*;
 use climbid_engine_topo::store::Store;
-use common::*;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::path::Path;

@@ -2,15 +2,13 @@
 //! pipe, on a data folder laid out as `serve` keeps it. Photos are synthetic
 //! textures and climbs come from the test pack: no real photos or data.
 
-mod common;
-
+use crate::common::*;
 use base64::Engine as _;
 use climbid_engine_mcp::tools::Operator;
 use climbid_engine_mcp::{Config, Opened};
 use climbid_engine_store::suggestions::Suggestions;
 use climbid_engine_topo::pack::testing::*;
 use climbid_engine_topo::store::Store;
-use common::*;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ReadResourceRequestParams};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -719,10 +717,10 @@ async fn resources_serve_the_contract_docs_latest_eval_and_crag_coverage() {
         .unwrap();
     assert_eq!(
         contract,
-        include_str!("../../../contracts/identify-v1.yaml")
+        include_str!("../../../../contracts/identify-v1.yaml")
     );
     let how = read("climbid://docs/how-it-works".into()).await.unwrap();
-    assert_eq!(how, include_str!("../../../docs/how-it-works.md"));
+    assert_eq!(how, include_str!("../../../../docs/how-it-works.md"));
     let eval = read("climbid://eval/latest".into()).await.unwrap();
     assert!(eval.contains("# Identify: false matches"));
     let cov: Value = serde_json::from_str(

@@ -332,7 +332,7 @@ async fn the_join_page_is_public_and_locked_down() {
             .starts_with("text/javascript")
     );
     // The code is read from the fragment and only sent with the sign-in.
-    let js = include_str!("../web/app/join.js");
+    let js = include_str!("../../web/app/join.js");
     assert!(js.contains("location.hash"));
     assert!(js.contains("invite:"));
 }
