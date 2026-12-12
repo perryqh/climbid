@@ -327,10 +327,7 @@ async fn the_people_page_offers_crags_for_crag_admins() {
     let (s, _, html) = send(&app, get("/admin", None)).await;
     assert_eq!(s, StatusCode::OK);
     assert!(html.contains(r#"<datalist id="area-list"></datalist>"#));
-    let (_, _, js) = send(&app, get("/web/admin.js", None)).await;
-    assert!(js.contains(r#"climbid.call("/web/admin/areas")"#));
-    assert!(js.contains("`${path(email)}/crags`"));
-    assert!(js.contains(r#"u.role === "crag_admin""#));
+    // Picking crags on the page: waitlist.cjs.
     // Without a pack (this server has no desk) the list is empty, not an error.
     let perry = signed_in(&app, PERRY).await;
     let (s, _, body) = send(&app, get("/web/admin/areas", Some(&perry))).await;

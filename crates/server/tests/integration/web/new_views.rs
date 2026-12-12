@@ -236,38 +236,15 @@ async fn new_views_count_toward_the_waiting_cap_and_stop_when_the_disk_is_nearly
 }
 
 #[test]
-fn the_new_view_offer_sends_nothing_until_the_climber_ticks_the_box() {
-    let js = REFERENCE_JS;
-    // The only upload is inside Send's handler, after the tick is checked
-    // there, and consent=true is set only in the form that handler sends.
-    assert_eq!(js.matches("climbid.call(").count(), 1);
-    assert_eq!(js.matches("\"/web/suggestions\"").count(), 1);
-    assert_eq!(js.matches("form.append(\"consent\", \"true\")").count(), 1);
-    assert_eq!(js.matches("form.append(\"photo\"").count(), 1);
-    let handler = js.find("send.addEventListener(\"click\"").unwrap();
-    let guard = js.find("if (!tick.checked) return;").unwrap();
-    let call = js.find("climbid.call(").unwrap();
-    assert!(handler < guard && guard < call);
-    // Send starts disabled and every way back unticks the box.
-    assert!(js.contains("send.disabled = true;\n  const cancel"));
-    assert!(js.matches("tick.checked = false;").count() >= 2);
-    // It is offered only for a new view of a wall Identify recognised.
-    assert!(js.contains("resp.status === \"match\" && resp.new_view === true"));
-    // The guesses stay guesses: nothing counts as drawn by the climber.
-    assert!(js.contains("form.append(\"edited\", \"\");"));
-    assert!(js.contains("form.append(\"reason\", \"new_view\");"));
-    // Every page that can show an answer loads it before using it.
+fn every_page_that_shows_an_answer_loads_the_new_view_offer_after_its_helpers() {
+    // What the offer does (nothing sent until the box is ticked, then the
+    // photo with Identify's lines and consent): new_view_offer.cjs.
     for html in [IDENTIFY_HTML, HISTORY_HTML, INDEX_HTML] {
         let store = html.find("/web/store.js").unwrap();
         let lines = html.find("/web/lines.js").expect("loads lines.js");
         let reference = html.find("/web/reference.js").expect("loads reference.js");
         assert!(store < reference && lines < reference);
     }
-    // Identify's lines become editable ones in the shared Rust module, not a JS copy.
-    assert!(js.contains("await climbidLines.answerLines(entry.resp)"));
-    assert!(!js.contains("function refSimplify"));
-    assert!(IDENTIFY_JS.contains("referenceOffer(entry) : null"));
-    assert!(HISTORY_JS.contains("referenceOffer(e) : null"));
 }
 
 #[tokio::test]

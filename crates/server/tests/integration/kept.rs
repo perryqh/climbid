@@ -386,5 +386,6 @@ async fn the_kept_page_and_its_script_are_served() {
     let (s, h, js) = send(&app, get("/web/kept.js", None)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h[header::CONTENT_TYPE], "text/javascript");
-    assert!(js.contains("/web/kept"));
+    // What the page does with them: kept_page.cjs.
+    assert_eq!(js, include_str!("../../web/app/kept.js"));
 }

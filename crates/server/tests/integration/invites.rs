@@ -331,10 +331,8 @@ async fn the_join_page_is_public_and_locked_down() {
             .unwrap()
             .starts_with("text/javascript")
     );
-    // The code is read from the fragment and only sent with the sign-in.
-    let js = include_str!("../../web/app/join.js");
-    assert!(js.contains("location.hash"));
-    assert!(js.contains("invite:"));
+    // The code read from the fragment and sent only with the sign-in:
+    // sign_in_page.cjs.
 }
 
 #[tokio::test]
