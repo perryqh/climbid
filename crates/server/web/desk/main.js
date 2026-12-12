@@ -215,6 +215,10 @@ async function startSuggest() {
   }
   const header = document.querySelector('header strong');
   header.textContent = 'Add or fix lines';
+  // Climbers' words, not the desk's: no "unnamed" or data-source names.
+  $('unnamed-new').textContent = 'Draw a line, name it later';
+  document.querySelector('#local-climb summary').textContent = "A climb that isn't listed";
+  $('local-add').textContent = 'Add this climb';
   const back = document.createElement('a');
   back.className = 'back';
   back.href = '/identify';

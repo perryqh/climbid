@@ -118,6 +118,11 @@ async function run(browser, editor) {
     assert.equal(await page.locator(sel).isVisible(), false, `${sel} is hidden`);
   }
   assert.equal(await page.locator('#save').textContent(), editor ? 'Save' : 'Send for review');
+  // Climbers' words, not the desk's: no "unnamed", no data-source names, no point counts.
+  assert.equal(await page.locator('header strong').textContent(), 'Add or fix lines');
+  assert.equal(await page.locator('#unnamed-new').textContent(), 'Draw a line, name it later');
+  assert.equal(await page.locator('#local-climb summary').textContent(), "A climb that isn't listed");
+  assert.equal(await page.locator('#lines li .count').first().isVisible(), false, 'no point counts');
   // The climb list was asked for this wall, near this photo, with its climbs.
   assert.equal(s.near[0].area, RESP.area_uuid);
   assert.equal(s.near[0].on, 'c-left,c-right');

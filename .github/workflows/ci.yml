@@ -172,6 +172,8 @@ jobs:
           npx playwright install --with-deps chromium webkit
       - name: Desk touch tests
         run: node crates/server/web/tests/desk_touch.cjs
+      - name: Desk look tests (app colours, title, photo thumbnails, touch sizes)
+        run: node crates/server/web/tests/desk_look.cjs
       - name: Desk photo name, delete and restore tests
         run: node crates/server/web/tests/desk_photos.cjs
       - name: Desk line origins and climb finder tests
