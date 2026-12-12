@@ -44,6 +44,14 @@ npx playwright install webkit
 CLIMBID_BROWSER=webkit node crates/server/web/tests/lines_module.cjs
 ```
 
+One test drives the real server instead of a fake one: `crates/server/web/tests/e2e/real_server.cjs` starts the `climbid-engine` binary on synthetic photos and walks sign-in, a desk save, Identify, a report and a Field Mode photo through it. It catches what the faked tests can't, such as a script the server doesn't serve or something the Content-Security-Policy blocks:
+
+```sh
+cargo build -p climbid-engine
+cargo run -p climbid-engine-server --features testing --example e2e_fixture -- /tmp/e2e
+node crates/server/web/tests/e2e/real_server.cjs target/debug/climbid-engine /tmp/e2e
+```
+
 The deploy scripts have shell tests (`deploy/test_*.sh`). CI runs all of the above, plus `cargo deny` and a backup restore drill, on every pull request: see `.github/workflows/ci.yml`.
 
 ## Pull requests

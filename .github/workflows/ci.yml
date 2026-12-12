@@ -171,6 +171,39 @@ jobs:
       - name: Pinned contracts match their sources
         run: bash scripts/check_contracts.sh
 
+  # End to end: the real server binary on synthetic photos (examples/e2e_fixture.rs),
+  # driven by a browser through sign-in, the desk, Identify, Reports and Field
+  # Mode. The browser tests in desk-browser fake the server; this checks the
+  # pages and the server still fit together (routes, scripts, CSP, field names).
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned toolchain
+        run: rustup toolchain install || rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: e2e
+      - name: Build the server and the fixture
+        run: |
+          cargo build --locked -p climbid-engine
+          cargo run --locked -p climbid-engine-server --features testing --example e2e_fixture -- "$RUNNER_TEMP/e2e"
+      - name: Install Playwright, Chromium and WebKit
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63.0
+          for try in 1 2 3; do
+            npx playwright install --with-deps chromium webkit && break
+            [ "$try" = 3 ] && exit 1
+            echo "Playwright install failed; trying again in 20 s"; sleep 20
+          done
+      - name: The real server in Chromium
+        run: node crates/server/web/tests/e2e/real_server.cjs target/debug/climbid-engine "$RUNNER_TEMP/e2e"
+      - name: The real server in WebKit (Safari's engine)
+        env:
+          CLIMBID_BROWSER: webkit
+        run: node crates/server/web/tests/e2e/real_server.cjs target/debug/climbid-engine "$RUNNER_TEMP/e2e"
+
   # The desk in a phone- and tablet-sized headless Chrome: portrait and
   # landscape layout, finger and pen drawing, naming, deleting and restoring
   # photos. The server is faked in the tests.
