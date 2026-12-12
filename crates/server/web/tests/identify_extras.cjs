@@ -321,7 +321,7 @@ async function autoShootTakesThePhotoOnceSteadyOnRock(browser) {
     assert.equal(up.accuracy_m.toString(), '12');
     assert.deepEqual(jpegSize(up.photo), { width: 640, height: 480 });
     await page.waitForSelector('#result:not([hidden])');
-    assert.match(await page.textContent('#status'), /Balanced Rock: 3 climbs/);
+    assert.match(await page.textContent('#status'), /Balanced Rock\s*3 climbs/);
     assert.deepEqual(errors, []);
     await context.close();
   }

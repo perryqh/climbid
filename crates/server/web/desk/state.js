@@ -9,7 +9,7 @@
 
 const $ = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
-const COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#bf5af2', '#ff9f0a'];
+const COLORS = LINE_COLORS; // lines.js, loaded first: the same colours as Identify's answers
 const SNAP = 0.015;        // fraction of the image diagonal
 const HIT_POINT_PX = 10;   // screen pixels
 const HIT_SEGMENT_PX = 7;

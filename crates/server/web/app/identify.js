@@ -216,8 +216,15 @@ function show(item, resp, secs, dark) {
   if (store.notKept === item.id) note += ` Not kept in History: ${CANT_SAVE_PHOTOS}`;
   if (matched) {
     const n = resp.climbs.length;
-    const wall = resp.area_name ? `${resp.area_name}: ` : "";
-    status.textContent = `${wall}${n} climb${n === 1 ? "" : "s"}${secs ? ` · ${secs} s` : ""}. Tap one to highlight it.${when}${note}`;
+    const rest = `${n} climb${n === 1 ? "" : "s"}${secs ? ` · ${secs} s` : ""}. Tap one to pick it out.${when}${note}`;
+    if (resp.area_name) {
+      const wall = document.createElement("strong");
+      wall.className = "answer-wall";
+      wall.textContent = resp.area_name;
+      status.replaceChildren(wall, rest);
+    } else {
+      status.textContent = rest;
+    }
   } else {
     status.textContent = (MESSAGES[resp.status] || resp.status) + when + note;
     const text = dark ? "The photo is very dark. Try again with more light on the wall, or face away from the sun." : RETAKE[resp.retake];
@@ -253,6 +260,20 @@ function show(item, resp, secs, dark) {
   // No wall found: offer to keep the photo, so an admin can add the wall.
   const keep = keepOffer(entry);
   if (keep) slot.prepend(keep);
+  bringAnswerIntoView();
+}
+
+/**
+ * Lets the answer fill the screen: on Home the hero shrinks to one row of
+ * buttons (Take another, Library), and the page scrolls to it, so the wall and
+ * its lines are what the climber sees first.
+ */
+function bringAnswerIntoView() {
+  const hero = document.querySelector(".hero");
+  if (hero) hero.classList.add("compact");
+  const top = hero || document.getElementById("status");
+  const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  top.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" });
 }
 
 /**

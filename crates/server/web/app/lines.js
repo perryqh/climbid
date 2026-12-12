@@ -17,6 +17,14 @@
 // Mode to read a library photo's EXIF (issue 185).
 "use strict";
 
+/**
+ * Route-line colours, the one palette every page draws lines with: Identify,
+ * History, Reports, the share image, the desk and /suggest/. Bright, so they
+ * stand out on rock, with a dark halo under each line. A climb keeps its colour
+ * from an answer to "Fix or add lines" because both number climbs the same way.
+ */
+const LINE_COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f472b6", "#facc15", "#818cf8", "#34d399", "#fb7185"];
+
 const climbidLines = (() => {
   // Beside this script: /web/ for the app's pages and /suggest/, and wherever
   // the desk is mounted for the desk, which serves its own copy.

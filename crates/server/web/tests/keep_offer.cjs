@@ -30,6 +30,7 @@ const FILES = {
   '/web/app.css': ['app.css', 'text/css'],
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/store.js': ['store.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
   '/web/reference.js': ['reference.js', 'text/javascript'],
   '/web/sensors.js': ['sensors.js', 'text/javascript'],
   '/web/pretend.js': ['pretend.js', 'text/javascript'],

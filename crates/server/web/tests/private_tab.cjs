@@ -119,7 +119,7 @@ async function anAnswerHistoryCantKeepSaysSo(browser) {
   await tab.setInputFiles('#camera', await photo(tab));
   await tab.waitForSelector('#result:not([hidden])');
   const text = await status(tab);
-  assert.match(text, /Balanced Rock: 1 climb/);
+  assert.match(text, /Balanced Rock\s*1 climb/);
   assert.match(text, /Not kept in History:/);
   assert.match(text, SAYS);
   assert.equal(await tab.evaluate(async () => (await store.all('history')).length), 0);

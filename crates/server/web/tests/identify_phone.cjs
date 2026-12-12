@@ -37,6 +37,7 @@ const FILES = {
   '/web/app.css': ['app.css', 'text/css'],
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/store.js': ['store.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
   '/web/reference.js': ['reference.js', 'text/javascript'],
   '/web/share.js': ['share.js', 'text/javascript'],
   '/web/autoshoot.js': ['autoshoot.js', 'text/javascript'],
@@ -223,7 +224,7 @@ async function theStatusSaysFeaturesWereRead(browser) {
   await page.waitForFunction(() => /features, read on your phone in \d+\.\d s/.test(document.getElementById('status').textContent));
   while (s.uploads.length === 0) await page.waitForTimeout(20);
   await page.waitForSelector('#result:not([hidden])');
-  assert.match(await page.textContent('#status'), /Balanced Rock: 1 climb/);
+  assert.match(await page.textContent('#status'), /Balanced Rock\s*1 climb/);
   // The answer is drawn on the photo, which never left the phone.
   assert.ok(await page.getAttribute('#shot', 'src'));
   assert.deepEqual(errors, []);

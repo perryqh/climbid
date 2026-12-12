@@ -288,7 +288,7 @@ const waitingQueue = {
 
 // ---- Showing an answer: the photo with its lines, and the climbs under it ----
 
-const LINE_COLORS = ["#f97316", "#22d3ee", "#a3e635", "#f472b6", "#facc15", "#818cf8", "#34d399", "#fb7185"];
+// LINE_COLORS: lines.js, which every page that draws an answer loads.
 
 function svgEl(name, attrs) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -316,16 +316,32 @@ function mountainProjectLink(c, areaName) {
   return a;
 }
 
-/** Draws `resp`'s lines on `svg` and lists its climbs in `list`. */
+/**
+ * Draws `resp`'s lines on `svg` and lists its climbs in `list`. Each climb has a
+ * number, on a badge at the start of its line and beside its name, so the photo
+ * and the list match without telling colours apart. Tapping a climb (or its
+ * line) picks it and dims the others; tapping it again shows them all.
+ */
 function drawAnswer(resp, svg, list) {
   svg.replaceChildren();
   list.replaceChildren();
+  const wrap = svg.parentElement;
+  wrap.querySelectorAll(".line-badge").forEach((b) => b.remove());
+  svg.classList.remove("picked");
+  const rows = [];
+  const unpick = () => {
+    svg.classList.remove("picked");
+    for (const r of rows) r.parts.forEach((el) => el.classList.remove("selected"));
+  };
   resp.climbs.forEach((c, i) => {
     const color = LINE_COLORS[i % LINE_COLORS.length];
+    const n = String(i + 1);
     const li = document.createElement("li");
     const sw = document.createElement("span");
     sw.className = "swatch";
     sw.style.background = color;
+    sw.textContent = n;
+    sw.setAttribute("aria-hidden", "true");
     const text = document.createElement("span");
     text.className = "climb";
     const name = document.createElement("span");
@@ -342,21 +358,36 @@ function drawAnswer(resp, svg, list) {
     tag.textContent = c.tier === "legend_only" ? "on this wall" : c.tier === "dashed" ? "approximate line" : "";
     li.append(sw, text, tag, mountainProjectLink(c, resp.area_name));
     list.append(li);
+    const row = { parts: [li] };
+    rows.push(row);
+    const select = () => {
+      const again = li.classList.contains("selected");
+      unpick();
+      if (again) return;
+      svg.classList.add("picked");
+      row.parts.forEach((el) => el.classList.add("selected"));
+      if (row.halo) svg.append(row.halo, row.line); // on top
+    };
+    li.addEventListener("click", select);
     if (!c.line) return;
     const pts = c.line.points.map(([x, y]) => `${x},${y}`).join(" ");
     const dash = c.tier === "dashed" ? { "stroke-dasharray": "8 6" } : {};
-    const halo = svgEl("polyline", { points: pts, class: "halo" });
-    const line = svgEl("polyline", { points: pts, stroke: color, ...dash });
-    svg.append(halo, line);
-    const select = () => {
-      list.querySelectorAll("li").forEach((x) => x.classList.remove("selected"));
-      svg.querySelectorAll("polyline").forEach((x) => x.classList.remove("selected"));
-      li.classList.add("selected");
-      line.classList.add("selected");
-      svg.append(halo, line); // on top
-    };
-    li.addEventListener("click", select);
-    line.addEventListener("click", select);
+    row.halo = svgEl("polyline", { points: pts, class: "halo" });
+    row.line = svgEl("polyline", { points: pts, stroke: color, ...dash });
+    svg.append(row.halo, row.line);
+    // The badge sits where the climb starts (its first point), kept inside the photo.
+    const [x, y] = c.line.points[0];
+    const badge = document.createElement("span");
+    badge.className = "line-badge";
+    badge.textContent = n;
+    badge.style.background = color;
+    badge.style.left = `${Math.min(Math.max(x, 0.04), 0.96) * 100}%`;
+    badge.style.top = `${Math.min(Math.max(y, 0.04), 0.96) * 100}%`;
+    badge.setAttribute("aria-hidden", "true");
+    wrap.append(badge);
+    row.parts.push(row.halo, row.line, badge);
+    row.line.addEventListener("click", select);
+    badge.addEventListener("click", select);
   });
 }
 

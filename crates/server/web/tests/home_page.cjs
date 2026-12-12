@@ -29,6 +29,7 @@ const FILES = {
   '/web/app.css': ['app.css', 'text/css'],
   '/web/common.js': ['common.js', 'text/javascript'],
   '/web/store.js': ['store.js', 'text/javascript'],
+  '/web/lines.js': ['lines.js', 'text/javascript'],
   '/web/reference.js': ['reference.js', 'text/javascript'],
   '/web/share.js': ['share.js', 'text/javascript'],
   '/web/autoshoot.js': ['autoshoot.js', 'text/javascript'],
@@ -191,15 +192,59 @@ async function identifyFromTheHomePage(browser) {
   await page.setInputFiles('#library', await jpeg(page));
   await page.waitForSelector('#result:not([hidden])');
   assert.equal(s.identifies, 1);
-  assert.match(await page.textContent('#status'), /^Balanced Rock: 2 climbs/);
+  assert.equal(await page.textContent('#status .answer-wall'), 'Balanced Rock');
+  assert.match(await page.textContent('#status'), /^Balanced Rock\s*2 climbs/);
   assert.deepEqual(await page.locator('#climbs li .climb').allTextContents(), ['Easy Street 5.6', 'Hard Times 5.11a']);
   assert.equal(await page.locator('#lines polyline:not(.halo)').count(), 2);
   assert.equal(new URL(page.url()).pathname, '/app', 'the answer shows on the home page');
+  await answerFillsTheScreen(page);
   // The answer went to History, and the History line counts it on the next visit.
   await page.reload();
   await page.waitForFunction(() => /1 wall identified/.test(document.getElementById('history-sub').textContent));
   assert.deepEqual(errors, []);
   await context.close();
+}
+
+/**
+ * After an answer: the hero is one row (Take another, Library), the page has
+ * scrolled to it, and each climb has a number on its line's start and beside its
+ * name, in the line's colour. Picking a climb dims the others; picking it again
+ * shows them all.
+ */
+async function answerFillsTheScreen(page) {
+  assert.equal(await page.evaluate(() => document.querySelector('.hero').classList.contains('compact')), true);
+  assert.equal(await visible(page, '.hero h1'), false, 'the hero\'s title goes');
+  assert.equal(await visible(page, '#fix'), false);
+  assert.equal((await page.innerText('.hero label[for=camera]')).trim(), 'Take another');
+  assert.equal((await page.innerText('.hero label[for=library]')).trim(), 'Library');
+  const hero = await page.locator('.hero').boundingBox();
+  assert.ok(hero.height < 90, `the hero is one row (${hero.height} px)`);
+  await page.waitForFunction(() => Math.abs(document.querySelector('.hero').getBoundingClientRect().top) < 2);
+  const photo = await page.locator('#result .photo-wrap').boundingBox();
+  assert.ok(photo.y < 260, `the photo starts near the top of the screen (${photo.y} px)`);
+
+  const badges = await page.$$eval('.photo-wrap .line-badge', (bs) => bs.map((b) => ({
+    n: b.textContent, left: b.style.left, top: b.style.top, bg: getComputedStyle(b).backgroundColor,
+  })));
+  assert.deepEqual(badges.map((b) => [b.n, b.left, b.top]), [['1', '20%', '90%'], ['2', '60%', '90%']], 'at each line\'s start');
+  const numbers = await page.$$eval('#climbs li .swatch', (ss) => ss.map((x) => [x.textContent, getComputedStyle(x).backgroundColor]));
+  assert.deepEqual(numbers.map((x) => x[0]), ['1', '2']);
+  assert.deepEqual(numbers.map((x) => x[1]), badges.map((b) => b.bg), 'badge and list number share the line\'s colour');
+  const strokes = await page.$$eval('#lines polyline:not(.halo)', (ls) => ls.map((l) => l.getAttribute('stroke')));
+  assert.deepEqual(strokes, ['#f97316', '#22d3ee'], 'the shared palette (lines.js)');
+
+  // Climb 1's line and badge, then climb 2's (a picked line is moved on top, so go by colour).
+  const opacity = () => page.evaluate(() => ['#f97316', '#22d3ee'].flatMap((c, i) => [
+    document.querySelector(`#lines polyline[stroke="${c}"]`), document.querySelectorAll('.photo-wrap .line-badge')[i],
+  ]).map((e) => getComputedStyle(e).opacity));
+  await page.locator('#climbs li').nth(1).click();
+  assert.deepEqual(await opacity(), ['0.25', '0.35', '1', '1'], 'Hard Times picked, Easy Street dimmed');
+  assert.equal(await page.locator('#climbs li.selected .climb').textContent(), 'Hard Times 5.11a');
+  await page.locator('.photo-wrap .line-badge').nth(0).click();
+  assert.deepEqual(await opacity(), ['1', '1', '0.25', '0.35'], 'tapping a badge picks its climb');
+  await page.locator('.photo-wrap .line-badge').nth(0).click();
+  assert.deepEqual(await opacity(), ['1', '1', '1', '1'], 'tapping it again shows them all');
+  assert.equal(await page.locator('#climbs li.selected').count(), 0);
 }
 
 async function identifyPageStillWorks(browser) {
