@@ -162,7 +162,23 @@ async function fieldModeAddsAPhotoToTheDesk(browser, server) {
   const { context, page, errors } = await signedIn(browser, server, PERRY);
   await page.goto(`${server.origin}/capture`);
   await page.setInputFiles('#library', path.join(DATA, 'capture.jpg'));
-  await page.waitForFunction(() => document.getElementById('queue').innerText.includes('Saved'), null, { timeout: 60000 });
+  // The phone's own photo check may question a synthetic photo (it did in
+  // WebKit): keep it, as a person would, and say so in the log.
+  const state = () => page.evaluate(() => ({
+    status: document.getElementById('status').innerText,
+    queue: document.getElementById('queue').innerText,
+    warning: document.getElementById('photo-warning').hidden ? '' : document.getElementById('photo-warning-text').innerText,
+  }));
+  const waitFor = (test, what) => page.waitForFunction(test, null, { timeout: 60000 })
+    .catch(async (e) => { throw new Error(`${what}: ${e.message}\npage: ${JSON.stringify(await state())}`); });
+  await waitFor(() => document.getElementById('queue').innerText.includes('Saved')
+    || !document.getElementById('photo-warning').hidden, 'the photo was neither saved nor questioned');
+  const questioned = (await state()).warning;
+  if (questioned) {
+    console.log(`# the photo check said: ${questioned}; keeping it`);
+    await page.click('#photo-keep');
+    await waitFor(() => document.getElementById('queue').innerText.includes('Saved'), 'kept, but never saved');
+  }
   const listed = await page.evaluate(async () => (await (await fetch('/desk/api/photos')).json()));
   const ids = (listed.photos || listed).map((p) => p.id);
   assert.ok(ids.some((id) => id.startsWith('web_')), `the desk lists ${JSON.stringify(ids)}`);
