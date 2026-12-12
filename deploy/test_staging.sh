@@ -135,7 +135,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$url" in
-  */v1/health) [ -e "$A/down" ] && exit 7; grep -q broken "$A/bin" && exit 7; exit 0 ;;
+  */v1/health) [ -e "$A/down" ] && exit 7; grep -q "^# broken" "$A/bin" && exit 7; exit 0 ;;
   https://release.test/*) f="$A/release/${url#https://release.test/}"; [ -f "$f" ] || exit 22
     if [ -n "$out" ]; then cp "$f" "$out"; else cat "$f"; fi ;;
   *) exit 6 ;;
@@ -145,14 +145,34 @@ STUB
 cat > "$A/stub/systemctl" <<'STUB'
 #!/bin/sh
 echo "$@" >> "$A/systemctl.log"
-[ "$1" = start ] && grep -q broken "$A/bin" && echo "db migrated" > "$A/srv/climbid.db"
+[ "$1" = start ] && grep -q "^# broken" "$A/bin" && echo "db migrated" > "$A/srv/climbid.db"
 exit 0
 STUB
 printf '#!/bin/sh\nexit 0\n' > "$A/stub/journalctl"
+# runuser -u USER -- CMD...: record the user, run CMD as us.
+cat > "$A/stub/runuser" <<'STUB'
+#!/bin/sh
+echo "$2" >> "$A/runuser.log"
+shift 3
+exec "$@"
+STUB
 chmod +x "$A"/stub/*
-# A build is a script whose backup-db copies the database, plus its name.
+# A build is a script, plus its name: backup-db copies the database, serve
+# (the private check run) waits to be stopped, and identify-check passes
+# unless the build "misidentifies". A broken build migrates the database.
 build() {
-  printf '#!/bin/sh\n# %s\n[ "$1" = backup-db ] && cp "$2" "$3"\nexit 0\n' "$1" > "$R/climbid-engine-x86_64-linux"
+  cat > "$R/climbid-engine-x86_64-linux" <<BUILD
+#!/bin/sh
+# $1
+case "\$1" in
+  backup-db) cp "\$2" "\$3" ;;
+  serve) echo "\$*" >> "\$A/serve.log"; echo "key=\$CLIMBID_ENGINE_API_KEYS" >> "\$A/serve.log"
+    grep -q "^# broken" "\$0" && echo "db migrated" > "\$A/srv/climbid.db"
+    exec sleep 30 ;;
+  identify-check) echo "\$*" >> "\$A/check.log"; grep -q "^# misidentifies" "\$0" && exit 1 ;;
+esac
+exit 0
+BUILD
   chmod +x "$R/climbid-engine-x86_64-linux"
   (cd "$R" && sha256sum climbid-engine-x86_64-linux > climbid-engine-x86_64-linux.sha256)
 }
@@ -171,6 +191,15 @@ auto >/dev/null || fail "update with nothing new failed"
 build v2
 auto >/dev/null || fail "a new build wasn't installed"
 grep -q v2 "$A/bin" || fail "still on the old build"
+grep -q -- "--port 8092" "$A/serve.log" || fail "the check run wasn't on the private port: $(cat "$A/serve.log")"
+grep -q -- "--staging" "$A/serve.log" || fail "the check run isn't a staging server"
+grep -q '^key=.' "$A/serve.log" || fail "the check run had no API key"
+[ "$(cat "$A/runuser.log")" = climbid-staging ] || fail "the check run wasn't the service's user: $(cat "$A/runuser.log")"
+grep -q -- "--url http://127.0.0.1:8092" "$A/check.log" || fail "identify-check didn't ask the check run: $(cat "$A/check.log")"
+grep -q -- "--photos $A/srv/photos" "$A/check.log" || fail "identify-check didn't use staging's photos"
+key=$(grep -o -- '--api-key-file [^ ]*' "$A/check.log" | cut -d' ' -f2)
+[ -e "$key" ] && fail "the throwaway key outlived the run"
+pgrep -f "sleep 30" >/dev/null && pgrep -af "sleep 30" | grep -q "$A" && fail "the check run was left running"
 [ "$(cat "$A/systemctl.log")" = "$(printf 'stop climbid-staging\nstart climbid-staging')" ] || fail "not stopped then started: $(cat "$A/systemctl.log")"
 [ "$(cat "$A/state/climbid.db")" = "db v1" ] || fail "database not snapshotted before the new build"
 
@@ -185,6 +214,18 @@ auto >/dev/null 2>&1 || fail "a skipped build should be a quiet no-op"
 build v4
 auto >/dev/null || fail "the build after a broken one wasn't installed"
 grep -q v4 "$A/bin" || fail "not on the newest build"
+
+echo "-- a build that misidentifies staging's photos is rolled back before staging serves it"
+build misidentifies-v6
+: > "$A/systemctl.log"; echo "db v4" > "$A/srv/climbid.db"
+if auto >/dev/null 2>&1; then fail "a build that misidentified passed"; fi
+grep -q v4 "$A/bin" || fail "the previous build wasn't put back after a miss"
+[ "$(cat "$A/srv/climbid.db")" = "db v4" ] || fail "database not put back after a miss"
+[ "$(head -n1 "$A/systemctl.log")" = "stop climbid-staging" ] || fail "not stopped first"
+[ "$(grep -c '^start' "$A/systemctl.log")" = 1 ] || fail "the missing build was started for everyone: $(cat "$A/systemctl.log")"
+: > "$A/systemctl.log"
+auto >/dev/null 2>&1 || fail "a build that missed should be skipped quietly"
+[ -s "$A/systemctl.log" ] && fail "retried a build that missed"
 
 echo "-- a release that can't be reached or doesn't match changes nothing"
 rm "$R/climbid-engine-x86_64-linux.sha256"

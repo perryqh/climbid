@@ -58,6 +58,10 @@ pub enum Command {
         #[command(subcommand)]
         action: ReferencesAction,
     },
+    /// Send a few of the server's own photos to a running server's identify API
+    /// and check the answers: each reference photo must match its own wall.
+    /// Staging runs it on each new build. Exit code 1 when one doesn't.
+    IdentifyCheck(IdentifyCheckArgs),
     /// Serve the desk annotation tool for a folder of photos.
     Desk(DeskArgs),
     /// The operator's MCP server over stdio, for an AI agent such as Claude
@@ -381,4 +385,30 @@ impl From<Rollout> for climbid_engine_server::serve::Rollout {
             Rollout::Everyone => Self::Everyone,
         }
     }
+}
+
+#[derive(Args)]
+pub struct IdentifyCheckArgs {
+    /// The running server, e.g. `http://127.0.0.1:8091`.
+    #[arg(long)]
+    pub url: String,
+    /// The server's database. Read from a snapshot, so safe while it runs.
+    #[arg(long)]
+    pub db: PathBuf,
+    /// The server's reference photo folder (its --photos).
+    #[arg(long)]
+    pub photos: PathBuf,
+    /// The server's capture folder (its --captures), whose photos can be references too.
+    #[arg(long)]
+    pub captures: Option<PathBuf>,
+    /// A file whose first line is one of the server's API keys (identify needs
+    /// a key or a session for a photo).
+    #[arg(long)]
+    pub api_key_file: PathBuf,
+    /// Reference photos to try, one per wall first.
+    #[arg(long, default_value_t = 5)]
+    pub references: usize,
+    /// Gold test photos to try (reported, not a gate).
+    #[arg(long, default_value_t = 5)]
+    pub gold: usize,
 }

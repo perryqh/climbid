@@ -20,8 +20,15 @@ whenever you want a clean start.
 
 Staging follows main on its own: `climbid-staging-update.timer` checks the
 public `server-latest` release every 5 minutes and installs a new build, with
-the same database snapshot and rollback as the Droplet's deploy. A build that
-fails its health check is put back and skipped until main makes another. See
+the same database snapshot and rollback as the Droplet's deploy. Before staging
+serves a new build, the build runs once on a private port (8092) over staging's
+data, and `climbid-engine identify-check` sends it up to 5 of staging's own
+reference photos (one per wall) and up to 5 gold-set photos. Each reference
+photo must come back as its own wall with one of its climbs; gold photos are
+only reported. The photos never leave the box, and that run's API key is
+thrown away afterwards. A build that fails its health check or misses a
+reference photo is put back and skipped until main makes another, so it never
+reaches production either. See
 what it did with `sudo journalctl -u climbid-staging-update`.
 
 Production waits for it: after publishing a build, the server workflow waits
