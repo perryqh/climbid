@@ -15,6 +15,7 @@ const { chromium } = require('playwright');
 const APP = path.join(__dirname, '..', 'app');
 const ORIGIN = 'http://climbid.test';
 const PHONE = { width: 390, height: 844 };
+const LAPTOP = { width: 1366, height: 900 };
 
 const FILES = {
   '/app': ['index.html', 'text/html'],
@@ -115,8 +116,8 @@ function health() {
   };
 }
 
-async function open(browser, url, { me = REGULAR, cov = null, hl = null, status = 200 } = {}) {
-  const page = await browser.newPage({ viewport: PHONE });
+async function open(browser, url, { me = REGULAR, cov = null, hl = null, status = 200, viewport = PHONE } = {}) {
+  const page = await browser.newPage({ viewport });
   const s = { urls: [] };
   page.s = s;
   await page.route(`${ORIGIN}/**`, (route) => {
@@ -148,9 +149,9 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(process.env.SCREENSHOTS, `${name}.png`), fullPage: true });
 }
 
-async function noSidewaysScroll(page) {
+async function noSidewaysScroll(page, viewport = PHONE) {
   const w = await page.evaluate(() => document.documentElement.scrollWidth);
-  assert.ok(w <= PHONE.width, `the page scrolls sideways: ${w}px wide`);
+  assert.ok(w <= viewport.width, `the page scrolls sideways: ${w}px wide`);
 }
 
 const tests = {
@@ -317,6 +318,42 @@ const tests = {
       coverageLink({ lat: 43.4136123, lng: -89.7124456 }).textContent,
     ]);
     assert.deepEqual(hrefs, ['/coverage#near=43.41361,-89.71245', '/coverage', 'See where Identify works']);
+    await page.close();
+  },
+
+  async onALaptopTheWallsUseTwoColumns(browser) {
+    const page = await open(browser, '/coverage', { me: CRAG, viewport: LAPTOP });
+    await page.waitForSelector('.walls .wall');
+    const look = await page.evaluate(() => {
+      const main = document.querySelector('main').getBoundingClientRect();
+      const lede = document.querySelector('.lede').getBoundingClientRect();
+      const cols = (sel) => new Set([...document.querySelectorAll(sel)].map((e) => Math.round(e.getBoundingClientRect().left))).size;
+      return { main: main.width, lede: lede.width, walls: cols('.walls .wall'), wallsCols: getComputedStyle(document.querySelector('.walls')).gridTemplateColumns.split(' ').length };
+    });
+    assert.ok(look.main > 1000, `main is ${look.main}px wide`);
+    assert.ok(look.lede <= 720, 'prose stays a readable width');
+    assert.equal(look.wallsCols, 2, 'walls in two columns');
+    assert.ok(look.walls >= 2, 'walls sit side by side');
+    await noSidewaysScroll(page, LAPTOP);
+    await shot(page, 'coverage-laptop');
+    await page.close();
+  },
+
+  async onALaptopHealthPutsSectionsSideBySide(browser) {
+    const page = await open(browser, '/health', { me: SUPER, viewport: LAPTOP });
+    await page.waitForSelector('#windows tbody tr');
+    const lefts = await page.$$eval('main > section:not([hidden])', (ss) => ss.slice(0, 2).map((s) => Math.round(s.getBoundingClientRect().left)));
+    assert.ok(lefts[1] > lefts[0] + 300, `Identify and Matching time side by side: ${lefts}`);
+    await noSidewaysScroll(page, LAPTOP);
+    await shot(page, 'health-laptop');
+    await page.close();
+  },
+
+  async onAPhoneHealthStaysOneColumn(browser) {
+    const page = await open(browser, '/health', { me: SUPER });
+    await page.waitForSelector('#windows tbody tr');
+    const lefts = await page.$$eval('main > section:not([hidden])', (ss) => ss.map((s) => Math.round(s.getBoundingClientRect().left)));
+    assert.equal(new Set(lefts).size, 1, 'one column');
     await page.close();
   },
 
