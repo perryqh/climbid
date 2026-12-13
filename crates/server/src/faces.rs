@@ -72,7 +72,7 @@ pub struct FacesOut {
 }
 
 fn drawn(l: &Line) -> bool {
-    l.points.len() >= 2
+    l.is_drawn()
 }
 
 /// How face `f` looks on the desk for someone who can edit `crags`. None when

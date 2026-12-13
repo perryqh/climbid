@@ -68,7 +68,7 @@ impl State {
                 gold_lines: 0,
                 not_gold_lines: 0,
             });
-            let drawn: Vec<_> = sc.lines.iter().filter(|l| l.points.len() >= 2).collect();
+            let drawn: Vec<_> = sc.lines.iter().filter(|l| l.is_drawn()).collect();
             match sc.photo.role {
                 climbid_engine_topo::format::Role::Reference => {
                     if !drawn.is_empty() {

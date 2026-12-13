@@ -163,7 +163,7 @@ function methodsHeader(id, body) {
   const m = lineMethods.get(id);
   if (!m) return {};
   const out = {};
-  for (const l of body.lines) if (l.points.length >= 2 && m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
+  for (const l of body.lines) if (isDrawnLine(l) && m.has(l.climb_uuid)) out[l.climb_uuid] = m.get(l.climb_uuid);
   return Object.keys(out).length ? { 'x-line-methods': JSON.stringify(out) } : {};
 }
 

@@ -282,12 +282,12 @@ pub(super) async fn put_annotation(
             let removed: Vec<String> = before
                 .iter()
                 .flat_map(|b| b.lines.iter())
-                .filter(|l| l.points.len() >= 2)
+                .filter(|l| l.is_drawn())
                 .filter(|l| {
                     !sidecar
                         .lines
                         .iter()
-                        .any(|n| n.climb_uuid == l.climb_uuid && n.points.len() >= 2)
+                        .any(|n| n.climb_uuid == l.climb_uuid && n.is_drawn())
                 })
                 .map(|l| l.climb_uuid.clone())
                 .collect();
@@ -361,7 +361,7 @@ fn changed_climbs(before: Option<&Sidecar>, after: &Sidecar) -> Vec<String> {
     after
         .lines
         .iter()
-        .filter(|l| l.points.len() >= 2)
+        .filter(|l| l.is_drawn())
         .filter(|l| {
             !before.is_some_and(|b| {
                 b.lines.iter().any(|o| {
@@ -413,6 +413,15 @@ impl State {
         };
         if let Some((tag, _)) = &inferred {
             sidecar.photo.area_uuid = Some(tag.uuid.clone());
+        }
+        // A photo of a boulder is matched before any problem on it is marked.
+        // Without a pack, what the photo was last saved as stands.
+        if let Some(pack) = pack.as_deref() {
+            sidecar.photo.boulder = sidecar
+                .photo
+                .area_uuid
+                .as_deref()
+                .is_some_and(|a| pack.is_boulder_area(a));
         }
         self.store
             .put_sidecar(id, &sidecar.to_json_pretty(), self.keep_history)

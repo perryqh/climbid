@@ -31,6 +31,11 @@ pub struct IdentifyResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area_name: Option<String>,
     pub climbs: Vec<ClimbOut>,
+    /// On a match with a boulder, its other problems: the ones `climbs` doesn't
+    /// mark, left to right, for "Also on this boulder" (contract 2.5). Left out
+    /// when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also_on_boulder: Vec<ProblemOut>,
     pub suggestions: Vec<SuggestionOut>,
     /// When nothing matched, what to change in the next photo (contract 1.2).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,8 +54,20 @@ pub struct IdentifyResponse {
     pub keep_later_days: Option<u64>,
 }
 
+/// A boulder problem the answer names but doesn't mark (contract 2.5).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProblemOut {
+    pub climb_uuid: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mountain_project_url: Option<String>,
+}
+
 /// Fills in what the pack knows: the wall's name, each climb's grade and
-/// Mountain Project page, and the names of "not sure" walls.
+/// Mountain Project page, a boulder's unmarked problems, and the names of
+/// "not sure" walls.
 pub fn enrich(resp: &mut IdentifyResponse, pack: &Pack) {
     let area_name = |uuid: &str| pack.areas.get(uuid).map(|a| a.name.clone());
     resp.area_name = resp.area_uuid.as_deref().and_then(area_name);
@@ -58,6 +75,20 @@ pub fn enrich(resp: &mut IdentifyResponse, pack: &Pack) {
         c.grade = pack.climbs.get(&c.climb_uuid).and_then(|p| p.grade.clone());
         c.mountain_project_url = pack.climb_url(&c.climb_uuid);
     }
+    resp.also_on_boulder = match resp.area_uuid.as_deref() {
+        Some(area) if resp.status == "match" && pack.is_boulder_area(area) => pack
+            .climbs_in(area)
+            .into_iter()
+            .filter(|p| p.boulder && !resp.climbs.iter().any(|c| c.climb_uuid == p.uuid))
+            .map(|p| ProblemOut {
+                climb_uuid: p.uuid.clone(),
+                name: p.name.clone(),
+                grade: p.grade.clone(),
+                mountain_project_url: pack.climb_url(&p.uuid),
+            })
+            .collect(),
+        _ => vec![],
+    };
     for s in &mut resp.suggestions {
         s.name = area_name(&s.area_uuid);
     }
@@ -244,6 +275,7 @@ pub(super) fn run(
         area_uuid,
         area_name: None,
         climbs,
+        also_on_boulder: vec![],
         suggestions,
         retake,
         new_view,
@@ -431,7 +463,7 @@ mod tests {
         let doc: serde_json::Value = serde_norway::from_str(text).unwrap();
         let examples = &doc["paths"]["/v1/identify"]["post"]["responses"]["200"]["content"]["application/json"]
             ["examples"];
-        for name in ["match", "no_match", "not_sure"] {
+        for name in ["match", "boulder_match", "no_match", "not_sure"] {
             assert_fits("IdentifyResponse", &examples[name]["value"]);
         }
     }
@@ -477,6 +509,7 @@ mod tests {
             area_uuid: s.area_uuid,
             area_name: None,
             climbs: s.climbs,
+            also_on_boulder: vec![],
             suggestions: s.suggestions,
             retake: None,
             new_view: false,
@@ -541,6 +574,7 @@ mod tests {
                 area_uuid: s.area_uuid,
                 area_name: None,
                 climbs: s.climbs,
+                also_on_boulder: vec![],
                 suggestions: s.suggestions,
                 retake: None,
                 new_view: s.new_view,
@@ -572,6 +606,7 @@ mod tests {
             line: None,
             grade: None,
             mountain_project_url: None,
+            sit_start: false,
         };
         let mut resp = IdentifyResponse {
             request_id: "r".into(),
@@ -587,6 +622,7 @@ mod tests {
                 climb(THE_FLATIRON),
                 climb("local:new"),
             ],
+            also_on_boulder: vec![],
             suggestions: vec![],
             retake: None,
             new_view: false,
@@ -631,6 +667,72 @@ mod tests {
                 {"area_uuid": "not-in-the-pack"}
             ])
         );
+    }
+
+    #[test]
+    fn a_boulder_match_lists_the_problems_it_does_not_mark() {
+        use climbid_engine_topo::pack::testing::*;
+        let mut pack = Pack::from_connection(&with_boulder()).unwrap();
+        pack.mountain_project
+            .insert(EGG_STAND.into(), "120000001".into());
+        let marked = ClimbOut {
+            climb_uuid: EGG_SIT.into(),
+            name: "Egg Sit".into(),
+            tier: "solid",
+            line: None,
+            grade: None,
+            mountain_project_url: None,
+            sit_start: true,
+        };
+        let mut resp = IdentifyResponse {
+            request_id: "r".into(),
+            status: "match",
+            image: ImageSize {
+                width: 3,
+                height: 4,
+            },
+            area_uuid: Some(EGG.into()),
+            area_name: None,
+            climbs: vec![marked],
+            also_on_boulder: vec![],
+            suggestions: vec![],
+            retake: None,
+            new_view: false,
+            photo_kept: false,
+            keep_later_days: None,
+        };
+        enrich(&mut resp, &pack);
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_fits("IdentifyResponse", &v);
+        assert_eq!(v["area_name"], "The Egg");
+        assert_eq!(v["climbs"][0]["sit_start"], true);
+        assert_eq!(
+            v["also_on_boulder"],
+            serde_json::json!([{
+                "climb_uuid": EGG_STAND, "name": "Egg Stand", "grade": "V1",
+                "mountain_project_url": "https://www.mountainproject.com/route/120000001"
+            }])
+        );
+
+        // Nothing marked yet: every problem is listed, left to right.
+        resp.climbs.clear();
+        enrich(&mut resp, &pack);
+        let names: Vec<&str> = resp
+            .also_on_boulder
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["Egg Stand", "Egg Sit"]);
+
+        // A wall of routes, or no match, lists none.
+        resp.area_uuid = Some(FLATIRON.into());
+        enrich(&mut resp, &pack);
+        assert_eq!(resp.also_on_boulder.len(), 0);
+        resp.area_uuid = Some(EGG.into());
+        resp.status = "no_match";
+        enrich(&mut resp, &pack);
+        let v = serde_json::to_value(&resp).unwrap();
+        assert!(v.get("also_on_boulder").is_none(), "{v}");
     }
 
     #[test]

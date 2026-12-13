@@ -94,7 +94,7 @@ function renderFaceProps() {
   if (open.some((f) => f.id === was)) sel.value = was;
   $('face-add-row').hidden = !open.length;
   // Only a photo with lines of its own has anything for the key's lines to replace.
-  $('face-replace-label').hidden = !lines().some((l) => l.points.length >= 2);
+  $('face-replace-label').hidden = !lines().some((l) => isDrawnLine(l));
 }
 
 function faceButton(text, onclick, cls) {
@@ -286,7 +286,10 @@ function renderSide() {
     sw.className = 'swatch'; sw.style.background = COLORS[li % COLORS.length];
     const name = document.createElement('span'); name.textContent = l.climb_name + ' ';
     const count = document.createElement('span'); count.className = 'count';
-    count.textContent = `${l.points.length === 1 ? 'start only' : `${l.points.length} pts`}${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
+    const shape = isPinLine(l)
+      ? `${l.approximate ? 'rough pin' : 'pin'}${l.points.length === 2 ? ' + top-out' : ''}`
+      : l.points.length === 1 ? 'start only' : `${l.points.length} pts`;
+    count.textContent = `${shape}${l.markers?.length ? `, ${l.markers.length} markers` : ''}`;
     item.append(sw, name, count);
     if (!SUGGEST) item.appendChild(stateEl(l));
     const o = origins.get(l.climb_uuid);
@@ -319,6 +322,11 @@ function renderSide() {
   if (sel.line >= 0) {
     const l = lines()[sel.line];
     $('start').value = l.start || 'ground'; $('end').value = l.end || 'top'; $('note').value = l.note || '';
+    const pin = isPinLine(l);
+    $('mark-as').value = pin ? 'pin' : 'line';
+    $('approximate').checked = !!l.approximate;
+    $('approximate-row').hidden = !pin;
+    $('end-row').hidden = pin;
     renderCheck(l);
   }
   renderClimbs();

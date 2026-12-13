@@ -115,7 +115,7 @@ impl State {
             && self.read_sidecar(id).ok().flatten().is_some_and(|s| {
                 s.lines
                     .iter()
-                    .any(|l| l.climb_uuid == climb && l.points.len() >= 2)
+                    .any(|l| l.climb_uuid == climb && l.is_drawn())
             })
     }
 
@@ -185,7 +185,7 @@ impl State {
         sidecar
             .lines
             .iter()
-            .filter(|l| l.points.len() >= 2)
+            .filter(|l| l.is_drawn())
             .filter_map(|l| {
                 let rows = self
                     .store

@@ -308,6 +308,8 @@ pub fn template(entry: &PhotoEntry, facts: &PhotoFacts) -> Sidecar {
             } else {
                 Role::Reference
             },
+            // Set on save, from the pack.
+            boulder: false,
         },
         now_rfc3339(),
     )

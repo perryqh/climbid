@@ -76,12 +76,24 @@ const climbidLines = (() => {
   /**
    * An identify answer's drawn lines as sidecar lines a person can edit or
    * send: the part inside the photo, simplified, with the dashed stretches as
-   * hidden ranges. Climbs listed without a line (legend only) are left out.
+   * hidden ranges. A boulder problem's pin stays a pin, with the points the
+   * answer gives (its start, and its top-out if marked). Climbs listed without
+   * a line (legend only) are left out.
    */
   async function answerLines(resp) {
     await load();
     const out = [];
     for (const c of resp.climbs || []) {
+      if (c.line && c.line.shape === "pin") {
+        const onPhoto = (p) => Array.isArray(p) && p.every((v) => v >= 0 && v <= 1);
+        const [start, top] = c.line.points || [];
+        if (!onPhoto(start)) continue;
+        const inside = onPhoto(top) ? [start, top] : [start];
+        const pin = { climb_uuid: c.climb_uuid, climb_name: c.name, shape: "pin", points: inside, start: c.sit_start ? "sit" : "ground", end: "top" };
+        if (c.line.approximate) pin.approximate = true;
+        out.push(pin);
+        continue;
+      }
       if (!c.line || c.line.points.length < 2) continue;
       const e = editable(c.line.points, c.line.dashed);
       if (!e) continue;
@@ -94,7 +106,7 @@ const climbidLines = (() => {
 
   /** Whether an answer has any drawn line to offer (without loading the module). */
   function hasDrawnLines(resp) {
-    return (resp.climbs || []).some((c) => c.line && c.line.points.length >= 2);
+    return (resp.climbs || []).some((c) => c.line && (c.line.points.length >= 2 || c.line.shape === "pin"));
   }
 
   /**

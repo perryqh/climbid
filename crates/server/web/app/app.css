@@ -74,6 +74,12 @@ figure:has(> .photo-wrap) { margin: 0; }
 .climbs .swatch, .line-badge { width: 26px; height: 26px; display: grid; place-items: center; color: #111; font: 700 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif; border: 2px solid rgba(0,0,0,.55); }
 .line-badge { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.5); cursor: pointer; }
 .tag { margin-left: auto; color: var(--muted); font-size: 13px; }
+/* A boulder problem pinned roughly: hollow, so it can't pass for a confirmed start. */
+.line-badge.approx { background: rgba(255,255,255,.85) !important; border-style: dashed; border-width: 3px; }
+.climbs .swatch.approx { border-style: dashed; }
+.also-on-boulder h3 { margin: 18px 0 2px; font-size: 16px; }
+.also-on-boulder .climbs li { grid-template-columns: minmax(0, 1fr); cursor: default; }
+.also-on-boulder .climbs li > .climb, .also-on-boulder .climbs li > a.mp { grid-column: 1; }
 .field { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 14px; padding: 8px 12px 12px; }
 .field legend { color: var(--muted); font-size: 14px; padding: 0 4px; }
 .choices { display: flex; gap: 18px; }

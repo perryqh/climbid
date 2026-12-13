@@ -9,6 +9,29 @@ const lines = () => cur.sidecar.lines;
 const W = () => cur.sidecar.photo.width;
 const H = () => cur.sidecar.photo.height;
 
+/** A boulder problem's pin: its start, and maybe where it tops out (`shape: 'pin'` in the sidecar). */
+function isPinLine(l) { return l.shape === 'pin'; }
+
+/** Finished enough to show and match: a pin with its start, or a route line of two points or more. */
+function isDrawnLine(l) { return isPinLine(l) ? l.points.length >= 1 && l.points.length <= 2 : l.points.length >= 2; }
+
+/**
+ * Makes line `l` a boulder problem's pin, or a route line again. A pin keeps the
+ * line's start and its last point as the top-out; it has no hidden stretches.
+ * Back to a line, the points stay and "approximate" goes.
+ */
+function setPin(l, pin) {
+  if (pin) {
+    l.shape = 'pin';
+    if (l.points.length > 2) l.points = [l.points[0], l.points[l.points.length - 1]];
+    delete l.hidden;
+  } else {
+    delete l.shape;
+    delete l.approximate;
+    if (l.start === 'sit') l.start = 'ground';
+  }
+}
+
 function edit(fn) {
   undoStack.push(JSON.stringify(cur.sidecar)); redoStack = [];
   if (undoStack.length > 200) undoStack.shift();
@@ -69,14 +92,27 @@ function pickClimb(c) {
   }
   if (i >= 0) {
     sel = { line: i, point: -1, mask: -1 }; render(); renderSide();
-    if (lines()[i].points.length === 1) hint(`${c.name} starts at its dot. Tap or click up from there, then Done (Enter).`);
+    const l = lines()[i];
+    if (isPinLine(l)) hint(pinHint(c.name, l));
+    else if (l.points.length === 1) hint(`${c.name} starts at its dot. Tap or click up from there, then Done (Enter).`);
     return;
   }
+  // A boulder problem gets a pin, a route a line; "Mark as" switches either way.
+  const pin = !!c.boulder;
   edit(() => {
-    lines().push({ climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' });
+    const l = { climb_uuid: c.uuid, climb_name: c.name, points: [], start: 'ground', end: 'top' };
+    if (pin) l.shape = 'pin';
+    lines().push(l);
     sel = { line: lines().length - 1, point: -1, mask: -1 };
   });
-  hint(`Tap or click up ${c.name} from its start, then Done (Enter).`);
+  hint(pin ? pinHint(c.name, lines()[sel.line]) : `Tap or click up ${c.name} from its start, then Done (Enter).`);
+}
+
+/** What to do next with a pin. */
+function pinHint(name, l) {
+  if (!l.points.length) return `Tap where ${name} starts. Not sure exactly? Tick "Roughly here". Then Done (Enter).`;
+  if (l.points.length === 1) return `Tap where ${name} tops out for an arrow, or Done (Enter) for the pin alone.`;
+  return `Tap again to move where ${name} tops out, or drag its points. Done (Enter) when it's right.`;
 }
 
 function toNorm([x, y]) { return [round(x / W()), round(y / H())]; }

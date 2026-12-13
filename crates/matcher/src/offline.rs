@@ -19,7 +19,7 @@ use crate::answer::{ClimbOut, ImageSize, Shaped, SuggestionOut, retake_hint, sha
 use crate::identify::{Crop, Identification, Index, Reference, identify, identify_crops};
 use crate::matcher::Extracted;
 use crate::transfer::Params;
-use climbid_engine_topo::format::{EndKind, Line, Photo, Role, SCHEMA, Sidecar, StartKind};
+use climbid_engine_topo::format::{EndKind, Line, Photo, Role, SCHEMA, Sidecar};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -121,18 +121,21 @@ pub fn encode(mut header: Header, references: &[(String, &Reference)]) -> Vec<u8
     out
 }
 
-/// The part of a line identify reads: its climb, points and hidden stretches.
-/// Notes, markers and start and end kinds stay on the server.
+/// The part of a line identify reads: its climb, shape, points and hidden
+/// stretches, whether a pin is approximate, and how it starts (an answer names
+/// a sit start). Notes, markers and end kinds stay on the server.
 fn identify_part(l: &Line) -> Line {
     Line {
         climb_uuid: l.climb_uuid.clone(),
         climb_name: l.climb_name.clone(),
+        shape: l.shape,
         points: l.points.clone(),
         hidden: l.hidden.clone(),
-        start: StartKind::default(),
+        start: l.start,
         end: EndKind::default(),
         markers: vec![],
         note: String::new(),
+        approximate: l.approximate,
     }
 }
 
@@ -204,6 +207,7 @@ pub fn decode(b: &[u8]) -> Result<Bundle, BadBundle> {
                     gps: m.gps,
                     area_uuid: m.area_uuid.clone(),
                     role: Role::Reference,
+                    boulder: false,
                 },
                 // Already applied: the features are the ones inside it.
                 rock_mask: None,

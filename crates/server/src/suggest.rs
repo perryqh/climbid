@@ -345,7 +345,7 @@ async fn create(
     // (older pages) every line counts as theirs; a new view with only
     // Identify's lines has none.
     let theirs_drawn =
-        edited.as_ref().is_none_or(|e| !e.is_empty()) && lines.iter().any(|l| l.points.len() >= 2);
+        edited.as_ref().is_none_or(|e| !e.is_empty()) && lines.iter().any(Line::is_drawn);
     if theirs_drawn && f.licence.as_deref() != Some(LICENCE_VERSION) {
         return Err(ApiError::bad_request(format!(
             "lines you drew need the licence grant: tick it and send licence={LICENCE_VERSION}"
@@ -411,6 +411,7 @@ async fn create(
             .or(f.capture.lat.zip(f.capture.lng).map(|(a, b)| [a, b])),
         area_uuid: f.area_uuid.clone(),
         role: Role::Reference,
+        boulder: false,
     };
     let issues = desk.check_lines(sidecar_photo, &facts, lines.clone());
     if validate::has_errors(&issues) {
@@ -589,7 +590,7 @@ fn origins(
     let at = folder::now_rfc3339();
     lines
         .iter()
-        .filter(|l| l.points.len() >= 2)
+        .filter(|l| l.is_drawn())
         .map(|l| {
             let theirs = edited.is_none_or(|e| e.contains(&l.climb_uuid));
             Origin {
@@ -756,7 +757,7 @@ fn spread_now(
         .sidecar
         .lines
         .iter()
-        .filter(|l| l.points.len() >= 2)
+        .filter(|l| l.is_drawn())
         .filter(|l| only.is_none_or(|o| o.contains(&l.climb_uuid)))
         .collect();
     // Carry the lines onto each other reference photo that has one of these climbs.
@@ -809,7 +810,7 @@ fn spread_now(
         let guessed = desk.guessed_climbs(&photo);
         let mut here: Vec<Origin> = Vec::new();
         let mut mine: Vec<Spread> = Vec::new();
-        let drawn = |l: &Line| l.points.len() >= 2;
+        let drawn = |l: &Line| l.is_drawn();
         let unplaced = |l: &Line| {
             carried
                 .iter()

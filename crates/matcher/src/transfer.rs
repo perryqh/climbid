@@ -8,7 +8,7 @@
 use crate::features::Match;
 use crate::homography::{Homography, P2, RansacFit, Warp, ransac};
 use crate::matcher::{Extracted, match_pair};
-use climbid_engine_topo::format::Line;
+use climbid_engine_topo::format::{Line, Shape, StartKind};
 use serde::{Deserialize, Serialize};
 
 /// Serialized into offline bundles (issue 167), so the phone decides with the
@@ -158,6 +158,15 @@ pub enum Method {
 pub struct Projected {
     pub climb_uuid: String,
     pub climb_name: String,
+    /// A route line, or a boulder problem's pin (its start, then its top-out if marked).
+    #[serde(skip_serializing_if = "Shape::is_line")]
+    pub shape: Shape,
+    /// A pin placed roughly: the start isn't confirmed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+    /// How the climb starts, as the reference line says.
+    #[serde(skip)]
+    pub start: StartKind,
     /// Densified line on the target, as fractions of the target image.
     pub points: Vec<P2>,
     /// Per segment between consecutive points: drawn dashed (hidden in the reference, or unsupported).
@@ -291,6 +300,9 @@ pub fn project_line(line: &Line, g: &PairGeometry, p: &Params) -> Option<Project
     Some(Projected {
         climb_uuid: line.climb_uuid.clone(),
         climb_name: line.climb_name.clone(),
+        shape: line.shape,
+        approximate: line.approximate,
+        start: line.start,
         points: pts.iter().map(|&q| to_norm(q, g.b_size)).collect(),
         dashed,
         hidden: seg_hidden,
@@ -340,7 +352,40 @@ mod tests {
             end: EndKind::Top,
             markers: vec![],
             note: String::new(),
+            shape: Shape::Line,
+            approximate: false,
         }
+    }
+
+    #[test]
+    fn a_pin_projects_its_start_and_top_out_as_a_pin() {
+        let truth = Homography(Matrix3::new(
+            0.95, 0.03, 25.0, -0.02, 1.02, -15.0, 0.00002, 0.00001, 1.0,
+        ));
+        let g = geometry(truth);
+        let expect = |q: P2| to_norm(truth.apply(to_px(q, g.b_size)).unwrap(), g.b_size);
+        let mut pin = line(vec![[0.4, 0.9]]);
+        pin.hidden.clear();
+        pin.shape = Shape::Pin;
+        pin.approximate = true;
+        pin.start = StartKind::Sit;
+        let p = project_line(&pin, &g, &Params::default()).unwrap();
+        assert_eq!(
+            (p.shape, p.approximate, p.start),
+            (Shape::Pin, true, StartKind::Sit)
+        );
+        assert_eq!(p.points.len(), 1);
+        assert_eq!(p.dashed, [] as [bool; 0]);
+        let e = expect([0.4, 0.9]);
+        assert!((p.points[0][0] - e[0]).abs() < 1e-3 && (p.points[0][1] - e[1]).abs() < 1e-3);
+        assert_eq!(p.tier, Tier::High);
+
+        pin.points.push([0.42, 0.6]);
+        let p = project_line(&pin, &g, &Params::default()).unwrap();
+        let (first, last) = (p.points[0], *p.points.last().unwrap());
+        let (e0, e1) = (expect([0.4, 0.9]), expect([0.42, 0.6]));
+        assert!((first[0] - e0[0]).abs() < 1e-3 && (first[1] - e0[1]).abs() < 1e-3);
+        assert!((last[0] - e1[0]).abs() < 1e-3 && (last[1] - e1[1]).abs() < 1e-3);
     }
 
     #[test]

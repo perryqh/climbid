@@ -575,6 +575,9 @@ mod tests {
         let line = |tier, x: f64| Projected {
             climb_uuid: "c".into(),
             climb_name: "c".into(),
+            shape: climbid_engine_topo::format::Shape::Line,
+            approximate: false,
+            start: climbid_engine_topo::format::StartKind::Ground,
             points: vec![[x, 0.1], [x, 0.9]],
             dashed: vec![false],
             hidden: vec![false, false],

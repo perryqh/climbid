@@ -353,9 +353,11 @@ function drawAnswer(resp, svg, list) {
       g.textContent = ` ${c.grade}`;
       text.append(g);
     }
+    const pin = isPin(c);
     const tag = document.createElement("span");
     tag.className = "tag";
-    tag.textContent = c.tier === "legend_only" ? "on this wall" : c.tier === "dashed" ? "approximate line" : "";
+    tag.textContent = climbTags(c).join(" · ");
+    if (pin && c.line.approximate) sw.classList.add("approx");
     li.append(sw, text, tag, mountainProjectLink(c, resp.area_name));
     list.append(li);
     const row = { parts: [li] };
@@ -370,25 +372,103 @@ function drawAnswer(resp, svg, list) {
     };
     li.addEventListener("click", select);
     if (!c.line) return;
-    const pts = c.line.points.map(([x, y]) => `${x},${y}`).join(" ");
+    const pts = (pin ? pinArrow(c.line.points, resp.image) : [c.line.points])
+      .map((part) => part.map(([x, y]) => `${x},${y}`).join(" "));
     const dash = c.tier === "dashed" ? { "stroke-dasharray": "8 6" } : {};
-    row.halo = svgEl("polyline", { points: pts, class: "halo" });
-    row.line = svgEl("polyline", { points: pts, stroke: color, ...dash });
-    svg.append(row.halo, row.line);
+    // A pin with no top-out is its badge alone; with one, a short arrow up to it.
+    if (pts.length) {
+      row.halo = svgEl("polyline", { points: pts.join(" "), class: "halo" });
+      row.line = svgEl("polyline", { points: pts.join(" "), stroke: color, ...dash });
+      svg.append(row.halo, row.line);
+    }
     // The badge sits where the climb starts (its first point), kept inside the photo.
     const [x, y] = c.line.points[0];
     const badge = document.createElement("span");
     badge.className = "line-badge";
     badge.textContent = n;
     badge.style.background = color;
+    // An approximate pin is hollow: the problem goes about here.
+    if (pin && c.line.approximate) {
+      badge.classList.add("approx");
+      badge.style.borderColor = color;
+    }
     badge.style.left = `${Math.min(Math.max(x, 0.04), 0.96) * 100}%`;
     badge.style.top = `${Math.min(Math.max(y, 0.04), 0.96) * 100}%`;
     badge.setAttribute("aria-hidden", "true");
     wrap.append(badge);
-    row.parts.push(row.halo, row.line, badge);
-    row.line.addEventListener("click", select);
+    row.parts.push(...[row.halo, row.line].filter(Boolean), badge);
+    if (row.line) row.line.addEventListener("click", select);
     badge.addEventListener("click", select);
   });
+  alsoOnBoulder(resp, list);
+}
+
+/** A boulder problem marked with a pin rather than a route line (contract 2.5). */
+function isPin(c) {
+  return !!c.line && c.line.shape === "pin";
+}
+
+/** The words under a climb's name: how sure its line is, and how a problem starts. */
+function climbTags(c) {
+  const tags = [];
+  if (c.tier === "legend_only") tags.push("on this wall");
+  else if (isPin(c) && c.line.approximate) tags.push("about here, start not confirmed");
+  else if (c.tier === "dashed") tags.push(isPin(c) ? "approximate spot" : "approximate line");
+  if (c.sit_start) tags.push("sit start");
+  return tags;
+}
+
+/**
+ * A pin's arrow from its start up to its top-out, as polylines in photo
+ * fractions: the shaft and a head. The head is worked out in pixels, so it
+ * keeps its shape on a photo that isn't square. None without a top-out.
+ */
+function pinArrow(points, image) {
+  if (!points || points.length < 2) return [];
+  const [a, b] = points;
+  const r = image && image.width ? image.height / image.width : 1;
+  const dx = b[0] - a[0], dy = (b[1] - a[1]) * r;
+  const len = Math.hypot(dx, dy);
+  if (!len) return [];
+  const size = Math.min(0.04, len / 2), ux = dx / len, uy = dy / len;
+  const side = (s) => [b[0] - size * (ux * 0.87 - s * uy * 0.5), b[1] - size * (uy * 0.87 + s * ux * 0.5) / r];
+  return [[a, b], [side(1), b, side(-1)]];
+}
+
+/** "Also on this boulder": the boulder's problems the answer doesn't mark. */
+function alsoOnBoulder(resp, list) {
+  const wrap = list.parentElement;
+  if (!wrap) return;
+  wrap.querySelectorAll(".also-on-boulder").forEach((el) => el.remove());
+  const rest = resp.also_on_boulder || [];
+  if (!rest.length) return;
+  const box = document.createElement("section");
+  box.className = "also-on-boulder";
+  const h = document.createElement("h3");
+  h.textContent = "Also on this boulder";
+  const note = document.createElement("p");
+  note.className = "muted";
+  note.textContent = "Not marked on the photo yet.";
+  const ul = document.createElement("ul");
+  ul.className = "climbs";
+  for (const p of rest) {
+    const li = document.createElement("li");
+    const text = document.createElement("span");
+    text.className = "climb";
+    const name = document.createElement("span");
+    name.textContent = p.name;
+    text.append(name);
+    if (p.grade) {
+      const g = document.createElement("span");
+      g.className = "grade";
+      g.textContent = ` ${p.grade}`;
+      text.append(g);
+    }
+    li.append(text, mountainProjectLink(p, resp.area_name));
+    ul.append(li);
+  }
+  box.append(h, note, ul);
+  list.after(box);
 }
 
 /** "4:05 PM" today, else "Sat 4:05 PM", else "Nov 28". */
@@ -404,7 +484,7 @@ function whenText(at) {
 /** One line naming what an answer found. */
 function answerTitle(resp) {
   if (resp.status === "match") {
-    const n = resp.climbs.length;
+    const n = resp.climbs.length + (resp.also_on_boulder || []).length;
     const climbs = `${n} climb${n === 1 ? "" : "s"}`;
     return resp.area_name ? `${resp.area_name} · ${climbs}` : climbs;
   }

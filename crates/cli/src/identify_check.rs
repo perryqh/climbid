@@ -108,7 +108,7 @@ fn candidates(store: &Store, folder: &Folder, deleted: &HashSet<String>) -> Resu
         };
         let climbs: Vec<String> = lines
             .iter()
-            .filter(|l| l.points.len() >= 2)
+            .filter(|l| l.is_drawn())
             .map(|l| l.climb_uuid.clone())
             .collect();
         if climbs.is_empty() {

@@ -79,6 +79,15 @@ function wire() {
   $('role-test').onchange = (e) => cur && edit(() => { cur.sidecar.photo.role = e.target.checked ? 'test' : 'reference'; });
   $('start').onchange = (e) => edit(() => { lines()[sel.line].start = e.target.value; });
   $('end').onchange = (e) => edit(() => { lines()[sel.line].end = e.target.value; });
+  $('mark-as').onchange = (e) => {
+    const l = lines()[sel.line];
+    edit(() => setPin(l, e.target.value === 'pin'));
+    hint(isPinLine(l) ? pinHint(l.climb_name, l) : `${l.climb_name} is a line now. Tap or click up it, then Done (Enter).`);
+  };
+  $('approximate').onchange = (e) => edit(() => {
+    const l = lines()[sel.line];
+    if (e.target.checked) l.approximate = true; else delete l.approximate;
+  });
   $('check-line').onclick = () => { if (sel.line >= 0) setCheck(lines()[sel.line], true); };
   $('uncheck-line').onclick = () => { if (sel.line >= 0) setCheck(lines()[sel.line], false); };
   $('note').onchange = (e) => edit(() => {
@@ -150,12 +159,12 @@ async function suggestClimbs(resp, entry) {
 let suggestStart = new Map(); // climb uuid -> shape of Identify's line when the page opened
 
 /** What makes a line's position: its points and hidden stretches. */
-function lineShape(l) { return JSON.stringify([l.points, l.hidden || []]); }
+function lineShape(l) { return JSON.stringify([l.points, l.hidden || [], l.shape || 'line', !!l.approximate]); }
 
 /** Climbs the climber drew or moved; Identify's untouched guesses aren't among them. */
 function editedClimbs() {
   return lines()
-    .filter((l) => l.points.length >= 2 && !isUnnamed(l) && suggestStart.get(l.climb_uuid) !== lineShape(l))
+    .filter((l) => isDrawnLine(l) && !isUnnamed(l) && suggestStart.get(l.climb_uuid) !== lineShape(l))
     .map((l) => l.climb_uuid);
 }
 let suggestMe = null;      // { email, role, editor }
@@ -280,7 +289,7 @@ async function startSuggest() {
 
 function askConsent() {
   if (!cur || !suggestEntry) return;
-  if (!lines().some((l) => l.points.length >= 2 && !isUnnamed(l))) { hint('Draw and name at least one line first.'); return; }
+  if (!lines().some((l) => isDrawnLine(l) && !isUnnamed(l))) { hint('Draw and name at least one line first.'); return; }
   $('consent-review').hidden = !!suggestMe?.editor;
   $('consent-send').textContent = suggestMe?.editor ? 'Save' : 'Send for review';
   $('consent-tick').checked = false;
@@ -310,7 +319,7 @@ async function sendSuggestion() {
   form.append('answer', resp.status);
   if (resp.area_uuid) form.append('area_uuid', resp.area_uuid);
   for (const k of ['lat', 'lng', 'accuracy_m', 'heading_deg']) if (e[k] != null) form.append(k, String(e[k]));
-  form.append('lines', JSON.stringify(lines().filter((l) => l.points.length >= 2 && !isUnnamed(l))));
+  form.append('lines', JSON.stringify(lines().filter((l) => isDrawnLine(l) && !isUnnamed(l))));
   // Only these become the lines that count; the rest stay Identify's guesses.
   form.append('edited', editedClimbs().join(','));
   // How the climber drew them (snapped onto another line, say); the server

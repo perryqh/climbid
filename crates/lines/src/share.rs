@@ -144,6 +144,18 @@ pub fn scene(width: f64, height: f64, area: Option<&str>, climbs: &[Climb]) -> S
 
     // The lines, as on screen: a dark halo under each colour, dashed where approximate.
     for (n, c) in climbs.iter().enumerate() {
+        // A boulder problem's pin with no top-out: its number where it starts.
+        if let [[x, y]] = c.points[..] {
+            badge(
+                &mut shapes,
+                n + 1,
+                &c.color,
+                x * w,
+                (y * h).max(8.0 * u),
+                7.0 * u,
+            );
+            continue;
+        }
         if c.points.len() < 2 {
             continue;
         }
@@ -618,6 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_with_one_point_is_its_badge_where_it_starts() {
+        let s = scene(400.0, 300.0, None, &[climb("A", &[[0.5, 0.5]], false)]);
+        assert_eq!(lines(&s).len(), 0);
+        let disc = s
+            .shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Disc { cx, cy, fill, .. } if fill == "#f97316" => Some((*cx, *cy)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(disc, (200.0, 150.0));
+    }
+
+    #[test]
     fn an_approximate_line_is_dashed_but_its_halo_is_not() {
         let s = scene(
             400.0,
@@ -670,7 +697,7 @@ mod tests {
             400.0,
             300.0,
             None,
-            &[climb("A", &[], false), climb("B", &[[0.5, 0.5]], false)],
+            &[climb("A", &[], false), climb("B", &[], false)],
         );
         assert_eq!(lines(&s).len(), 0);
         assert_eq!(texts(&s), ["1", "A", "2", "B", "ClimbID", "climbid.app"]);

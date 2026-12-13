@@ -712,6 +712,7 @@ impl Operator {
                     area_uuid,
                     area_name: None,
                     climbs,
+                    also_on_boulder: vec![],
                     suggestions,
                     retake,
                     new_view,

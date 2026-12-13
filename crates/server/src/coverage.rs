@@ -537,6 +537,7 @@ mod tests {
                 gps: None,
                 area_uuid: Some(FLATIRON.into()),
                 role: Role::Reference,
+                boulder: false,
             },
             "2026-12-08T00:00:00Z".into(),
         );

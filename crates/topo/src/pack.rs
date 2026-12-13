@@ -20,7 +20,13 @@ pub struct Climb {
     pub area_uuid: String,
     pub grade: Option<String>,
     pub left_right_index: Option<i64>,
+    /// A boulder problem: the pack's `climb_type` is `bouldering`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub boulder: bool,
 }
+
+/// The pack's `climb_type` for a boulder problem.
+pub const BOULDERING: &str = "bouldering";
 
 /// `OpenBeta`'s `left_right_index` when it doesn't know where a climb sits.
 pub const UNKNOWN_LEFT_RIGHT: i64 = 999_999;
@@ -86,8 +92,9 @@ impl Pack {
             areas.insert(a.uuid.clone(), a);
         }
         let mut climbs = HashMap::new();
-        let mut stmt =
-            conn.prepare("SELECT uuid, name, area_uuid, yds_grade, left_right_index FROM climb")?;
+        let mut stmt = conn.prepare(
+            "SELECT uuid, name, area_uuid, yds_grade, left_right_index, climb_type FROM climb",
+        )?;
         for row in stmt.query_map([], |r| {
             Ok(Climb {
                 uuid: r.get(0)?,
@@ -95,6 +102,7 @@ impl Pack {
                 area_uuid: r.get(2)?,
                 grade: r.get(3)?,
                 left_right_index: r.get(4)?,
+                boulder: r.get::<_, Option<String>>(5)?.as_deref() == Some(BOULDERING),
             })
         })? {
             let c = row?;
@@ -139,6 +147,17 @@ impl Pack {
         self.areas.contains_key(uuid).then_some(())?;
         let id = self.mountain_project.get(uuid)?;
         Some(format!("{MOUNTAIN_PROJECT}/area/{id}"))
+    }
+
+    /// Whether `area` is a boulder: it holds climbs of its own, and most of
+    /// them are boulder problems.
+    pub fn is_boulder_area(&self, area: &str) -> bool {
+        let (problems, all) = self
+            .climbs
+            .values()
+            .filter(|c| c.area_uuid == area)
+            .fold((0, 0), |(p, n), c| (p + usize::from(c.boulder), n + 1));
+        all > 0 && problems * 2 > all
     }
 
     /// True when `area` is `ancestor` or sits anywhere below it.
@@ -270,6 +289,9 @@ pub struct ClimbRow {
     pub name: String,
     pub grade: Option<String>,
     pub left_right_index: Option<i64>,
+    /// A boulder problem: the desk marks it with a pin, not a line. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub boulder: bool,
 }
 
 impl From<&Climb> for ClimbRow {
@@ -279,6 +301,7 @@ impl From<&Climb> for ClimbRow {
             name: c.name.clone(),
             grade: c.grade.clone(),
             left_right_index: c.left_right_index,
+            boulder: c.boulder,
         }
     }
 }
@@ -371,6 +394,7 @@ impl Pack {
                         area_uuid: c.area_uuid.unwrap_or_default(),
                         grade: c.climb.grade,
                         left_right_index: c.climb.left_right_index,
+                        boulder: c.climb.boulder,
                     };
                     (climb.uuid.clone(), climb)
                 })
@@ -416,6 +440,7 @@ impl Pack {
                     name: name.clone(),
                     grade: None,
                     left_right_index: None,
+                    boulder: false,
                 });
             }
         }
@@ -569,6 +594,10 @@ pub mod testing {
     pub const WEST_BLUFF: &str = "00000000-0000-4000-8000-000000000006";
     pub const WEST_CLIMB: &str = "00000000-0000-4000-8000-0000000000c6";
     pub const FAR_CLIMB: &str = "00000000-0000-4000-8000-0000000000c4";
+    /// A boulder, away from the walls, with two problems.
+    pub const EGG: &str = "00000000-0000-4000-8000-000000000007";
+    pub const EGG_SIT: &str = "00000000-0000-4000-8000-0000000000c7";
+    pub const EGG_STAND: &str = "00000000-0000-4000-8000-0000000000c8";
 
     pub fn connection() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -596,12 +625,39 @@ pub mod testing {
                ('{FAR_WALL}', '12: Far Wall', '{PARK}', 43.4170, -89.7050),
                ('{EMPTY_WALL}', '06: Empty Wall', '{PARK}', 43.41364, -89.71239),
                ('{WEST_BLUFF}', 'West Bluff', NULL, 43.42, -89.74);
-             INSERT INTO climb (uuid, area_uuid, name, yds_grade, left_right_index) VALUES
-               ('{BIG_FLAT_IRON}', '{FLATIRON}', 'Big Flat Iron', '5.4', 2),
-               ('{THE_FLATIRON}', '{FLATIRON}', 'The Flatiron', '5.6', 1),
-               ('{PEDESTAL_CLIMB}', '{PEDESTAL}', 'Pedestal Route', '5.8', NULL),
-               ('{FAR_CLIMB}', '{FAR_WALL}', 'Far Away', '5.10a', NULL),
-               ('{WEST_CLIMB}', '{WEST_BLUFF}', 'Other Side', '5.7', NULL);"
+             INSERT INTO climb (uuid, area_uuid, name, yds_grade, left_right_index, climb_type) VALUES
+               ('{BIG_FLAT_IRON}', '{FLATIRON}', 'Big Flat Iron', '5.4', 2, 'trad'),
+               ('{THE_FLATIRON}', '{FLATIRON}', 'The Flatiron', '5.6', 1, 'trad'),
+               ('{PEDESTAL_CLIMB}', '{PEDESTAL}', 'Pedestal Route', '5.8', NULL, NULL),
+               ('{FAR_CLIMB}', '{FAR_WALL}', 'Far Away', '5.10a', NULL, 'sport'),
+               ('{WEST_CLIMB}', '{WEST_BLUFF}', 'Other Side', '5.7', NULL, 'trad');"
+        )
+    }
+
+    /// The pack of [`connection`] with a boulder too: [`EGG`], away from the
+    /// walls, with two problems.
+    pub fn with_boulder() -> Connection {
+        let c = connection();
+        c.execute_batch(&boulder_sql()).unwrap();
+        c
+    }
+
+    /// [`with_boulder`]'s tables, written to a file.
+    pub fn write_with_boulder(path: &std::path::Path) {
+        write(path);
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(&boulder_sql())
+            .unwrap();
+    }
+
+    fn boulder_sql() -> String {
+        format!(
+            "INSERT INTO area (uuid, name, parent_uuid, lat, lng) VALUES
+               ('{EGG}', 'The Egg', NULL, 43.40, -89.70);
+             INSERT INTO climb (uuid, area_uuid, name, yds_grade, left_right_index, climb_type) VALUES
+               ('{EGG_SIT}', '{EGG}', 'Egg Sit', 'V3', 2, 'bouldering'),
+               ('{EGG_STAND}', '{EGG}', 'Egg Stand', 'V1', 1, 'bouldering');"
         )
     }
 }
@@ -715,6 +771,29 @@ mod tests {
         let p = Pack::from_connection(&c).unwrap();
         assert_eq!(p.climbs["c"].grade.as_deref(), Some("5.7"));
         assert_eq!(p.areas["a"].lat, Some(43.4));
+    }
+
+    #[test]
+    fn reads_which_climbs_are_boulder_problems_and_which_areas_are_boulders() {
+        use super::testing as pk;
+        let p = Pack::from_connection(&pk::with_boulder()).unwrap();
+        assert!(p.climbs[pk::EGG_SIT].boulder && p.climbs[pk::EGG_STAND].boulder);
+        assert!(!p.climbs[pk::BIG_FLAT_IRON].boulder);
+        assert!(
+            !p.climbs[pk::PEDESTAL_CLIMB].boulder,
+            "no type is no boulder"
+        );
+        assert!(p.is_boulder_area(pk::EGG));
+        assert!(!p.is_boulder_area(pk::FLATIRON));
+        assert!(!p.is_boulder_area(pk::EMPTY_WALL), "no climbs, no boulder");
+        assert!(!p.is_boulder_area(pk::PARK), "only its own climbs count");
+        // The flag reaches the rows the pages list, and back.
+        let row = ClimbRow::from(&p.climbs[pk::EGG_SIT]);
+        assert!(row.boulder);
+        let back = Pack::from_listing(p.listing());
+        assert!(back.climbs[pk::EGG_SIT].boulder && back.is_boulder_area(pk::EGG));
+        let json = serde_json::to_value(ClimbRow::from(&p.climbs[pk::BIG_FLAT_IRON])).unwrap();
+        assert!(json.get("boulder").is_none(), "{json}");
     }
 
     #[test]
@@ -860,6 +939,7 @@ mod tests {
             area_uuid: "a".into(),
             grade: None,
             left_right_index: lr,
+            boulder: false,
         }
     }
 

@@ -150,7 +150,17 @@ fn place(
     to: (f64, f64),
     step: f64,
 ) -> Option<Editable> {
-    if l.points.len() < 2 {
+    // One point (a boulder problem's pin) moves on its own, when it lands on the photo.
+    if let [only] = l.points {
+        let q = h.apply(to_px(*only, from)).map(|q| to_norm(q, to))?;
+        let inside = q.iter().all(|v| (0.0..=1.0).contains(v));
+        // Rounded to 5 places, like every editable line.
+        return inside.then(|| Editable {
+            points: vec![q.map(|v| (v * 1e5).round() / 1e5)],
+            hidden: vec![],
+        });
+    }
+    if l.points.is_empty() {
         return None;
     }
     let ctrl: Vec<Pt> = l.points.iter().map(|&q| to_px(q, from)).collect();
@@ -293,9 +303,32 @@ mod tests {
     }
 
     #[test]
-    fn a_line_that_lands_off_the_photo_or_has_one_point_is_unplaced() {
+    fn one_point_moves_on_its_own_when_it_lands_on_the_photo() {
+        let pin = [[0.5, 0.9]];
+        let off = [[0.05, 0.5]];
+        let source = |points| Source {
+            points,
+            hidden: &[],
+        };
+        let out = by_picks(
+            &[source(&pin), source(&off)],
+            (1000.0, 800.0),
+            (1000.0, 800.0),
+            &SQUARE,
+            STEP,
+        )
+        .unwrap();
+        let e = out[0].as_ref().unwrap();
+        assert_eq!(e.points.len(), 1);
+        assert_eq!(e.points, vec![[0.4, 0.8]]);
+        assert_eq!(e.hidden.len(), 0);
+        assert_eq!(out[1], None, "lands off the photo");
+    }
+
+    #[test]
+    fn a_line_that_lands_off_the_photo_or_has_no_points_is_unplaced() {
         let off = [[0.05, 0.9], [0.05, 0.1]];
-        let one = [[0.5, 0.5]];
+        let one: [Pt; 0] = [];
         let out = by_picks(
             &[
                 Source {
