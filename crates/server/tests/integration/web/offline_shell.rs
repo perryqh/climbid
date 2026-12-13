@@ -100,11 +100,17 @@ async fn the_service_worker_keeps_the_pages_and_nothing_private_or_written() {
     assert_eq!(sw_list("SIGNED_IN"), want);
     assert!(SW_JS.contains(r#"redirect: "manual""#));
     assert!(SW_JS.contains("res.ok && !res.redirected"));
-    // Answers kept: who is signed in and the climb lists. Never photos, the
-    // identify API, uploads or the desk's photos.
+    // Answers kept: who is signed in, the climb lists, and coverage (Field
+    // Mode's to-do list with no signal). Never photos, the identify API,
+    // uploads or the desk's photos.
     assert_eq!(
         sw_list("DATA"),
-        ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"]
+        [
+            "/web/me",
+            "/desk/api/climbs/all",
+            "/suggest/api/climbs/all",
+            "/web/coverage"
+        ]
     );
     // Each one is forgotten on sign-out (store.js).
     for path in sw_list("DATA") {
