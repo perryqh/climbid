@@ -99,6 +99,9 @@ function wallsNear(fix) {
   return catalog.wallsNear(fix, Math.max(NEAR_M, 2 * fix.accuracy_m), NEAR_MAX);
 }
 
+// The wall tapped open here, {uuid, name}: the photo is filed under it on the
+// desk. With none, the server guesses from tagged climbs, then the nearest
+// wall's pin, and at the foot of a crag that can be a boulder a few metres off.
 let openWall = null;
 let nearKey = "";
 function renderNear() {
@@ -111,7 +114,7 @@ function renderNear() {
   }
   const walls = wallsNear(fix);
   // Redraw only when the list or the open wall changes, not on every GPS tick.
-  const key = walls.map((w) => w.uuid).join() + "|" + openWall + "|" + [...chosen.keys()].join();
+  const key = walls.map((w) => w.uuid).join() + "|" + openWall?.uuid + "|" + [...chosen.keys()].join();
   if (key === nearKey) return;
   nearKey = key;
   box.replaceChildren();
@@ -119,15 +122,18 @@ function renderNear() {
   for (const w of walls) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "chip" + (openWall === w.uuid ? " open" : "");
+    b.className = "chip" + (openWall?.uuid === w.uuid ? " open" : "");
     b.textContent = `${w.name} · ${Math.round(w.distance_m)} m`;
-    b.addEventListener("click", () => { openWall = openWall === w.uuid ? null : w.uuid; renderNear(); });
+    b.addEventListener("click", () => {
+      openWall = openWall?.uuid === w.uuid ? null : { uuid: w.uuid, name: w.name };
+      renderNear();
+    });
     box.append(b);
   }
   if (!openWall) return;
   const list = document.createElement("ul");
   list.className = "matches";
-  for (const c of catalog.climbsIn(openWall)) {
+  for (const c of catalog.climbsIn(openWall.uuid)) {
     const li = document.createElement("li");
     const on = chosen.has(c.uuid);
     li.textContent = (on ? "✓ " : "") + (c.grade ? `${c.name} · ${c.grade}` : c.name);
@@ -206,11 +212,18 @@ function record(blob, now, library = null) {
     shot_type: shot ? shot.value : null,
     // Taken with "Pretend I'm at…": only a staging server takes it (pretend.js).
     pretend: fix && fix.pretend ? 1 : null,
-    targets: [...chosen].map(([uuid, name]) => ({ uuid, type: "climb", name })),
+    targets: targets(),
     // Field Mode faces (docs/faces.md): the key photo's id, its own for the key.
     ...faceFields(`web_${at}_${client_id}`, shot ? shot.value : null),
     error: null,
   };
+}
+
+/** The climbs tagged and the wall tapped open, as the server reads them. */
+function targets() {
+  const out = [...chosen].map(([uuid, name]) => ({ uuid, type: "climb", name }));
+  if (openWall) out.push({ uuid: openWall.uuid, type: "area", name: openWall.name });
+  return out;
 }
 
 /**
