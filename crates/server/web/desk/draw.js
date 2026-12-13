@@ -92,7 +92,7 @@ function renderTools() {
 function renderPhotoProps() {
   const row = currentRow();
   $('photo-props').hidden = !cur;
-  $('photo-name').textContent = row ? (row.name ? `${row.name} (${cur.id})` : cur.id) : '';
+  renderPhotoName(row);
   const input = $('photo-label');
   if (document.activeElement !== input) input.value = row?.name || '';
   input.placeholder = row ? (row.area ? row.area.name : row.rel) : '';
@@ -106,6 +106,25 @@ function renderPhotoProps() {
   $('photo-uploader').textContent = uploaderText(row);
   renderNote(row);
   renderFaceProps();
+}
+
+/** The photo's file name, as a link that downloads the original photo under that name. */
+function fileLink(row) {
+  const file = row.rel.split('/').pop() || `${row.id}.jpg`;
+  const a = document.createElement('a');
+  a.href = `api/photos/${encodeURIComponent(row.id)}/image`;
+  a.download = file;
+  a.textContent = file;
+  a.title = 'Download the original photo';
+  return a;
+}
+
+/** The header's photo name: the name given here, then the file as a download link. */
+function renderPhotoName(row) {
+  const name = $('photo-name');
+  if (!row) { name.replaceChildren(); $('photo-file').replaceChildren(); return; }
+  name.replaceChildren(...(row.name ? [`${row.name} (`, fileLink(row), ')'] : [fileLink(row)]));
+  $('photo-file').replaceChildren('File ', fileLink(row));
 }
 
 /** Who uploaded the photo, or that nobody recorded it (older photos, field imports, deleted data). */
