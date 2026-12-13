@@ -171,6 +171,19 @@ async function uploaded(s, n) {
   assert.equal(s.posts.length, n, JSON.stringify(s.posts));
 }
 
+/**
+ * Waits for the page to take uploaded photos off its queue. The server getting
+ * a photo (uploaded) comes before that, and a reload in between sends the
+ * photo again (retries are safe on the server, but the test counts posts).
+ */
+async function queueEmpty(page) {
+  for (let i = 0; i < 100; i++) {
+    if ((await page.evaluate(() => queue.all().then((q) => q.length))) === 0) return;
+    await page.waitForTimeout(50);
+  }
+  assert.fail('the page kept an uploaded photo on its queue');
+}
+
 const visible = (page, sel) => page.locator(sel).isVisible();
 
 async function aKeyAndItsAnglesGoUpAsOneFaceWithLiveVerdicts(browser) {
@@ -255,6 +268,7 @@ async function theFaceLastsAReloadButTheLiveCheckDoesNot(browser) {
   await page.click('#face-start');
   const key = await shoot(page);
   await uploaded(s, 1);
+  await queueEmpty(page);
   await load(page);
   assert.equal(await visible(page, '#face-active'), true);
   assert.match(await page.locator('#face-banner').innerText(), /Adding angles to Boy Scout face/);
