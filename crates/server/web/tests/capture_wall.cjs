@@ -80,7 +80,8 @@ async function open(browser) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   await page.waitForFunction(() => catalog !== null && !!sensors.fix, null, { timeout: 10000 });
   await page.waitForSelector('#near .chip');
   return { context, page, s, errors };

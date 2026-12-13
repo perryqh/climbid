@@ -74,7 +74,8 @@ async function open(browser, next, { clock = false } = {}) {
   if (clock) await page.clock.install();
   const server = await fakeServer(page, next);
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   return { context, page, server };
 }
 

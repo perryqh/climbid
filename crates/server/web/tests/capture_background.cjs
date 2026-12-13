@@ -74,7 +74,8 @@ async function fakeServer(context) {
 async function openCapture(context) {
   const page = await context.newPage();
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   await page.evaluate(() => navigator.serviceWorker.ready);
   return page;
 }

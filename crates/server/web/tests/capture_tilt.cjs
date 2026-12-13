@@ -69,7 +69,8 @@ async function open(browser) {
   const page = await context.newPage();
   const server = await fakeServer(page);
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   // Android's path: the compass listens for absolute orientation.
   await page.evaluate(() => sensors.askCompass());
   return { context, page, server };
@@ -118,7 +119,8 @@ async function noReadingSendsNoTilt(browser) {
   const page = await context.newPage();
   const server = await fakeServer(page);
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   const f = await shoot(page, server);
   assert.equal(f.pitch_deg, undefined);
   assert.equal(f.roll_deg, undefined);

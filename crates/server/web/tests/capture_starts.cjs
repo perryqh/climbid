@@ -86,7 +86,8 @@ async function open(context) {
   page.on('pageerror', (e) => errors.push(e.message));
   const fake = await fakeServer(page);
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   await page.waitForFunction(() => catalog !== null);
   return { page, server: fake, errors };
 }
