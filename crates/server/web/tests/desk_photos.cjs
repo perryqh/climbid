@@ -99,7 +99,7 @@ async function fakeServer(page) {
 }
 
 async function open(browser, viewport = { width: 1440, height: 900 }, opts = {}) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: opts.timezoneId });
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: opts.timezoneId, acceptDownloads: true });
   const page = await ctx.newPage();
   if (opts.now) await page.clock.setFixedTime(opts.now);
   const errors = [];
@@ -183,11 +183,28 @@ const tests = {
     await page.fill('#photo-label', '  Pine Wall, left side ');
     await page.press('#photo-label', 'Enter');
     await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Pine Wall, left side');
-    assert.match(await page.textContent('#photo-name'), /Pine Wall, left side \(p1\)/);
+    assert.equal(await page.textContent('#photo-name'), 'Pine Wall, left side (p1.jpg)');
     await page.fill('#photo-label', '');
     await page.press('#photo-label', 'Enter');
     await page.waitForFunction(() => document.querySelector('nav#photos .photo').firstChild.textContent === 'Pine Wall');
     assert.deepEqual(server.writes, [['rename', 'p1', 'Pine Wall, left side'], ['rename', 'p1', null]]);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  },
+
+  async 'the file name downloads the original photo, in the header and the Photo panel'(browser) {
+    const { ctx, page, errors } = await open(browser);
+    for (const sel of ['#photo-name a', '#photo-file a']) {
+      assert.equal(await page.textContent(sel), 'p1.jpg');
+      assert.equal(await page.getAttribute(sel, 'href'), 'api/photos/p1/image');
+      assert.equal(await page.getAttribute(sel, 'download'), 'p1.jpg');
+    }
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#photo-name a')]);
+    assert.equal(download.suggestedFilename(), 'p1.jpg');
+    // Opening another photo moves both links to it.
+    await page.click('nav#photos .photo:not(.current)');
+    await page.waitForFunction(() => document.querySelector('#photo-file a')?.textContent === 'p2.jpg');
+    assert.equal(await page.getAttribute('#photo-name a', 'href'), 'api/photos/p2/image');
     assert.deepEqual(errors, []);
     await ctx.close();
   },

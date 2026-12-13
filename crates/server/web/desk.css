@@ -23,6 +23,7 @@ header .spacer { flex: 1; }
 /* The way back: ‹ ClimbID on the web desk, ‹ Identify in suggest mode. */
 header a.back { color: var(--pine-fg); text-decoration: none; font-weight: 600; }
 #photo-name { color: var(--pine-muted); font-family: ui-monospace, monospace; font-size: 12px; }
+#photo-name a { color: inherit; }
 #dirty { color: var(--sand); font-weight: 600; }
 /* The save result sits in the header: on a phone the Check list is below the fold. */
 #save-status { flex-basis: 100%; order: 99; padding: 4px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; }
@@ -139,7 +140,7 @@ ul.climbs .grade { color: var(--quiet); margin-left: auto; font-size: 12px; }
 #wall-list li.current b::after { content: " · now"; color: var(--quiet); font-weight: 400; }
 #wall-list li.none { color: var(--quiet); cursor: default; }
 @media (pointer: coarse) { #wall-list li { padding: 10px 12px; } }
-#photo-area-from, #photo-uploader { display: block; opacity: 0.7; margin: -4px 0 8px; }
+#photo-area-from, #photo-uploader, #photo-file { display: block; opacity: 0.7; margin: -4px 0 8px; }
 #photo-note { width: 100%; font: inherit; resize: vertical; }
 #photo-voice[hidden] { display: none; }
 #photo-voice { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; }
