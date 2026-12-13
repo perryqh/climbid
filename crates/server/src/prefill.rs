@@ -42,7 +42,7 @@ pub async fn prefill(st: Arc<Server>, id: String) -> Vec<Guess> {
 }
 
 fn drawn(l: &Line) -> bool {
-    l.points.len() >= 2
+    l.is_drawn()
 }
 
 fn prefill_now(st: &Server, id: &str) -> anyhow::Result<Vec<Guess>> {

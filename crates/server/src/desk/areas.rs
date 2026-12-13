@@ -84,7 +84,19 @@ pub(super) async fn put_area(
             .photos
             .insert(id.clone(), entry);
     }
-    if let Ok(Some(sidecar)) = st.read_sidecar(&id) {
+    // A photo put on a boulder is saved even with nothing on it yet, so
+    // identify can name the boulder from it straight away.
+    let saved = st.read_sidecar(&id).ok().flatten();
+    let on_boulder = area.as_deref().is_some_and(|a| pack.is_boulder_area(a));
+    let sidecar = match saved {
+        Some(s) => Some(s),
+        None if on_boulder => {
+            let entry = st.entry(&id)?;
+            Some(folder::template(&entry, &st.facts(&entry)?))
+        }
+        None => None,
+    };
+    if let Some(sidecar) = sidecar {
         match st.save_sidecar(&id, sidecar)? {
             Ok(_) => {}
             Err(issues) => eprintln!("desk: {id} area set, sidecar not saved: {issues:?}"),

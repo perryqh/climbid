@@ -6,6 +6,7 @@ use axum::Extension;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State as AxState};
 use axum::http::StatusCode;
+use climbid_engine_topo::format::Line;
 use climbid_engine_topo::validate::Issue;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -91,6 +92,12 @@ pub(super) async fn put_starts(
     let (placed, kept, saved) = tokio::task::spawn_blocking(move || {
         let mut placed = Vec::new();
         let mut kept = Vec::new();
+        let pack = st2.pack();
+        let boulder = |climb: &str| {
+            pack.as_deref()
+                .and_then(|p| p.climbs.get(climb))
+                .is_some_and(|c| c.boulder)
+        };
         let saved = st2.update_lines(&id2, |current| {
             let before = current.map_or_default(|s| s.lines.clone());
             let mut lines = before.clone();
@@ -101,12 +108,14 @@ pub(super) async fn put_starts(
                         l.points = vec![s.at];
                         placed.push(s.climb_uuid.clone());
                     }
+                    // A boulder problem's start, tapped at the crag, is its whole
+                    // pin; a route's is where its line will start.
+                    None if boulder(&s.climb_uuid) => {
+                        lines.push(Line::pin(&s.climb_uuid, &s.climb_name, s.at));
+                        placed.push(s.climb_uuid.clone());
+                    }
                     None => {
-                        lines.push(climbid_engine_topo::format::Line::start_only(
-                            &s.climb_uuid,
-                            &s.climb_name,
-                            s.at,
-                        ));
+                        lines.push(Line::start_only(&s.climb_uuid, &s.climb_name, s.at));
                         placed.push(s.climb_uuid.clone());
                     }
                 }

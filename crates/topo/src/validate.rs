@@ -1,6 +1,6 @@
 //! Checks a sidecar on its own, against its photo file, and against a climbid-data pack.
 
-use crate::format::{LEGACY_SCHEMAS, Line, Pt, SCHEMA, Sidecar};
+use crate::format::{LEGACY_SCHEMAS, Line, Pt, SCHEMA, Shape, Sidecar};
 use crate::pack::Pack;
 use crate::photo::PhotoFacts;
 use serde::Serialize;
@@ -229,6 +229,14 @@ fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(Str
             "needs at least 1 point (its start), has 0".into(),
         );
     }
+    if line.is_pin() {
+        check_pin(line, at, err);
+    } else if line.approximate {
+        err(
+            at(".approximate"),
+            "only a boulder problem's pin can be approximate".into(),
+        );
+    }
     for (i, pt) in line.points.iter().enumerate() {
         if !in_unit(pt) {
             err(at(&format!(".points[{i}]")), out_of_range(pt));
@@ -266,6 +274,24 @@ fn check_line(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(Str
         if !in_unit(&m.at) {
             err(at(&format!(".markers[{i}].at")), out_of_range(&m.at));
         }
+    }
+}
+
+/// A pin is a start and, optionally, a top-out: no more points, and no
+/// segments to hide.
+fn check_pin(line: &Line, at: &dyn Fn(&str) -> String, err: &mut impl FnMut(String, String)) {
+    if line.points.len() > Shape::PIN_POINTS {
+        err(
+            at(".points"),
+            format!(
+                "a pin has its start and at most its top-out ({} points), has {}",
+                Shape::PIN_POINTS,
+                line.points.len()
+            ),
+        );
+    }
+    if !line.hidden.is_empty() {
+        err(at(".hidden"), "a pin has no segments to hide".into());
     }
 }
 
@@ -366,6 +392,8 @@ mod tests {
             end: EndKind::Top,
             markers: vec![],
             note: String::new(),
+            shape: crate::format::Shape::Line,
+            approximate: false,
         }
     }
 
@@ -380,6 +408,7 @@ mod tests {
                 gps: Some([43.41363, -89.71238]),
                 area_uuid: Some(pk::FLATIRON.into()),
                 role: Role::Reference,
+                boulder: false,
             },
             "2026-12-03T00:00:00Z".into(),
         );
@@ -440,6 +469,7 @@ mod tests {
                     area_uuid: area.into(),
                     grade: None,
                     left_right_index: *index,
+                    boulder: false,
                 },
             );
         }
@@ -537,6 +567,7 @@ mod tests {
                     area_uuid: pk::PEDESTAL.into(),
                     grade: None,
                     left_right_index: Some(9),
+                    boulder: false,
                 },
             );
             p
@@ -611,6 +642,7 @@ mod tests {
             area_uuid: "a".into(),
             grade: None,
             left_right_index: Some(0),
+            boulder: false,
         };
         assert_eq!(c.known_left_right(), Some(0));
         c.left_right_index = Some(crate::pack::UNKNOWN_LEFT_RIGHT - 1);
@@ -677,6 +709,46 @@ mod tests {
             pack: Some(&pack),
         };
         assert_eq!(validate(&s, &ctx), vec![]);
+    }
+
+    #[test]
+    fn a_pin_with_its_start_or_its_top_out_passes() {
+        let pack = Pack::from_connection(&pk::connection()).unwrap();
+        let ctx = Context {
+            file_stem: Some("p1"),
+            photo: None,
+            pack: Some(&pack),
+        };
+        let mut s = sidecar();
+        s.lines[0].shape = Shape::Pin;
+        s.lines[0].approximate = true;
+        s.lines[0].points = vec![[0.4, 0.9]];
+        assert_eq!(validate(&s, &ctx), vec![]);
+        s.lines[0].points.push([0.42, 0.6]);
+        s.lines[0].approximate = false;
+        assert_eq!(validate(&s, &ctx), vec![]);
+    }
+
+    #[test]
+    fn a_pin_has_at_most_two_points_and_nothing_hidden() {
+        let mut s = sidecar();
+        s.lines[0].shape = Shape::Pin;
+        s.lines[0].points = vec![[0.4, 0.9], [0.42, 0.6], [0.45, 0.3]];
+        s.lines[0].hidden = vec![[0, 1]];
+        let issues = validate(&s, &Context::default());
+        assert_eq!(errors(&issues), ["lines[0].points", "lines[0].hidden"]);
+        s.lines[0].points.clear();
+        s.lines[0].hidden.clear();
+        let issues = validate(&s, &Context::default());
+        assert_eq!(errors(&issues), ["lines[0].points"]);
+    }
+
+    #[test]
+    fn only_a_pin_can_be_approximate() {
+        let mut s = sidecar();
+        s.lines[0].approximate = true;
+        let issues = validate(&s, &Context::default());
+        assert_eq!(errors(&issues), ["lines[0].approximate"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 2.4.0
+  version: 2.5.0
   description: |
     Authentication: a static API key, sent as `Authorization: Bearer <key>`.
     The API serves scripts and the accuracy eval; climbers identify through the
@@ -25,6 +25,13 @@ info:
     answer is the first crop that matches, with lines in fractions of the whole
     photo, or `no_match` (never "not sure"). Crops are compared with references
     near the fix only.
+
+    Since 2.5.0 a boulder problem can be marked with a pin instead of a line:
+    its `line` has `shape: pin`, one point where it starts and, optionally, a
+    second where it tops out (draw a short arrow). An `approximate` pin marks
+    roughly where the problem goes, its start not yet confirmed. On a match
+    with a boulder, `also_on_boulder` lists its problems that `climbs` doesn't
+    mark. Older clients that ignore `shape` should skip lines with one point.
 
     Coordinates: every point is `[x, y]` as fractions (0 to 1) of the photo as
     shown upright, that is after its EXIF orientation is applied, origin top left.
@@ -171,6 +178,37 @@ paths:
                         tier: legend_only
                         line: null
                     photo_kept: false
+                boulder_match:
+                  value:
+                    request_id: 5e1d7c3b9a2f4e60
+                    status: match
+                    image: { width: 3000, height: 4000 }
+                    area_uuid: 7d1c5b3a-2e4f-5a6b-8c9d-1e2f3a4b5c6d
+                    area_name: Example Boulder
+                    climbs:
+                      - climb_uuid: 2b3c4d5e-6f7a-5b8c-9d0e-1f2a3b4c5d6e
+                        name: Example Sit
+                        tier: solid
+                        line:
+                          shape: pin
+                          points: [[0.38, 0.81], [0.44, 0.35]]
+                          dashed: []
+                        grade: V3
+                        sit_start: true
+                      - climb_uuid: 3c4d5e6f-7a8b-5c9d-0e1f-2a3b4c5d6e7f
+                        name: Example Arete
+                        tier: solid
+                        line:
+                          shape: pin
+                          approximate: true
+                          points: [[0.72, 0.78]]
+                          dashed: []
+                        grade: V1
+                    also_on_boulder:
+                      - climb_uuid: 4d5e6f7a-8b9c-5d0e-1f2a-3b4c5d6e7f8a
+                        name: Example Traverse
+                        grade: V2
+                    photo_kept: false
                 no_match:
                   value:
                     request_id: 9a0b1c2d3e4f5a6b
@@ -278,6 +316,14 @@ components:
           type: array
           description: One entry per climb, ordered left to right by where the line starts.
           items: { $ref: "#/components/schemas/Climb" }
+        also_on_boulder:
+          type: array
+          description: |
+            Added in 2.5.0; absent from older servers, and absent when empty. Only for
+            `match` with a boulder (an area whose climbs are mostly boulder problems):
+            its problems that `climbs` doesn't mark, left to right, to list as "Also on
+            this boulder". Nothing is drawn for them.
+          items: { $ref: "#/components/schemas/Problem" }
         suggestions:
           type: array
           maxItems: 3
@@ -319,6 +365,20 @@ components:
         name:
           type: string
           description: Added in 1.2.0. The wall's name, when the service knows it.
+    Problem:
+      type: object
+      required: [climb_uuid, name]
+      properties:
+        climb_uuid:
+          type: string
+        name:
+          type: string
+        grade:
+          type: string
+          description: The problem's grade, when the service knows it.
+        mountain_project_url:
+          type: string
+          pattern: "^https://www\\.mountainproject\\.com/route/[0-9]+$"
     Climb:
       type: object
       required: [climb_uuid, name, tier, line]
@@ -347,14 +407,27 @@ components:
           type: string
           pattern: "^https://www\\.mountainproject\\.com/route/[0-9]+$"
           description: Added in 1.2.0. The climb's Mountain Project page, when the service knows its id.
+        sit_start:
+          type: boolean
+          description: Added in 2.5.0; absent when false. A boulder problem that starts sitting.
     Line:
       type: object
       required: [points, dashed]
       properties:
+        shape:
+          type: string
+          enum: [pin]
+          description: |
+            Added in 2.5.0; absent for a route line. `pin`: a boulder problem, marked
+            where it starts (`points[0]`) and, when there is a second point, where it
+            tops out. `dashed` is then empty.
+        approximate:
+          type: boolean
+          description: Added in 2.5.0; pins only, absent when false. The pin marks roughly where the problem goes; its start isn't confirmed yet (draw it hollow).
         points:
           type: array
-          description: Polyline from the start of the climb to its top, as `[x, y]` fractions of the upright photo. Points may fall slightly outside 0 to 1 where the line leaves the frame; clip when drawing.
-          minItems: 2
+          description: Polyline from the start of the climb to its top, as `[x, y]` fractions of the upright photo, or a pin's start and top-out. Points may fall slightly outside 0 to 1 where the line leaves the frame; clip when drawing.
+          minItems: 1
           items:
             type: array
             items: { type: number }

@@ -49,6 +49,12 @@ pub struct Photo {
     pub area_uuid: Option<String>,
     #[serde(default)]
     pub role: Role,
+    /// The photo shows a boulder: its area's climbs are boulder problems. Such a
+    /// photo is a reference from the start, before any problem on it is marked,
+    /// so identify can name the boulder and list its problems. Set on save from
+    /// the pack; left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub boulder: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -68,8 +74,12 @@ pub struct Line {
     pub climb_uuid: String,
     /// Name when drawn. For people reading the file; never used for joins.
     pub climb_name: String,
-    /// Clicked control points, start first. One point alone is a start only
-    /// (see [`Line::is_start_only`]).
+    /// How the climb is marked: a route line (the default) or a boulder problem's pin.
+    #[serde(default, skip_serializing_if = "Shape::is_line")]
+    pub shape: Shape,
+    /// Clicked control points, start first. On a line, one point alone is a
+    /// start only (see [`Line::is_start_only`]). A pin has its start, then
+    /// optionally where the problem tops out.
     pub points: Vec<Pt>,
     /// Point-index ranges `[a, b]` whose segments are out of view (behind an arete, over a roof).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -82,6 +92,32 @@ pub struct Line {
     pub markers: Vec<Marker>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// A pin placed roughly: the problem goes about here, but its exact start
+    /// isn't known yet. Pins only; left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+}
+
+/// How a climb is marked on a photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    /// A route line from its start up to where it ends.
+    #[default]
+    Line,
+    /// A boulder problem: a pin where it starts, and optionally a second point
+    /// where it tops out, drawn as a short arrow.
+    Pin,
+}
+
+impl Shape {
+    /// Most points a pin has: its start and its top-out.
+    pub const PIN_POINTS: usize = 2;
+
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+    pub fn is_line(&self) -> bool {
+        *self == Shape::Line
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -90,6 +126,8 @@ pub enum StartKind {
     #[default]
     Ground,
     Ledge,
+    /// A boulder problem's sit start.
+    Sit,
     /// Starts from another climb's line.
     Shared,
 }
@@ -129,23 +167,42 @@ impl Line {
         Self {
             climb_uuid: climb_uuid.to_string(),
             climb_name: climb_name.to_string(),
+            shape: Shape::Line,
             points: vec![at],
             hidden: vec![],
             start: StartKind::Ground,
             end: EndKind::Top,
             markers: vec![],
             note: String::new(),
+            approximate: false,
         }
     }
 
-    /// Just a start point, not drawn yet.
-    pub fn is_start_only(&self) -> bool {
-        self.points.len() == 1
+    /// A boulder problem's pin at `at`, with no top-out yet.
+    pub fn pin(climb_uuid: &str, climb_name: &str, at: Pt) -> Self {
+        Self {
+            shape: Shape::Pin,
+            ..Self::start_only(climb_uuid, climb_name, at)
+        }
     }
 
-    /// Drawn: two points or more, so it can be shown, matched and spread.
+    /// A boulder problem's pin rather than a route line.
+    pub fn is_pin(&self) -> bool {
+        self.shape == Shape::Pin
+    }
+
+    /// A route line with just its start point, not drawn yet.
+    pub fn is_start_only(&self) -> bool {
+        !self.is_pin() && self.points.len() == 1
+    }
+
+    /// Finished enough to show, match and spread: a route line with two points
+    /// or more, or a pin (one point, or two with its top-out).
     pub fn is_drawn(&self) -> bool {
-        self.points.len() >= 2
+        match self.shape {
+            Shape::Line => self.points.len() >= 2,
+            Shape::Pin => (1..=Shape::PIN_POINTS).contains(&self.points.len()),
+        }
     }
 }
 
@@ -258,6 +315,43 @@ mod tests {
         let mut drawn = back.lines[0].clone();
         drawn.points.push([0.42, 0.5]);
         assert!(drawn.is_drawn() && !drawn.is_start_only());
+    }
+
+    #[test]
+    fn a_pin_is_drawn_with_one_point_or_two() {
+        let mut pin = Line::pin("local:the-egg", "The Egg", [0.3, 0.8]);
+        assert!(pin.is_pin() && pin.is_drawn() && !pin.is_start_only());
+        pin.points.push([0.35, 0.4]);
+        assert!(pin.is_drawn());
+        pin.points.push([0.36, 0.2]);
+        assert!(!pin.is_drawn(), "three points is no pin");
+        pin.points.clear();
+        assert!(!pin.is_drawn());
+    }
+
+    #[test]
+    fn pins_and_boulder_photos_round_trip_and_routes_stay_as_they_were() {
+        let mut s = Sidecar::from_json(
+            r#"{"schema": "climbid-engine/topo@1", "photo": {"id": "p", "width": 1, "height": 1},
+                "updated_at": "x"}"#,
+        )
+        .unwrap();
+        s.photo.boulder = true;
+        let mut pin = Line::pin("local:the-egg", "The Egg", [0.3, 0.8]);
+        pin.approximate = true;
+        pin.start = StartKind::Sit;
+        s.lines.push(pin);
+        s.lines
+            .push(Line::start_only("local:a-route", "A Route", [0.6, 0.9]));
+        let text = s.to_json_pretty();
+        assert!(text.contains("\"boulder\": true"), "{text}");
+        assert!(text.contains("\"shape\": \"pin\""), "{text}");
+        assert!(text.contains("\"approximate\": true"), "{text}");
+        assert!(text.contains("\"start\": \"sit\""), "{text}");
+        // A route line writes neither new field, so its file reads as before.
+        assert_eq!(text.matches("\"shape\"").count(), 1, "{text}");
+        assert_eq!(text.matches("\"approximate\"").count(), 1, "{text}");
+        assert_eq!(Sidecar::from_json(&text).unwrap(), s);
     }
 
     #[test]

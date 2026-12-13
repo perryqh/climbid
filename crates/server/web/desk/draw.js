@@ -35,7 +35,8 @@ function render() {
     const pts = l.points.map(toPx), hidden = hiddenSet(l);
     const guess = isGuess(l);
     const g = el('g', { opacity: sel.line >= 0 && !selected ? 0.75 : 1, class: guess ? 'guess' : '' }, svg);
-    for (let i = 0; i < pts.length - 1; i++) {
+    if (isPinLine(l)) drawPin(g, l, pts, color, selected, guess, u);
+    else for (let i = 0; i < pts.length - 1; i++) {
       const [a, b] = [pts[i], pts[i + 1]];
       // A guess is dotted all along, so it can't pass for a checked line.
       const dash = guess ? { 'stroke-dasharray': `${2 * u} ${7 * u}` }
@@ -43,7 +44,7 @@ function render() {
       el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: 'rgba(255,255,255,.9)', 'stroke-width': (selected ? 8 : 6) * u, 'stroke-linecap': 'round', ...dash }, g);
       el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: color, 'stroke-width': (selected ? 4 : 3) * u, 'stroke-linecap': 'round', ...dash }, g);
     }
-    pts.forEach(([x, y], k) => {
+    if (!isPinLine(l)) pts.forEach(([x, y], k) => {
       if (selected || k === 0) {
         const big = selected && k === sel.point;
         el('circle', { cx: x, cy: y, r: (big ? 7 : selected ? 5 : 3) * u, fill: big ? '#fff' : color, stroke: '#000', 'stroke-width': u }, g);
@@ -69,10 +70,41 @@ function render() {
       fill: '#fff', stroke: '#000', 'stroke-width': 3 * u, 'paint-order': 'stroke', class: 'order-preview' }, svg);
     t.textContent = c ? c.name : '?';
   }
-  $('mode').textContent = pieceMode ? 'Rock pieces' : maskMode ? 'Rock mask' : sel.line >= 0 ? `Drawing ${lines()[sel.line].climb_name}` : '';
+  const drawing = sel.line >= 0 ? lines()[sel.line] : null;
+  $('mode').textContent = pieceMode ? 'Rock pieces' : maskMode ? 'Rock mask'
+    : drawing ? `${isPinLine(drawing) ? 'Pinning' : 'Drawing'} ${drawing.climb_name}` : '';
   $('mask-mode').classList.toggle('on', maskMode);
   renderTools();
   renderNext();
+}
+
+/**
+ * A boulder problem's pin: a ring at its start, solid when the start is known
+ * and hollow and dashed when it's only roughly here, and an arrow up to where
+ * it tops out when that is marked. `pts` are in image pixels.
+ */
+function drawPin(g, l, pts, color, selected, guess, u) {
+  const dots = guess ? { 'stroke-dasharray': `${2 * u} ${7 * u}` } : {};
+  if (pts.length === 2) {
+    const [a, b] = pts, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len) {
+      const ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len, size = Math.min(16 * u, len / 2);
+      const side = (s) => [b[0] - size * (ux * 0.87 - s * uy * 0.5), b[1] - size * (uy * 0.87 + s * ux * 0.5)];
+      const arrow = [a, b, side(1), b, side(-1)].map((p) => p.join(',')).join(' ');
+      for (const [stroke, w] of [['rgba(255,255,255,.9)', selected ? 8 : 6], [color, selected ? 4 : 3]]) {
+        el('polyline', { points: arrow, fill: 'none', stroke, 'stroke-width': w * u, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...dots }, g);
+      }
+    }
+  }
+  pts.forEach(([x, y], k) => {
+    const big = selected && k === sel.point;
+    if (k === 0) {
+      const rough = l.approximate ? { fill: 'rgba(255,255,255,.55)', stroke: color, 'stroke-dasharray': `${4 * u} ${3 * u}` } : { fill: color, stroke: '#000' };
+      el('circle', { cx: x, cy: y, r: (big ? 11 : 9) * u, 'stroke-width': (l.approximate ? 3 : 1.5) * u, class: 'pin', ...rough }, g);
+    } else if (selected) {
+      el('circle', { cx: x, cy: y, r: (big ? 7 : 5) * u, fill: big ? '#fff' : color, stroke: '#000', 'stroke-width': u }, g);
+    }
+  });
 }
 
 /** The buttons over the photo do what keys do, for a tablet with no keyboard. */

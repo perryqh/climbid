@@ -113,10 +113,14 @@
     <ol id="lines"></ol>
     <p id="lines-removed" hidden></p>
     <div id="line-props" hidden>
-      <label>Start <select id="start">
-        <option value="ground">ground</option><option value="ledge">ledge</option><option value="shared">shared</option>
+      <label title="A route gets a line; a boulder problem a pin where it starts">Mark as <select id="mark-as">
+        <option value="line">line</option><option value="pin">pin (boulder problem)</option>
       </select></label>
-      <label>End <select id="end">
+      <label id="approximate-row" hidden title="The problem goes about here; its exact start isn't known yet"><input id="approximate" type="checkbox"> Roughly here (start not confirmed)</label>
+      <label>Start <select id="start">
+        <option value="ground">ground</option><option value="ledge">ledge</option><option value="shared">shared</option><option value="sit">sit</option>
+      </select></label>
+      <label id="end-row">End <select id="end">
         <option value="top">top</option><option value="anchor">anchor</option>
         <option value="lower_off">lower off</option><option value="continues">continues</option>
       </select></label>

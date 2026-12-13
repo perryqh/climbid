@@ -32,6 +32,11 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_with(setup: impl FnOnce(State) -> State) -> Fixture {
+    fixture_from(pk::write, setup)
+}
+
+/// [`fixture_with`], its pack written by `write_pack`.
+fn fixture_from(write_pack: fn(&std::path::Path), setup: impl FnOnce(State) -> State) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("field");
     std::fs::create_dir_all(photos.join("files/photos")).unwrap();
@@ -54,7 +59,7 @@ fn fixture_with(setup: impl FnOnce(State) -> State) -> Fixture {
     )
     .unwrap();
     let pack = dir.path().join("pack.db");
-    pk::write(&pack);
+    write_pack(&pack);
     let annotations = dir.path().join("annotations.db");
     let state = Arc::new(setup(
         State::load(&photos, &annotations, Some(&pack)).unwrap(),
@@ -2050,4 +2055,103 @@ async fn without_a_pack_a_photos_wall_cant_be_set() {
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+}
+
+#[tokio::test]
+async fn a_photo_put_on_a_boulder_is_saved_as_one_and_its_starts_become_pins() {
+    let saved = Arc::new(Mutex::new(Vec::<Sidecar>::new()));
+    let s2 = saved.clone();
+    let f = fixture_from(pk::write_with_boulder, move |s| {
+        s.with_on_save(Arc::new(move |_, _, sc| s2.lock().unwrap().push(sc)))
+    });
+    // No lines yet: putting it on the boulder still saves it, as a boulder, so
+    // the live index takes it as a reference straight away.
+    let body = serde_json::json!({ "area_uuid": pk::EGG }).to_string();
+    let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/area", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+    assert_eq!(a["saved"], true);
+    assert_eq!(a["sidecar"]["photo"]["boulder"], true);
+    assert_eq!(a["sidecar"]["photo"]["area_uuid"], pk::EGG);
+    assert_eq!(a["sidecar"]["lines"], serde_json::json!([]));
+    {
+        let hooked = saved.lock().unwrap();
+        assert_eq!(hooked.len(), 1);
+        assert!(hooked[0].photo.boulder && hooked[0].lines.is_empty());
+        assert!(climbid_engine_matcher::identify::Reference::counts(
+            &hooked[0]
+        ));
+    }
+
+    // A boulder problem's start tapped at the crag is its whole pin; a
+    // route's is still a start only.
+    let body = starts_body(&[
+        (pk::EGG_SIT, "Egg Sit", [0.4, 0.8]),
+        (pk::BIG_FLAT_IRON, "Big Flat Iron", [0.7, 0.9]),
+    ]);
+    let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/starts", body).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+    let lines = &a["sidecar"]["lines"];
+    assert_eq!(lines[0]["shape"], "pin");
+    assert_eq!(lines[0]["points"], serde_json::json!([[0.4, 0.8]]));
+    assert!(lines[1].get("shape").is_none(), "{lines}");
+
+    // Off the boulder again: the next save says so.
+    let body = serde_json::json!({ "area_uuid": pk::FLATIRON }).to_string();
+    let (s, out) = call(&f.app, "PUT", "/api/photos/flat_1/area", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+    assert!(a["sidecar"]["photo"].get("boulder").is_none(), "{a}");
+}
+
+#[tokio::test]
+async fn the_desk_saves_a_rough_pin_and_refuses_a_pin_with_three_points() {
+    let f = fixture_from(pk::write_with_boulder, |s| s);
+    let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+    let mut sidecar = a["sidecar"].clone();
+    sidecar["lines"] = serde_json::json!([{
+        "climb_uuid": pk::EGG_STAND, "climb_name": "Egg Stand", "shape": "pin",
+        "approximate": true, "start": "sit", "points": [[0.5, 0.8]]
+    }]);
+    let (s, out) = call(
+        &f.app,
+        "PUT",
+        "/api/photos/flat_1/annotation",
+        Some(sidecar.to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let (_, a) = call(&f.app, "GET", "/api/photos/flat_1/annotation", None).await;
+    let l = &a["sidecar"]["lines"][0];
+    assert_eq!(
+        (
+            l["shape"].as_str(),
+            l["approximate"].as_bool(),
+            l["start"].as_str()
+        ),
+        (Some("pin"), Some(true), Some("sit"))
+    );
+    // Its photo's area isn't a boulder (the Flatiron): it isn't saved as one.
+    assert!(a["sidecar"]["photo"].get("boulder").is_none());
+    // The desk list counts a pin as drawn, not as a start to draw.
+    let (_, list) = call(&f.app, "GET", "/api/photos", None).await;
+    assert_eq!(
+        (list[0]["lines"].as_u64(), list[0]["starts"].as_u64()),
+        (Some(1), Some(0))
+    );
+
+    sidecar["lines"][0]["points"] = serde_json::json!([[0.5, 0.8], [0.5, 0.5], [0.5, 0.2]]);
+    let (s, out) = call(
+        &f.app,
+        "PUT",
+        "/api/photos/flat_1/annotation",
+        Some(sidecar.to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+    assert!(
+        out["issues"].to_string().contains("a pin has its start"),
+        "{out}"
+    );
 }

@@ -69,7 +69,7 @@ pub(super) async fn carry_lines(
         let drawn: Vec<&climbid_engine_topo::format::Line> = source
             .iter()
             .flat_map(|s| s.lines.iter())
-            .filter(|l| l.points.len() >= 2)
+            .filter(|l| l.is_drawn())
             .collect();
         if drawn.is_empty() {
             return Err(ApiError::unprocessable(format!(
@@ -117,14 +117,8 @@ pub(super) async fn carry_lines(
         };
         let saved = st2
             .update_lines(&id, |current| {
-                let mut keep: Vec<climbid_engine_topo::format::Line> =
-                    current.map_or_default(|s| {
-                        s.lines
-                            .iter()
-                            .filter(|l| l.points.len() >= 2)
-                            .cloned()
-                            .collect()
-                    });
+                let mut keep: Vec<climbid_engine_topo::format::Line> = current
+                    .map_or_default(|s| s.lines.iter().filter(|l| l.is_drawn()).cloned().collect());
                 for (src, c) in lines.iter().zip(&carried) {
                     let uuid = src.climb_uuid.clone();
                     if keep.iter().any(|l| l.climb_uuid == uuid) {
@@ -221,11 +215,9 @@ pub(super) async fn confirm_guesses(
         let sidecar = st2.read_sidecar(&id2).map_err(ApiError::internal)?;
         let guessed = st2.guessed_climbs(&id2);
         for c in &climbs {
-            let drawn = sidecar.as_ref().is_some_and(|s| {
-                s.lines
-                    .iter()
-                    .any(|l| &l.climb_uuid == c && l.points.len() >= 2)
-            });
+            let drawn = sidecar
+                .as_ref()
+                .is_some_and(|s| s.lines.iter().any(|l| &l.climb_uuid == c && l.is_drawn()));
             if !drawn {
                 return Err(ApiError::not_found(format!(
                     "{id2} has no saved line for {c}"

@@ -86,7 +86,7 @@ pub(super) async fn put_check(
             .and_then(|s| {
                 s.lines
                     .iter()
-                    .find(|l| l.climb_uuid == climb && l.points.len() >= 2)
+                    .find(|l| l.climb_uuid == climb && l.is_drawn())
             })
             .ok_or_else(|| {
                 ApiError::not_found(format!("{id} has no saved line for {climb}; save it first"))

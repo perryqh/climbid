@@ -55,6 +55,7 @@ function act(px, shift, e) {
     return;
   }
   if (tool) { useTool(px); return; }
+  if (sel.line >= 0 && isPinLine(lines()[sel.line])) { placePin(px); return; }
   const seg = hitSegment(px, sel.line);
   if (seg >= 0) {
     const l = lines()[sel.line];
@@ -81,6 +82,22 @@ function act(px, shift, e) {
   });
   if (snapped(px, at)) markMethod(cur.id, l.climb_uuid, 'snapped');
   if (follow && last) followSegment(sel.line, last, pt);
+}
+
+/**
+ * A tap on a pin's photo: its start first, then where it tops out. A pin has
+ * those two points at most, so a later tap moves the top-out.
+ */
+function placePin(px) {
+  const l = lines()[sel.line], pt = toNorm(snap(px, sel.line));
+  const same = (a) => a && a[0] === pt[0] && a[1] === pt[1];
+  if (l.points.some(same)) return;
+  edit(() => {
+    if (l.points.length < 2) l.points.push(pt);
+    else l.points[1] = pt;
+    sel.point = l.points.length - 1;
+  });
+  hint(pinHint(l.climb_name, l));
 }
 
 function setFollow(on) {
@@ -223,7 +240,9 @@ function setTool(t) {
 function useTool(px) {
   if (sel.line < 0) { setTool(null); return; }
   const l = lines()[sel.line];
-  if (tool === 'hidden') {
+  if (tool === 'hidden' && isPinLine(l)) {
+    hint('A pin has no stretch to hide.');
+  } else if (tool === 'hidden') {
     const seg = hitSegment(px, sel.line);
     if (seg < 0) { hint('That is not on the line. Tap a segment of it.'); return; }
     edit(() => { const h = hiddenSet(l); h.has(seg) ? h.delete(seg) : h.add(seg); setHidden(l, h); });
@@ -239,8 +258,8 @@ function finishLine() {
   sel = { line: -1, point: -1, mask: -1 }; maskMode = false; tool = null;
   // Done on a drawn line walks on to the next climb with no line. Done (or Esc)
   // with nothing being drawn ends the walk.
-  if (done && done.points.length >= 2 && isUnnamed(done)) offerUnnamed();
-  else if (done && done.points.length >= 2) offerNext(done.climb_uuid);
+  if (done && isDrawnLine(done) && isUnnamed(done)) offerUnnamed();
+  else if (done && isDrawnLine(done)) offerNext(done.climb_uuid);
   else { next = null; hint(''); }
   render(); renderSide();
 }

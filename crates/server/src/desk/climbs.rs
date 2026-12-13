@@ -139,6 +139,7 @@ pub(super) async fn search_climbs(
                 name: t.name.clone(),
                 grade: None,
                 left_right_index: None,
+                boulder: false,
             });
         }
     }
@@ -164,6 +165,7 @@ pub(super) async fn all_climbs(AxState(st): Shared) -> Json<AllClimbs> {
                             name: t.name.clone(),
                             grade: None,
                             left_right_index: None,
+                            boulder: false,
                         },
                         area_uuid: None,
                     });
@@ -213,7 +215,7 @@ pub(super) async fn find_lines(
             let Some(s) = st2.read_sidecar(&id).ok().flatten() else {
                 continue;
             };
-            for l in s.lines.iter().filter(|l| l.points.len() >= 2) {
+            for l in s.lines.iter().filter(|l| l.is_drawn()) {
                 let name = st2
                     .pack()
                     .as_deref()

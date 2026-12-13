@@ -7,7 +7,7 @@
 use crate::identify::{Index, Reference, identify_with};
 use crate::matcher::Extracted;
 use crate::transfer::{PairGeometry, Params, Tier, project_line};
-use climbid_engine_topo::format::{Line, Pt};
+use climbid_engine_topo::format::{Line, Pt, Shape};
 
 pub use climbid_engine_lines::carry::MIN_IN_FRAME;
 
@@ -36,7 +36,7 @@ pub fn carry(from: &Extracted, to: &Extracted, lines: &[&Line], p: &Params) -> V
     lines
         .iter()
         .map(|l| {
-            if !ok || l.points.len() < 2 {
+            if !ok || !l.is_drawn() {
                 return Carried::Unplaced;
             }
             match project_line(l, &g, p) {
@@ -89,7 +89,7 @@ pub fn guesses(
                 .iter()
                 .find(|s| s.climb_uuid == l.line.climb_uuid)?;
             let line = to_line(src, &l.line.points, &l.line.hidden)?;
-            (line.points.len() >= 2).then(|| Guess {
+            line.is_drawn().then(|| Guess {
                 from: l.reference.clone(),
                 line,
             })
@@ -129,7 +129,11 @@ pub fn carry_by_picks(
     Ok(lines
         .iter()
         .zip(out)
-        .map(|(l, e)| e.map_or(Carried::Unplaced, |e| Carried::Redrawn(from_editable(l, e))))
+        .map(|(l, e)| match e {
+            // A route line's start alone isn't drawn yet, so it isn't carried.
+            Some(e) if l.is_drawn() => Carried::Redrawn(from_editable(l, e)),
+            _ => Carried::Unplaced,
+        })
         .collect())
 }
 
@@ -137,10 +141,37 @@ pub fn carry_by_picks(
 /// with the source's hidden stretches kept (`climbid_engine_lines::editable`,
 /// the same conversion the browser makes). Markers don't carry over.
 fn to_line(src: &Line, pts: &[Pt], hidden: &[bool]) -> Option<Line> {
+    if src.is_pin() {
+        return to_pin(src, pts);
+    }
     Some(from_editable(
         src,
         climbid_engine_lines::editable(pts, hidden)?,
     ))
+}
+
+/// A boulder problem's pin from its projected points: the start (the first),
+/// which must land on the photo, and the top-out (the last) when the source has
+/// one and it lands there too.
+// Exact on purpose: the checks refuse only a point repeating the one before.
+#[allow(clippy::float_cmp)]
+fn to_pin(src: &Line, pts: &[Pt]) -> Option<Line> {
+    let on_photo = |q: &&Pt| q.iter().all(|v| (0.0..=1.0).contains(v));
+    let round = |q: &Pt| q.map(|v| (v * 1e5).round() / 1e5);
+    let start = pts.first().filter(on_photo)?;
+    let mut points = vec![round(start)];
+    if src.points.len() == Shape::PIN_POINTS
+        && let Some(top) = pts.last().filter(on_photo)
+        && round(top) != points[0]
+    {
+        points.push(round(top));
+    }
+    Some(Line {
+        points,
+        hidden: vec![],
+        markers: vec![],
+        ..src.clone()
+    })
 }
 
 /// `src` with an editable line's points and hidden ranges. Markers don't carry over.
@@ -154,6 +185,8 @@ fn from_editable(src: &Line, e: climbid_engine_lines::Editable) -> Line {
         end: src.end,
         markers: vec![],
         note: src.note.clone(),
+        shape: src.shape,
+        approximate: src.approximate,
     }
 }
 
@@ -172,7 +205,62 @@ mod tests {
             end: EndKind::Anchor,
             markers: vec![],
             note: "the wide one".into(),
+            shape: Shape::Line,
+            approximate: false,
         }
+    }
+
+    fn pin(points: Vec<Pt>) -> Line {
+        Line {
+            shape: Shape::Pin,
+            approximate: true,
+            start: StartKind::Sit,
+            ..line(points)
+        }
+    }
+
+    #[test]
+    fn a_pin_keeps_its_start_and_its_top_out_where_they_land_on_the_photo() {
+        let pts = vec![[0.3, 0.9], [0.31, 0.7], [0.32, 0.5]];
+        let l = to_line(&pin(vec![[0.0, 0.0], [0.0, 0.1]]), &pts, &[false; 2]).unwrap();
+        assert_eq!(l.points, vec![[0.3, 0.9], [0.32, 0.5]]);
+        assert!(l.is_pin() && l.approximate && l.hidden.is_empty());
+        assert_eq!(l.start, StartKind::Sit);
+        // No top-out on the source: the start alone.
+        let l = to_line(&pin(vec![[0.0, 0.0]]), &pts[..1], &[]).unwrap();
+        assert_eq!(l.points, vec![[0.3, 0.9]]);
+        // The top-out lands off the photo: the start alone.
+        let off = vec![[0.3, 0.9], [0.3, 0.2], [0.3, -0.3]];
+        let l = to_line(&pin(vec![[0.0, 0.0], [0.0, 0.1]]), &off, &[false; 2]).unwrap();
+        assert_eq!(l.points, vec![[0.3, 0.9]]);
+        // The start lands off the photo: nothing to place.
+        assert!(to_line(&pin(vec![[0.0, 0.0]]), &[[1.3, 0.9]], &[]).is_none());
+    }
+
+    #[test]
+    fn a_photo_carries_a_pin_onto_itself_but_not_a_start_only_line() {
+        use crate::matcher::Extracted;
+        let mut out = Vec::new();
+        crate::features::tests_support::texture(480, 640, 7)
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        let a = Extracted::from_bytes(&out).unwrap();
+        let p = Params::default();
+        let start_only = line(vec![[0.6, 0.8]]);
+        let one = pin(vec![[0.4, 0.8]]);
+        let got = carry(&a, &a, &[&one, &start_only], &p);
+        match &got[0] {
+            Carried::Redrawn(l) => {
+                assert!(l.is_pin() && l.approximate, "{l:?}");
+                assert_eq!(l.points.len(), 1);
+                assert!((l.points[0][0] - 0.4).abs() < 0.02 && (l.points[0][1] - 0.8).abs() < 0.02);
+            }
+            c @ Carried::Unplaced => panic!("{c:?}"),
+        }
+        assert_eq!(got[1], Carried::Unplaced);
     }
 
     #[test]
@@ -433,12 +521,16 @@ mod tests {
         let out = carry_by_picks(&[&off, &on], SIZE, SIZE, &inner).unwrap();
         assert_eq!(out[0], Carried::Unplaced);
         assert!(matches!(out[1], Carried::Redrawn(_)), "{out:?}");
-        // A line with a single point has nothing to carry.
+        // A route line's start alone has nothing to carry; a pin's does.
         let dot = line(vec![[0.5, 0.5]]);
-        assert_eq!(
-            carry_by_picks(&[&dot], SIZE, SIZE, &picks(&CORNERS)).unwrap(),
-            vec![Carried::Unplaced]
-        );
+        let one = pin(vec![[0.5, 0.5]]);
+        let out = carry_by_picks(&[&dot, &one], SIZE, SIZE, &picks(&CORNERS)).unwrap();
+        assert_eq!(out[0], Carried::Unplaced);
+        let Carried::Redrawn(got) = &out[1] else {
+            panic!("{out:?}")
+        };
+        assert!(got.is_pin() && got.approximate, "{got:?}");
+        assert_eq!(got.points, vec![[0.5, 0.45]]);
     }
 
     #[test]

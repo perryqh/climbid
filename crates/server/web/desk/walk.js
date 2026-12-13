@@ -39,7 +39,7 @@ function walkOrder() {
 /** The next climb after `after` (a climb uuid) with no drawn line and not skipped, wrapping round. */
 function nextClimb(after) {
   const order = walkOrder();
-  const drawn = new Set(lines().filter((l) => l.points.length >= 2).map((l) => l.climb_uuid));
+  const drawn = new Set(lines().filter((l) => isDrawnLine(l)).map((l) => l.climb_uuid));
   const from = order.findIndex((c) => c.uuid === after) + 1;
   for (let k = 0; k < order.length; k++) {
     const c = order[(from + k) % order.length];

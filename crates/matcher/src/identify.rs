@@ -9,9 +9,7 @@ use crate::transfer::{PairGeometry, Params, Projected, Tier, project_line};
 use anyhow::{Context, Result};
 #[cfg(feature = "native")]
 use climbid_engine_topo::folder::Folder;
-#[cfg(feature = "native")]
-use climbid_engine_topo::format::Role;
-use climbid_engine_topo::format::{Line, Sidecar};
+use climbid_engine_topo::format::{Line, Role, Sidecar};
 use climbid_engine_topo::geo::metres;
 #[cfg(feature = "native")]
 use climbid_engine_topo::photo::PhotoFacts;
@@ -49,7 +47,7 @@ pub struct Reference {
     pub scaled: Vec<Extracted>,
 }
 
-/// Every reference photo with at least one drawn line, with its features.
+/// Every reference photo that [`Reference::counts`], with its features.
 #[derive(Default)]
 pub struct Index {
     pub references: Vec<Reference>,
@@ -117,12 +115,10 @@ impl Index {
 impl Reference {
     #[cfg(feature = "native")]
     /// The reference for one photo and its sidecar, or None when the sidecar
-    /// doesn't make it one (not a reference, or no line yet). Features are read
-    /// from (or written to) `cache`, keyed by the photo's hash.
+    /// doesn't make it one (see [`Reference::counts`]). Features are read from
+    /// (or written to) `cache`, keyed by the photo's hash.
     pub fn load(id: &str, photo: &Path, sidecar: Sidecar, cache: &Path) -> Result<Option<Self>> {
-        if sidecar.photo.role != Role::Reference
-            || !sidecar.lines.iter().any(|l| l.points.len() >= 2)
-        {
+        if !Self::counts(&sidecar) {
             return Ok(None);
         }
         let sha = match &sidecar.photo.sha256 {
@@ -143,6 +139,16 @@ impl Reference {
             features,
             scaled,
         }))
+    }
+}
+
+impl Reference {
+    /// Whether a photo with this sidecar is matched against: a reference photo
+    /// with a drawn line or pin, or a photo of a boulder, which counts before
+    /// any of its problems is marked so identify can still name the boulder.
+    pub fn counts(sidecar: &Sidecar) -> bool {
+        sidecar.photo.role == Role::Reference
+            && (sidecar.photo.boulder || sidecar.lines.iter().any(Line::is_drawn))
     }
 }
 
@@ -540,7 +546,7 @@ fn identify_inner(
             .sidecar
             .lines
             .iter()
-            .filter(|l| l.points.len() >= 2 && use_line(r, l))
+            .filter(|l| l.is_drawn() && use_line(r, l))
         {
             let Some(proj) = project_line(l, g, p) else {
                 continue;
@@ -897,6 +903,74 @@ mod tests {
         let id = identify(&index, &query, gps, &["wall", "far"], RADIUS_M, &p);
         assert!(!id.matched());
         assert!(id.lines.is_empty());
+    }
+
+    #[test]
+    fn a_photo_counts_once_it_has_a_drawn_line_or_pin_or_shows_a_boulder() {
+        use climbid_engine_topo::format::Shape;
+        let mut s = reference("wall", None, 7).sidecar;
+        assert!(Reference::counts(&s));
+        s.lines[0].points.truncate(1); // a start only
+        assert!(!Reference::counts(&s));
+        s.lines[0].shape = Shape::Pin; // one point is a whole pin
+        assert!(Reference::counts(&s));
+        s.lines.clear();
+        assert!(!Reference::counts(&s));
+        s.photo.boulder = true;
+        assert!(
+            Reference::counts(&s),
+            "a boulder counts before its problems are marked"
+        );
+        s.photo.role = Role::Test;
+        assert!(!Reference::counts(&s), "held-out photos never count");
+    }
+
+    #[test]
+    fn a_boulder_with_no_marks_matches_and_its_pins_come_through() {
+        use climbid_engine_topo::format::Shape;
+        let mut unmarked = reference("boulder", None, 7);
+        unmarked.sidecar.lines.clear();
+        unmarked.sidecar.photo.boulder = true;
+        unmarked.sidecar.photo.area_uuid = Some("the-egg".into());
+        let query =
+            Extracted::from_image(crate::features::tests_support::texture(480, 640, 7)).unwrap();
+        let p = Params::default();
+        let id = identify(
+            &Index {
+                references: vec![unmarked],
+            },
+            &query,
+            None,
+            &[],
+            RADIUS_M,
+            &p,
+        );
+        assert!(id.matched());
+        assert_eq!(id.best().unwrap().area_uuid.as_deref(), Some("the-egg"));
+        assert!(id.lines.is_empty());
+
+        let mut pinned = reference("boulder", None, 7);
+        let pin = &mut pinned.sidecar.lines[0];
+        pin.shape = Shape::Pin;
+        pin.approximate = true;
+        pin.points = vec![[0.4, 0.8]];
+        let id = identify(
+            &Index {
+                references: vec![pinned],
+            },
+            &query,
+            None,
+            &[],
+            RADIUS_M,
+            &p,
+        );
+        assert_eq!(id.lines.len(), 1);
+        let l = &id.lines[0].line;
+        assert_eq!(
+            (l.shape, l.approximate, l.points.len()),
+            (Shape::Pin, true, 1)
+        );
+        assert!((l.points[0][0] - 0.4).abs() < 0.02 && (l.points[0][1] - 0.8).abs() < 0.02);
     }
 
     #[test]

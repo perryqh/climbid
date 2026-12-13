@@ -49,7 +49,7 @@ async function loadCarryPreview(id) {
   const a = await api('GET', `api/photos/${encodeURIComponent(id)}/annotation`);
   if (!carry || carry.from !== id || a.status !== 200 || !a.json?.sidecar) return;
   const src = a.json.sidecar;
-  const lines = (src.lines || []).filter((l) => l.points.length >= 2);
+  const lines = (src.lines || []).filter((l) => isDrawnLine(l));
   let rust;
   try {
     rust = await climbidLines.carryPicks([src.photo.width, src.photo.height], [cur.sidecar.photo.width, cur.sidecar.photo.height], lines);
@@ -316,7 +316,7 @@ function historyItem(v) {
   const when = document.createElement('span'); when.className = 'when';
   const d = new Date(v.saved_at);
   when.textContent = isNaN(d) ? v.saved_at : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const drawn = v.lines.filter((l) => l.points.length >= 2);
+  const drawn = v.lines.filter((l) => isDrawnLine(l));
   const what = document.createElement('small');
   const names = drawn.map((l) => l.climb_name).join(', ');
   what.textContent = drawn.length
