@@ -81,8 +81,12 @@ async function open(browser, page, { identify = 'match' } = {}) {
   const errors = [];
   tab.on('pageerror', (e) => errors.push(e.message));
   await tab.goto(`${ORIGIN}${page}`);
-  if (page === '/app') await tab.waitForSelector('#signed-in:not([hidden])');
-  else await tab.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  if (page === '/app') {
+    await tab.waitForSelector('#signed-in:not([hidden])');
+  } else {
+    // Not just signed in: the photo inputs listen only once the page says it's ready.
+    await tab.waitForFunction(() => document.body.dataset.ready === 'true');
+  }
   return { context, tab, errors, s };
 }
 

@@ -109,7 +109,8 @@ async function open(browser, o = {}) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${ORIGIN}/capture`);
-  await page.waitForFunction(() => document.getElementById('who').textContent.includes('@'));
+  // Not just signed in: the photo inputs listen only once the page says it's ready.
+  await page.waitForFunction(() => document.body.dataset.ready === 'true');
   if (o.module) await page.waitForFunction(() => phone.ready || phone.off);
   return { context, page, errors, s };
 }
