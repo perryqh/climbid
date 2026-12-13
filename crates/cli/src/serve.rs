@@ -46,20 +46,27 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         host,
         port,
     } = args;
-    // The unit always passes --captures; a server without the web app has no
-    // capture page, so it just doesn't read or create the folder.
+    // The unit always passes --captures. Without the web app there's no
+    // capture page, so the folder isn't created or written; but photos already
+    // captured there are still references, so a folder that exists is read.
+    // (The staging gate's trial run has the web app off and asks for them.)
+    let web_on = !web_origin.is_empty();
+    let read_only_captures = captures
+        .as_ref()
+        .filter(|dir| !web_on && dir.join("photos").is_dir())
+        .cloned();
     let captures = captures.filter(|_| {
-        let on = !web_origin.is_empty();
-        if !on {
-            println!("--captures ignored: the web app is off");
+        if !web_on {
+            println!("--captures: no capture page with the web app off");
         }
-        on
+        web_on
     });
     // Create the captures folder first, so it's read with the photos.
     let captures = captures.as_deref().map(capture::Store::open).transpose()?;
     let extra: Vec<&std::path::Path> = captures
         .iter()
         .map(climbid_engine_store::capture::Store::dir)
+        .chain(read_only_captures.as_deref())
         .collect();
     let open_photos = || climbid_engine_topo::folder::Folder::open_all(&photos, &extra);
     let mut keys: Vec<String> = std::env::var("CLIMBID_ENGINE_API_KEYS")

@@ -67,7 +67,8 @@ impl Drop for Server {
     }
 }
 
-fn serve(dir: &Path) -> Server {
+/// `serve` as the staging gate runs it: an API key, no web app.
+fn serve(dir: &Path, captures: Option<&Path>) -> Server {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -83,6 +84,12 @@ fn serve(dir: &Path) -> Server {
         .arg(dir.join("cache"))
         .arg("--api-keys-file")
         .arg(dir.join("api-keys"))
+        .args(
+            captures
+                .map(|c| ["--captures".as_ref(), c.as_os_str()])
+                .into_iter()
+                .flatten(),
+        )
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -101,7 +108,7 @@ fn serve(dir: &Path) -> Server {
     }
 }
 
-fn check(url: &str, dir: &Path) -> Output {
+fn check(url: &str, dir: &Path, captures: Option<&Path>) -> Output {
     Command::new(BIN)
         .args(["identify-check", "--url", url])
         .arg("--db")
@@ -110,6 +117,12 @@ fn check(url: &str, dir: &Path) -> Output {
         .arg(dir.join("photos"))
         .arg("--api-key-file")
         .arg(dir.join("api-keys"))
+        .args(
+            captures
+                .map(|c| ["--captures".as_ref(), c.as_os_str()])
+                .into_iter()
+                .flatten(),
+        )
         .output()
         .unwrap()
 }
@@ -118,8 +131,8 @@ fn check(url: &str, dir: &Path) -> Output {
 fn each_wall_matches_its_own_reference_and_the_gold_photo_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     data(dir.path());
-    let server = serve(dir.path());
-    let out = check(&server.url, dir.path());
+    let server = serve(dir.path(), None);
+    let out = check(&server.url, dir.path(), None);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success(),
@@ -138,10 +151,38 @@ fn each_wall_matches_its_own_reference_and_the_gold_photo_is_reported() {
 
     // A key the server doesn't know is refused, and that fails the check.
     std::fs::write(dir.path().join("api-keys"), "not-the-key\n").unwrap();
-    let out = check(&server.url, dir.path());
+    let out = check(&server.url, dir.path(), None);
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("MISS reference east: HTTP 401"), "{said}");
+}
+
+#[test]
+fn references_captured_in_field_mode_are_matched_with_the_web_app_off() {
+    let dir = tempfile::tempdir().unwrap();
+    data(dir.path());
+    // The west wall's reference came in through Field Mode: it lives in the
+    // captures folder, which the gate's trial server (no web app) must read.
+    let captures = dir.path().join("captures");
+    std::fs::create_dir_all(captures.join("photos")).unwrap();
+    std::fs::rename(
+        dir.path().join("photos/west.jpg"),
+        captures.join("photos/west.jpg"),
+    )
+    .unwrap();
+    let server = serve(dir.path(), Some(&captures));
+    let out = check(&server.url, dir.path(), Some(&captures));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("ok   reference west"), "{said}");
+    assert!(
+        said.contains("2 of 2 reference photos matched their own wall"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -154,7 +195,7 @@ fn a_server_that_cant_answer_fails_the_check() {
         .local_addr()
         .unwrap()
         .port();
-    let out = check(&format!("http://127.0.0.1:{port}"), dir.path());
+    let out = check(&format!("http://127.0.0.1:{port}"), dir.path(), None);
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("MISS reference east"), "{said}");
@@ -168,7 +209,7 @@ fn with_no_lines_yet_there_is_nothing_to_check() {
     std::fs::write(dir.path().join("photos/new.jpg"), jpeg(7)).unwrap();
     std::fs::write(dir.path().join("api-keys"), "k\n").unwrap();
     drop(Store::open(&dir.path().join("climbid.db")).unwrap());
-    let out = check("http://127.0.0.1:9", dir.path());
+    let out = check("http://127.0.0.1:9", dir.path(), None);
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to check"));
 }
@@ -187,7 +228,7 @@ fn the_nightly_gold_run_reports_misses_without_failing() {
             false,
         )
         .unwrap();
-    let server = serve(dir.path());
+    let server = serve(dir.path(), None);
     let out = Command::new(BIN)
         .args(["identify-check", "--url", &server.url])
         .args(["--references", "0", "--gold", "100"])
