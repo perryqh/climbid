@@ -30,7 +30,7 @@ use axum::{Json, Router};
 use climbid_engine_store::accounts::{Crags, Who};
 use climbid_engine_topo::pack::{Climb, Pack, sort_left_to_right};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) const COVERAGE_HTML: &str = include_str!("../web/app/coverage.html");
@@ -70,19 +70,22 @@ pub struct Reference {
     pub id: String,
     pub area: Option<String>,
     pub climbs: Vec<String>,
+    /// Of `climbs`, the boulder problems marked only "roughly here" on this
+    /// photo: a hollow pin whose start nobody has confirmed at the boulder.
+    pub rough: Vec<String>,
 }
 
 impl Reference {
     /// Photo `id` with its sidecar. Only drawn lines count: a start only (one
     /// point, tapped at the crag) isn't a line identify can show yet.
     pub fn of(id: &str, sidecar: &climbid_engine_topo::format::Sidecar) -> Self {
+        let drawn = || sidecar.lines.iter().filter(|l| l.is_drawn());
         Self {
             id: id.to_string(),
             area: sidecar.photo.area_uuid.clone(),
-            climbs: sidecar
-                .lines
-                .iter()
-                .filter(|l| l.is_drawn())
+            climbs: drawn().map(|l| l.climb_uuid.clone()).collect(),
+            rough: drawn()
+                .filter(|l| l.approximate)
                 .map(|l| l.climb_uuid.clone())
                 .collect(),
         }
@@ -97,6 +100,10 @@ pub struct MissingClimb {
     /// The desk photo to draw it on, when there is one (see [`help_queue`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
+    /// Why that photo: Field Mode tells "on a photo, draw it at the desk"
+    /// (`start`, `tagged`) from "photograph it" (`wall`, or no photo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<Why>,
 }
 
 /// Why a photo was picked to draw a climb on, best first.
@@ -148,6 +155,16 @@ pub struct Wall {
     /// Climbs with no line yet, left to right. Only on walls the user can edit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing: Option<Vec<MissingClimb>>,
+    /// Boulder problems marked only "roughly here" (hollow pins), left to
+    /// right: they count as covered, but their start wants checking at the
+    /// boulder. Only on walls the user can edit, and left out when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rough: Option<Vec<String>>,
+    /// Each climb's Mountain Project page, by climb uuid, where the pack knows
+    /// it: Field Mode links every climb in its to-do list. Only on walls the
+    /// user can edit, and left out when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climb_urls: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mountain_project_url: Option<String>,
 }
@@ -236,6 +253,8 @@ pub fn compute(
     }
     let mut refs_on: HashMap<&str, usize> = HashMap::new();
     let mut drawn: HashSet<&str> = HashSet::new();
+    // Climbs with a mark on some photo that isn't "roughly here".
+    let mut firm: HashSet<&str> = HashSet::new();
     let mut groups: BTreeSet<String> = BTreeSet::new();
     for r in references {
         let area = match desk_area.get(r.id.as_str()) {
@@ -249,6 +268,9 @@ pub fn compute(
         for c in &r.climbs {
             if let Some(climb) = pack.climbs.get(c) {
                 drawn.insert(climb.uuid.as_str());
+                if !r.rough.contains(c) {
+                    firm.insert(climb.uuid.as_str());
+                }
                 groups.insert(group_of(&climb.area_uuid));
             }
         }
@@ -295,22 +317,39 @@ pub fn compute(
                 .crags
                 .as_ref()
                 .is_some_and(|c| c.allows(Some(pack), Some(w)));
-            let missing = editable.then(|| {
-                let mut v: Vec<&Climb> = climbs
-                    .iter()
-                    .copied()
-                    .filter(|c| !drawn.contains(c.uuid.as_str()))
-                    .collect();
+            let left_to_right = |keep: &dyn Fn(&str) -> bool| {
+                let mut v: Vec<&Climb> = climbs.iter().copied().filter(|c| keep(&c.uuid)).collect();
                 sort_left_to_right(&mut v);
-                v.into_iter()
+                v
+            };
+            let missing = editable.then(|| {
+                left_to_right(&|c| !drawn.contains(c))
+                    .into_iter()
                     .map(|c| MissingClimb {
                         uuid: c.uuid.clone(),
                         name: c.name.clone(),
                         grade: c.grade.clone(),
                         photo: None,
+                        why: None,
                     })
                     .collect()
             });
+            let rough = editable
+                .then(|| {
+                    left_to_right(&|c| drawn.contains(c) && !firm.contains(c))
+                        .into_iter()
+                        .map(|c| c.uuid.clone())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| !v.is_empty());
+            let climb_urls = editable
+                .then(|| {
+                    climbs
+                        .iter()
+                        .filter_map(|c| Some((c.uuid.clone(), pack.climb_url(&c.uuid)?)))
+                        .collect::<BTreeMap<_, _>>()
+                })
+                .filter(|m| !m.is_empty());
             Wall {
                 uuid: area.uuid.clone(),
                 name: area.name.clone(),
@@ -325,6 +364,8 @@ pub fn compute(
                 climbs_with_lines: with_lines,
                 editable,
                 missing,
+                rough,
+                climb_urls,
                 mountain_project_url: pack.area_url(w),
             }
         })
@@ -402,6 +443,7 @@ pub fn help_queue(walls: &mut [Wall], photos: &[Drawable]) -> Vec<HelpItem> {
                 });
             let Some((p, why)) = pick else { continue };
             c.photo = Some(p.id.clone());
+            c.why = Some(why);
             out.push(HelpItem {
                 climb_uuid: c.uuid.clone(),
                 name: c.name.clone(),
@@ -490,6 +532,7 @@ mod tests {
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect(),
+            rough: vec![],
         }
     }
 
@@ -564,6 +607,105 @@ mod tests {
             .map(|c| c.uuid.as_str())
             .collect();
         assert!(missing.contains(&THE_FLATIRON), "{missing:?}");
+    }
+
+    fn sidecar_on(id: &str, area: &str) -> climbid_engine_topo::format::Sidecar {
+        use climbid_engine_topo::format::{Photo, Role, Sidecar};
+        Sidecar::new(
+            Photo {
+                id: id.into(),
+                sha256: None,
+                width: 30,
+                height: 40,
+                captured_at: None,
+                gps: None,
+                area_uuid: Some(area.into()),
+                role: Role::Reference,
+                boulder: true,
+            },
+            "2026-12-13T00:00:00Z".into(),
+        )
+    }
+
+    #[test]
+    fn a_rough_pin_is_covered_but_listed_to_check() {
+        use climbid_engine_topo::format::Line;
+        let mut sc = sidecar_on("egg_1", FLATIRON);
+        let mut rough = Line::pin(THE_FLATIRON, "The Flatiron", [0.6, 0.9]);
+        rough.approximate = true;
+        sc.lines.push(rough);
+        sc.lines
+            .push(Line::pin(BIG_FLAT_IRON, "Big Flat Iron", [0.3, 0.9]));
+        let r = Reference::of("egg_1", &sc);
+        assert_eq!(r.climbs, [THE_FLATIRON, BIG_FLAT_IRON]);
+        assert_eq!(r.rough, [THE_FLATIRON]);
+
+        let photos = [photo("egg_1", Some(FLATIRON))];
+        let out = compute(
+            &pack(),
+            &photos,
+            std::slice::from_ref(&r),
+            &crag_admin(&[PARK]),
+        );
+        let flat = wall(&out, FLATIRON);
+        // Both pins count: identify can show them.
+        assert_eq!(flat.climbs_with_lines, 2);
+        assert_eq!(flat.missing.as_ref().unwrap().as_slice(), []);
+        assert_eq!(flat.rough.as_deref(), Some(&[THE_FLATIRON.to_string()][..]));
+
+        // Regular users see status only, never what to check.
+        let out = compute(&pack(), &photos, std::slice::from_ref(&r), &regular());
+        assert_eq!(wall(&out, FLATIRON).rough, None);
+    }
+
+    #[test]
+    fn editable_walls_link_each_climb_to_mountain_project() {
+        let mut p = pack();
+        p.mountain_project
+            .insert(BIG_FLAT_IRON.into(), "105732012".into());
+        p.mountain_project
+            .insert(PEDESTAL_CLIMB.into(), "105732013".into());
+        let photos = [photo("f", Some(FLATIRON)), photo("ped", Some(PEDESTAL))];
+        let out = compute(&p, &photos, &[], &crag_admin(&[FLATIRON]));
+        let urls = wall(&out, FLATIRON).climb_urls.as_ref().unwrap();
+        assert_eq!(
+            urls.get(BIG_FLAT_IRON).map(String::as_str),
+            Some("https://www.mountainproject.com/route/105732012")
+        );
+        assert_eq!(urls.len(), 1, "climbs with no id are left out: {urls:?}");
+        // Not theirs to edit: left out.
+        assert_eq!(wall(&out, PEDESTAL).climb_urls, None);
+        let out = compute(&p, &photos, &[], &regular());
+        assert_eq!(wall(&out, FLATIRON).climb_urls, None);
+    }
+
+    #[test]
+    fn a_firm_mark_on_any_photo_clears_the_rough_one() {
+        use climbid_engine_topo::format::Line;
+        let mut first = sidecar_on("egg_1", FLATIRON);
+        let mut rough = Line::pin(THE_FLATIRON, "The Flatiron", [0.6, 0.9]);
+        rough.approximate = true;
+        first.lines.push(rough);
+        let mut second = sidecar_on("egg_2", FLATIRON);
+        second
+            .lines
+            .push(Line::pin(THE_FLATIRON, "The Flatiron", [0.5, 0.8]));
+        let refs = [
+            Reference::of("egg_1", &first),
+            Reference::of("egg_2", &second),
+        ];
+        let out = compute(
+            &pack(),
+            &[
+                photo("egg_1", Some(FLATIRON)),
+                photo("egg_2", Some(FLATIRON)),
+            ],
+            &refs,
+            &crag_admin(&[PARK]),
+        );
+        let flat = wall(&out, FLATIRON);
+        assert_eq!(flat.rough, None, "left out when none");
+        assert_eq!(flat.climbs_with_lines, 1);
     }
 
     fn wall<'a>(out: &'a CoverageOut, uuid: &str) -> &'a Wall {
@@ -821,6 +963,13 @@ mod tests {
         let flat = wall(&out, FLATIRON).missing.as_ref().unwrap();
         assert_eq!(flat[0].photo.as_deref(), Some("tapped"));
         assert_eq!(flat[1].photo.as_deref(), Some("old"));
+        // The reason goes with each climb too, for Field Mode's to-do list.
+        assert_eq!(flat[0].why, Some(Why::Start));
+        assert_eq!(flat[1].why, Some(Why::Tagged));
+        assert_eq!(
+            wall(&out, PEDESTAL).missing.as_ref().unwrap()[0].why,
+            Some(Why::Wall)
+        );
 
         // With no start or tag, the newest photo of the wall.
         let photos = [
@@ -851,6 +1000,7 @@ mod tests {
             wall(&out, FAR_WALL).missing.as_ref().unwrap()[0].photo,
             None
         );
+        assert_eq!(wall(&out, FAR_WALL).missing.as_ref().unwrap()[0].why, None);
         assert!(
             wall(&out, PEDESTAL)
                 .missing
@@ -887,6 +1037,7 @@ mod tests {
                             name: format!("Climb {i}"),
                             grade: None,
                             photo: None,
+                            why: None,
                         })
                         .collect(),
                 );

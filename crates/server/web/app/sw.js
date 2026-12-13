@@ -65,9 +65,9 @@ const SIGNED_IN = [
 ];
 
 // Answers worth keeping for offline use, but only for the signed-in browser
-// that fetched them: who is signed in, and the climb list the capture and
-// suggest pages search.
-const DATA = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all"];
+// that fetched them: who is signed in, the climb list the capture and suggest
+// pages search, and coverage (what's left to draw on the walls near you).
+const DATA = ["/web/me", "/desk/api/climbs/all", "/suggest/api/climbs/all", "/web/coverage"];
 
 // The extraction module (/web/extract/<version>/...), kept in a cache of its own
 // named for its version: about 17 MB, so it's fetched once, used from here

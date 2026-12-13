@@ -89,6 +89,83 @@ async function loadClimbs() {
   if (q && q.value) search(q.value);
 }
 
+// ---- What's left to draw on each wall: from the coverage answer ----
+//
+// Per climb: "no line" (nothing drawn; with a photo it was tapped or tagged on
+// it's a desk job, else it needs a photo), "check" (a boulder problem with only
+// a hollow "roughly here" pin: confirm its start while standing there), or
+// done (a drawn line or a solid pin). The service worker keeps the last answer
+// (sw.js DATA), so the list works with no signal too, as of the last load.
+
+/** Coverage's walls the viewer can edit, by uuid: {missing: Map(uuid -> why), rough: Set, urls}. */
+function todoFrom(data) {
+  const walls = new Map();
+  for (const w of data.walls || []) {
+    if (!w.missing) continue; // not theirs to edit: nothing to say
+    walls.set(w.uuid, {
+      missing: new Map(w.missing.map((c) => [c.uuid, c.why || null])),
+      rough: new Set(w.rough || []),
+      urls: w.climb_urls || {},
+    });
+  }
+  return walls;
+}
+
+/** One climb's state on `wall` (a todoFrom entry): "photo", "draw", "check" or "done". */
+function climbTodo(wall, uuid) {
+  if (wall.missing.has(uuid)) {
+    const why = wall.missing.get(uuid);
+    return why === "start" || why === "tagged" ? "draw" : "photo";
+  }
+  return wall.rough.has(uuid) ? "check" : "done";
+}
+
+/** Climbs still to do on `wall`: no line yet, or a start to check. */
+function todoCount(wall) {
+  return wall.missing.size + wall.rough.size;
+}
+
+const TODO_TEXT = { photo: "needs a photo", draw: "on a photo, draw at the desk", check: "rough pin, check the start", done: "done" };
+
+let todo = null; // Map from todoFrom; null until coverage loads
+async function loadTodo() {
+  try {
+    const data = await climbid.call("/web/coverage");
+    if (data.has_pack) todo = todoFrom(data);
+  } catch (_) {
+    // No signal and nothing kept: the walls list without counts.
+  }
+  nearKey = "";
+  renderNear();
+}
+
+function span(className, text) {
+  const s = document.createElement("span");
+  s.className = className;
+  s.textContent = text;
+  return s;
+}
+
+/** A small link to the climb on Mountain Project: its page when the pack knows it, else a search. */
+function mpLink(url, name, wallName) {
+  const a = document.createElement("a");
+  a.className = "mp-badge";
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.textContent = "MP";
+  if (url && /^https:\/\/www\.mountainproject\.com\/route\/\d+$/.test(url)) {
+    a.href = url;
+    a.setAttribute("aria-label", `${name} on Mountain Project`);
+  } else {
+    // Pack names number the walls ("05: Pedestal Buttress"); Mountain Project's don't.
+    const wall = (wallName || "").replace(/^\s*\d+[.:]\s*/, "");
+    a.href = `https://www.mountainproject.com/search?q=${encodeURIComponent([name, wall].filter(Boolean).join(" "))}`;
+    a.setAttribute("aria-label", `Search Mountain Project for ${name}`);
+  }
+  a.addEventListener("click", (e) => e.stopPropagation()); // opens the page, doesn't tag the climb
+  return a;
+}
+
 // ---- Walls near the phone: tap one to see its climbs, like the app's tag sheet ----
 
 const NEAR_M = 150;
@@ -114,7 +191,7 @@ function renderNear() {
   }
   const walls = wallsNear(fix);
   // Redraw only when the list or the open wall changes, not on every GPS tick.
-  const key = walls.map((w) => w.uuid).join() + "|" + openWall?.uuid + "|" + [...chosen.keys()].join();
+  const key = walls.map((w) => w.uuid).join() + "|" + openWall?.uuid + "|" + [...chosen.keys()].join() + "|" + (todo !== null);
   if (key === nearKey) return;
   nearKey = key;
   box.replaceChildren();
@@ -123,7 +200,10 @@ function renderNear() {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "chip" + (openWall?.uuid === w.uuid ? " open" : "");
-    b.textContent = `${w.name} · ${Math.round(w.distance_m)} m`;
+    const left = todo && todo.get(w.uuid);
+    const n = left ? todoCount(left) : null;
+    b.textContent = `${w.name} · ${Math.round(w.distance_m)} m` + (n === null ? "" : n ? ` · ${n} to do` : " · all done");
+    if (n) b.classList.add("has-todo");
     b.addEventListener("click", () => {
       openWall = openWall?.uuid === w.uuid ? null : { uuid: w.uuid, name: w.name };
       renderNear();
@@ -133,10 +213,18 @@ function renderNear() {
   if (!openWall) return;
   const list = document.createElement("ul");
   list.className = "matches";
+  const left = todo && todo.get(openWall.uuid);
   for (const c of catalog.climbsIn(openWall.uuid)) {
     const li = document.createElement("li");
     const on = chosen.has(c.uuid);
-    li.textContent = (on ? "✓ " : "") + (c.grade ? `${c.name} · ${c.grade}` : c.name);
+    li.className = "climb-row";
+    li.append(span("climb-name", (on ? "✓ " : "") + (c.grade ? `${c.name} · ${c.grade}` : c.name)));
+    if (left) {
+      const state = climbTodo(left, c.uuid);
+      li.dataset.todo = state;
+      li.append(span(`todo ${state}`, TODO_TEXT[state]));
+    }
+    li.append(mpLink(left && left.urls[c.uuid], c.name, openWall.name));
     li.addEventListener("click", () => {
       if (on) chosen.delete(c.uuid); else chosen.set(c.uuid, c.name);
       renderChosen();
@@ -1240,6 +1328,7 @@ async function render(opening = false) {
   document.getElementById("face-cancel").addEventListener("click", endFace);
   document.getElementById("face-done").addEventListener("click", endFace);
   loadClimbs();
+  loadTodo();
   const fixLine = document.getElementById("fix");
   const pretendAt = typeof pretend === "undefined" ? null : await pretend.setup(me, "capture");
   sensors.watch((text) => { fixLine.textContent = text; renderNear(); }, pretendAt);
@@ -1301,6 +1390,7 @@ async function render(opening = false) {
   // Try again as soon as there's a reason to: signal back, or the page shown
   // again (Android freezes a hidden tab's timers, so the 30 s retry can stall).
   window.addEventListener("online", flush);
+  window.addEventListener("online", loadTodo);
   // The service worker saved or refused a photo in the background: show it.
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", (e) => {

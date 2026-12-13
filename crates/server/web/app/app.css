@@ -124,6 +124,14 @@ input[type=search], main input[type=text] { width: 100%; font: inherit; padding:
 .start-line button { padding: 8px 12px; font-size: 14px; }
 .chip.open { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 #near .matches { flex-basis: 100%; }
+#near .chip.has-todo::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+#near .chip.open.has-todo::before { background: var(--accent-fg); }
+#near .climb-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+#near .climb-row .climb-name { flex: 1 1 auto; }
+#near .todo { font-size: 13px; color: var(--muted); }
+#near .todo.photo, #near .todo.check { color: var(--accent); font-weight: 600; }
+#near .todo.done::before { content: "✓ "; }
+a.mp-badge { font-size: 12px; font-weight: 600; letter-spacing: .03em; color: var(--accent); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; text-decoration: none; min-width: 32px; text-align: center; }
 .invite { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding-top: 12px; }
 .invite label { grid-column: 1 / -1; color: var(--muted); font-size: 14px; }
 .invite input, select { font: inherit; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); min-width: 0; }
