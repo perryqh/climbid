@@ -155,13 +155,14 @@ function mpLink(url, name, wallName) {
   a.textContent = "MP";
   if (url && /^https:\/\/www\.mountainproject\.com\/route\/\d+$/.test(url)) {
     a.href = url;
-    a.setAttribute("aria-label", `${name} on Mountain Project`);
+    a.title = `${name} on Mountain Project`;
   } else {
     // Pack names number the walls ("05: Pedestal Buttress"); Mountain Project's don't.
     const wall = (wallName || "").replace(/^\s*\d+[.:]\s*/, "");
     a.href = `https://www.mountainproject.com/search?q=${encodeURIComponent([name, wall].filter(Boolean).join(" "))}`;
-    a.setAttribute("aria-label", `Search Mountain Project for ${name}`);
+    a.title = `Search Mountain Project for ${name}`;
   }
+  a.setAttribute("aria-label", a.title);
   a.addEventListener("click", (e) => e.stopPropagation()); // opens the page, doesn't tag the climb
   return a;
 }
