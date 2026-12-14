@@ -106,9 +106,10 @@ const tests = {
     ]);
     assert.equal(await page.locator('#climbs > li .swatch.approx').count(), 1);
     assert.equal(await page.textContent('.also-on-boulder h3'), 'Also on this boulder');
-    const also = await page.$$eval('.also-on-boulder li', (ls) => ls.map((l) => [l.querySelector('.climb').textContent, l.querySelector('a.mp').href]));
+    const also = await page.$$eval('.also-on-boulder li', (ls) => ls.map((l) => [l.querySelector('.climb').textContent, l.querySelector('a.mp-badge').href, l.querySelector('a.mp-badge').textContent]));
     assert.equal(also[0][0], 'Egg Traverse V2');
     assert.equal(also[0][1], MP_URL);
+    assert.equal(also[0][2], 'MP');
     assert.equal(also[1][0], 'Egg Top');
     assert.match(also[1][1], /mountainproject\.com\/search\?q=Egg%20Top%20The%20Egg/);
     assert.equal(await page.evaluate((r) => answerTitle(r), ANSWER), 'The Egg · 4 climbs');

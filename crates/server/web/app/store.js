@@ -296,22 +296,28 @@ function svgEl(name, attrs) {
   return el;
 }
 
-/** A link to the climb on Mountain Project: its page when known, else a search. */
+/**
+ * A small "MP" badge linking to the climb on Mountain Project: its page when
+ * known, else a search. The same badge as Field Mode's (capture.js mpLink);
+ * the label says where it goes, since the badge text alone doesn't.
+ */
 function mountainProjectLink(c, areaName) {
   const a = document.createElement("a");
-  a.className = "mp";
+  a.className = "mp-badge";
   a.target = "_blank";
   a.rel = "noopener noreferrer";
+  a.textContent = "MP";
   if (c.mountain_project_url && /^https:\/\/www\.mountainproject\.com\/route\/\d+$/.test(c.mountain_project_url)) {
     a.href = c.mountain_project_url;
-    a.textContent = "Mountain Project";
+    a.title = `${c.name} on Mountain Project`;
   } else {
     // Pack names number the walls ("05: Pedestal Buttress"); Mountain Project's don't.
     const wall = (areaName || "").replace(/^\s*\d+[.:]\s*/, "");
     const q = [c.name, wall].filter(Boolean).join(" ");
     a.href = `https://www.mountainproject.com/search?q=${encodeURIComponent(q)}`;
-    a.textContent = "Search Mountain Project";
+    a.title = `Search Mountain Project for ${c.name}`;
   }
+  a.setAttribute("aria-label", a.title);
   a.addEventListener("click", (e) => e.stopPropagation()); // don't also select the line
   return a;
 }

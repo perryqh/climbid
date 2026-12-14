@@ -174,7 +174,9 @@ const tests = {
     assert.equal(await page.locator('.wall details').count(), 0, 'a regular user has nothing to fix');
     assert.equal(await page.locator('.wall-links').count(), 0);
     assert.equal(await page.locator('#unplaced').isVisible(), false);
-    assert.equal(await page.getAttribute(`#wall-${WEST} a.mp`, 'href'), 'https://www.mountainproject.com/area/1');
+    assert.equal(await page.getAttribute(`#wall-${WEST} a.mp-badge`, 'href'), 'https://www.mountainproject.com/area/1');
+    assert.equal(await page.textContent(`#wall-${WEST} a.mp-badge`), 'MP');
+    assert.equal(await page.getAttribute(`#wall-${WEST} a.mp-badge`, 'aria-label'), 'West Bluff on Mountain Project');
     // No help-draw queue: a way to ask to help instead.
     assert.equal(await page.locator('#help-draw').isVisible(), false);
     assert.equal(await page.textContent('#help-ask'), 'Know a crag well? Ask to help draw lines.');

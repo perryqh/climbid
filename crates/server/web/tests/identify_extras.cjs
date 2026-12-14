@@ -547,15 +547,19 @@ async function sendsAreMarkedListedAndRemoved(browser) {
   const rows = await page.$$eval('#sends li', (lis) => lis.map((li) => ({
     title: li.querySelector('strong').textContent,
     sub: li.querySelector('span.muted').textContent,
-    href: li.querySelector('a.mp').href,
-    link: li.querySelector('a.mp').textContent,
+    href: li.querySelector('a.mp-badge').href,
+    link: li.querySelector('a.mp-badge').textContent,
+    label: li.querySelector('a.mp-badge').getAttribute('aria-label'),
   })));
   // Newest first. A climb with a Mountain Project page links to it; one without searches.
   assert.equal(rows[0].title, 'Upper Diagonal 5.8');
   assert.equal(rows[0].href, 'https://www.mountainproject.com/search?q=Upper%20Diagonal%20Balanced%20Rock');
   assert.equal(rows[1].title, 'Easy Street 5.6');
   assert.equal(rows[1].href, MP_URL);
-  assert.equal(rows[1].link, 'Mountain Project');
+  // The same "MP" badge as Field Mode, labelled for screen readers.
+  assert.equal(rows[1].link, 'MP');
+  assert.equal(rows[1].label, 'Easy Street on Mountain Project');
+  assert.equal(rows[0].label, 'Search Mountain Project for Upper Diagonal');
   assert.match(rows[1].sub, /^05: Balanced Rock · sent \d/);
 
   // Still there after a reload, and the history shows them as sent.

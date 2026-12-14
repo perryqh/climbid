@@ -92,7 +92,9 @@ function wallRow(w, near) {
     li.append(links);
   }
   if (w.mountain_project_url) {
-    li.append(el("a", { className: "mp", href: w.mountain_project_url, target: "_blank", rel: "noopener noreferrer", textContent: "Mountain Project" }));
+    const mp = el("a", { className: "mp-badge", href: w.mountain_project_url, target: "_blank", rel: "noopener noreferrer", textContent: "MP", title: `${w.name} on Mountain Project` });
+    mp.setAttribute("aria-label", mp.title);
+    li.append(mp);
   }
   return li;
 }
