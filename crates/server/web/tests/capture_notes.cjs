@@ -38,8 +38,8 @@ const PHOTO = { name: 'wall.jpg', mimeType: 'image/jpeg', buffer: Buffer.alloc(2
  * The fake server. `s.online` false makes photo uploads fail as with no signal.
  * Notes and voice clips land in `s.calls`; `s.refuseNotes` answers them 404.
  */
-async function fakeServer(page) {
-  const s = { online: true, posts: [], calls: [], refuseNotes: false };
+async function fakeServer(page, online) {
+  const s = { online, posts: [], calls: [], refuseNotes: false };
   await page.route('https://accounts.google.com/**', (route) => route.fulfill({ contentType: 'text/javascript', body: '' }));
   await page.route(`${ORIGIN}/**`, async (route) => {
     const req = route.request();
@@ -76,9 +76,11 @@ async function fakeServer(page) {
   return s;
 }
 
-async function open(context) {
+/** Opens the capture page. `online` false: no signal from the first request, so
+ * the upload the page tries as it opens fails, as it would at the wall. */
+async function open(context, { online = true } = {}) {
   const page = await context.newPage();
-  const fake = await fakeServer(page);
+  const fake = await fakeServer(page, online);
   await page.goto(`${ORIGIN}/capture`);
   // Not just signed in: the photo inputs listen only once the page says it's ready.
   await page.waitForFunction(() => document.body.dataset.ready === 'true');
@@ -126,8 +128,7 @@ async function notesWaitForTheirPhotoAndSurviveAReload(browser) {
 
   // Kept on the phone: a reload still shows the note under the first photo.
   await page.close();
-  ({ page, server } = await open(context));
-  server.online = false;
+  ({ page, server } = await open(context, { online: false }));
   await page.waitForFunction(() => document.getElementById('queue').innerText.includes('big roof right of the gully'));
   assert.match(await queueText(page), /▶ 0:\d\d/);
   // A redraw (a retry tick, signal coming back) never leaves the list empty
