@@ -1,6 +1,12 @@
 //! Small thumbnails for the desk's photo list, so photos of one wall can be
 //! told apart at a glance. Made on first ask, one at a time (the server has one
 //! CPU and identify comes first), and kept in memory: about 8 KB each.
+//!
+//! One at a time matters for memory too: decoding a 50 MP photo takes a few
+//! hundred MB, so two or three at once can push the server past its `MemoryMax`.
+//! The turn is held by the decode itself, not by the request, because a browser
+//! cancels thumbnail requests freely (a re-rendered list, a search, leaving the
+//! page) and a cancelled request mustn't hand its turn on while its decode runs.
 
 use super::{ApiError, Scope, Shared, crags};
 use anyhow::Result;
@@ -12,7 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Long side of a thumbnail in pixels: twice the 48 px it's shown at, for sharp screens.
 pub const THUMB_SIZE: u32 = 96;
@@ -22,7 +28,7 @@ const QUALITY: u8 = 70;
 /// so a photo replaced under the same id gets a new one.
 pub struct Thumbs {
     made: Mutex<HashMap<String, Kept>>,
-    one_at_a_time: Semaphore,
+    one_at_a_time: Arc<Semaphore>,
 }
 
 type Stamp = (u64, Option<SystemTime>);
@@ -39,7 +45,7 @@ impl Thumbs {
     pub fn new() -> Self {
         Self {
             made: Mutex::default(),
-            one_at_a_time: Semaphore::new(1),
+            one_at_a_time: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -59,19 +65,32 @@ impl Thumbs {
         if let Some(b) = self.kept(id, stamp) {
             return Ok(b);
         }
-        let _turn = self.one_at_a_time.acquire().await?;
+        let turn = self.one_at_a_time.clone().acquire_owned().await?;
         // Another request may have made it while this one waited.
         if let Some(b) = self.kept(id, stamp) {
             return Ok(b);
         }
         let file = path.to_path_buf();
-        let bytes = Arc::new(tokio::task::spawn_blocking(move || thumbnail(&file)).await??);
+        let bytes = Arc::new(holding(turn, move || thumbnail(&file)).await??);
         self.made
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.to_owned(), (stamp, bytes.clone()));
         Ok(bytes)
     }
+}
+
+/// Runs `job` on the blocking pool with `turn` held until the job ends, even if
+/// the caller stops waiting for it.
+async fn holding<T: Send + 'static>(
+    turn: OwnedSemaphorePermit,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    Ok(tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        job()
+    })
+    .await?)
 }
 
 fn stamp(path: &Path) -> Result<Stamp> {
@@ -148,6 +167,30 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &b));
         let img = image::load_from_memory(&b).unwrap();
         assert_eq!((img.width(), img.height()), (72, THUMB_SIZE));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_keeps_its_turn_until_its_decode_ends() {
+        let sem = Arc::new(Semaphore::new(1));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let turn = sem.clone().acquire_owned().await.unwrap();
+        let request = tokio::spawn(holding(turn, move || {
+            started_tx.send(()).unwrap();
+            finish_rx.recv().unwrap();
+        }));
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+            .await
+            .unwrap();
+        // The browser gives up on the request; the decode is still running.
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert_eq!(sem.available_permits(), 0, "the turn went with the request");
+        finish_tx.send(()).unwrap();
+        let next = tokio::time::timeout(std::time::Duration::from_secs(5), sem.acquire())
+            .await
+            .expect("the turn comes back once the decode ends");
+        drop(next);
     }
 
     #[test]

@@ -28,6 +28,11 @@ case "\$1" in
   *) exit 2 ;;
 esac
 EOF
+# journalctl: the service's journal is sys/journal, if there is one.
+cat > "$T/stub/journalctl" <<EOF
+#!/bin/sh
+cat "$T/sys/journal" 2>/dev/null || true
+EOF
 cat > "$T/stub/df" <<EOF
 #!/bin/sh
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
@@ -103,15 +108,20 @@ healthy_machine; run >/dev/null
 
 echo "-- restarts are reported every time, with the reason"
 before=$(mails)
-echo 2 > "$T/sys/NRestarts"; echo oom-kill > "$T/sys/Result"
+# As on a real machine: Result is the new process's, the journal has the kill.
+echo 2 > "$T/sys/NRestarts"; echo success > "$T/sys/Result"
+printf '%s\n' 'climbid-engine.service: Main process exited, code=killed, status=9/KILL' \
+  "climbid-engine.service: Failed with result 'oom-kill'." > "$T/sys/journal"
 run >/dev/null
 [ "$(mails)" = $((before + 1)) ] || fail "restart not emailed"
-last | field text | grep -q '2 time(s).*oom-kill' || fail "restart count or reason missing: $(last | field text)"
+last | field text | grep -q '2 time(s).*why: oom-kill: it hit its MemoryMax' \
+  || fail "restart count or reason missing: $(last | field text)"
 run >/dev/null
 [ "$(mails)" = $((before + 1)) ] || fail "the same restarts were emailed again"
-echo 3 > "$T/sys/NRestarts"; run >/dev/null
+echo 3 > "$T/sys/NRestarts"; echo signal > "$T/sys/Result"; rm "$T/sys/journal"; run >/dev/null
 [ "$(mails)" = $((before + 2)) ] || fail "a second restart the same day wasn't emailed"
-last | field text | grep -q '1 time(s)' || fail "second restart not counted from the last check"
+last | field text | grep -q '1 time(s).*why: signal: it crashed' \
+  || fail "second restart not counted, or Result not used without a journal: $(last | field text)"
 
 echo "-- memory near the service cap, and the Droplet short on memory"
 healthy_machine; echo 3 > "$T/sys/NRestarts"
@@ -170,5 +180,6 @@ echo "-- the unit runs it hourly as the service user with its own state folder"
 grep -qx 'OnCalendar=hourly' "$HERE/climbid-engine-alerts.timer" || fail "timer isn't hourly"
 grep -qx 'User=climbid-engine' "$HERE/climbid-engine-alerts.service" || fail "alerts don't run as climbid-engine"
 grep -qx 'StateDirectory=climbid-engine-alerts' "$HERE/climbid-engine-alerts.service" || fail "no state folder for the once-a-day memory"
+grep -qx 'SupplementaryGroups=systemd-journal' "$HERE/climbid-engine-alerts.service" || fail "alerts can't read the journal for why the server restarted"
 
 echo "all alerts tests passed"

@@ -5,6 +5,8 @@ Description=Email when the server, disk, memory or backups need attention (climb
 Type=oneshot
 User=climbid-engine
 Group=climbid-engine
+# To read why the server last stopped (journalctl -u climbid-engine).
+SupplementaryGroups=systemd-journal
 ExecStart=/usr/local/sbin/climbid-engine-alerts
 StateDirectory=climbid-engine-alerts
 NoNewPrivileges=true

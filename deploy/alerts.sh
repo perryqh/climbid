@@ -41,8 +41,18 @@ restarts=$(systemctl show -p NRestarts --value climbid-engine 2>/dev/null || ech
 result=$(systemctl show -p Result --value climbid-engine 2>/dev/null || echo unknown)
 seen=$(cat "$STATE/restarts" 2>/dev/null || echo "$restarts")
 if [[ $restarts =~ ^[0-9]+$ ]] && [[ $seen =~ ^[0-9]+$ ]] && [ "$restarts" -gt "$seen" ]; then
+  # systemd resets Result when the service starts again, so after a restart it
+  # says success; the journal keeps why the old process ended.
+  why=$(journalctl -u climbid-engine --since -2h -o cat --no-pager 2>/dev/null \
+    | sed -n "s/.*Failed with result '\([^']*\)'.*/\1/p" | tail -n 1 || true)
+  why=${why:-$result}
+  case $why in
+    oom-kill) why="oom-kill: it hit its MemoryMax" ;;
+    signal|core-dump) why="$why: it crashed (journalctl -u climbid-engine)" ;;
+    exit-code) why="exit-code: it stopped with an error (journalctl -u climbid-engine)" ;;
+  esac
   # A new restart is news every time, so it isn't held to once a day.
-  add "restart-$restarts" "The server restarted $((restarts - seen)) time(s) since the last check (last result: $result; oom-kill means it hit MemoryMax)."
+  add "restart-$restarts" "The server restarted $((restarts - seen)) time(s) since the last check (why: $why)."
 fi
 echo "$restarts" > "$STATE/restarts"
 
