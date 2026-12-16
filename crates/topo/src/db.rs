@@ -90,8 +90,8 @@ impl std::fmt::Display for UserId {
 }
 
 impl rusqlite::ToSql for UserId {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        self.0.to_sql()
+    fn to_sql(&self, out: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        self.0.to_sql(out)
     }
 }
 
