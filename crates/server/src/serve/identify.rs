@@ -2,7 +2,9 @@
 
 use super::error::ApiError;
 use super::form::{Form, read_form};
-use super::{ClimbOut, ImageSize, Server, Shaped, SuggestionOut, retake_hint, shape};
+use super::{
+    ClimbOut, ImageSize, Miss, PhotoStats, Server, Shaped, SuggestionOut, retake_hint, shape,
+};
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::extract::State;
@@ -226,9 +228,9 @@ pub(super) fn run(
         photo,
         fingerprint,
     } = Sent::of(&form)?;
-    let features = match &query {
-        Query::Whole(q) => q.len(),
-        Query::Crops(c) => c.iter().map(|c| c.features.len()).max().unwrap_or(0),
+    let stats = match &query {
+        Query::Whole(q) => PhotoStats::of(q),
+        Query::Crops(c) => PhotoStats::of_crops(c.iter().map(|c| &c.features)),
     };
     let deleted = st.changes.deleted();
     let skip: Vec<&str> = deleted.iter().map(String::as_str).collect();
@@ -254,20 +256,21 @@ pub(super) fn run(
             &st.params,
         ),
     };
+    let shaped = shape(&id, st.radius_m, &st.params);
+    let retake = retake_hint(&Miss::of(
+        &id,
+        &shaped,
+        stats,
+        gps.or(exif_gps),
+        form.accuracy_m,
+    ));
     let Shaped {
         status,
         new_view,
         area_uuid,
         climbs,
         suggestions,
-    } = shape(&id, st.radius_m, &st.params);
-    let retake = retake_hint(
-        status,
-        !suggestions.is_empty(),
-        features,
-        gps.or(exif_gps),
-        form.accuracy_m,
-    );
+    } = shaped;
     let mut resp = IdentifyResponse {
         request_id,
         status,
@@ -451,7 +454,7 @@ pub(super) fn keep(
 mod tests {
     use super::*;
     use crate::serve::test_fixtures::{KEY, post, server_waiting};
-    use crate::serve::{SLOT_WAIT, app};
+    use crate::serve::{RETAKE_CODES, SLOT_WAIT, app};
     use crate::testing::photos::{AT, assert_fits, fields, jpeg, near};
     use axum::http::{StatusCode, header};
     use climbid_engine_matcher::transfer::Params;
@@ -481,6 +484,7 @@ mod tests {
             warp: None,
             same_rock: false,
             area_uuid: area.map(str::to_string),
+            centre: None,
             scale: 1.0,
         };
         let id = Identification {
@@ -554,6 +558,7 @@ mod tests {
                     }),
                     same_rock: true,
                     area_uuid: Some("0b7a0e3c-2f1e-5c8a-9d7b-3a1c6e2f4b10".into()),
+                    centre: None,
                     scale: 1.0,
                 }],
                 out_of_range: 0,
@@ -736,48 +741,27 @@ mod tests {
     }
 
     #[test]
-    fn retake_hints_say_what_to_change() {
-        let fix = Some(AT);
-        let many = 2000;
-        assert_eq!(retake_hint("match", false, 10, None, None), None);
-        assert_eq!(
-            retake_hint("no_match", false, 120, fix, None),
-            Some("more_rock")
-        );
-        assert_eq!(
-            retake_hint("no_match", true, many, fix, None),
-            Some("step_back")
-        );
-        assert_eq!(
-            retake_hint("no_match", false, many, None, None),
-            Some("no_location")
-        );
-        assert_eq!(
-            retake_hint("no_coverage", false, many, fix, Some(300.0)),
-            Some("poor_location")
-        );
-        // Nothing near a good fix: a retake won't help.
-        assert_eq!(
-            retake_hint("no_coverage", false, many, fix, Some(8.0)),
-            None
-        );
-        assert_eq!(
-            retake_hint("no_match", false, many, fix, Some(8.0)),
-            Some("different_angle")
-        );
-        // Every code is one the contract lists.
-        for code in [
-            "more_rock",
-            "step_back",
-            "no_location",
-            "poor_location",
-            "different_angle",
-        ] {
+    fn every_retake_code_is_one_the_contract_lists() {
+        // Which code fits which miss is tested beside retake_hint (matcher crate).
+        for code in RETAKE_CODES {
             let v = serde_json::json!({
                 "request_id": "r", "status": "no_match", "image": {"width": 1, "height": 1},
                 "area_uuid": null, "climbs": [], "suggestions": [], "retake": code, "photo_kept": false
             });
             assert_fits("IdentifyResponse", &v);
+        }
+    }
+
+    #[test]
+    fn the_identify_page_has_words_for_every_retake_code() {
+        let page = include_str!("../../web/app/identify.js");
+        let table = &page[page.find("const RETAKE = {").unwrap()..];
+        let table = &table[..table.find("};").unwrap()];
+        for code in RETAKE_CODES {
+            assert!(
+                table.contains(&format!("\n  {code}: \"")),
+                "identify.js RETAKE has no words for {code}"
+            );
         }
     }
 

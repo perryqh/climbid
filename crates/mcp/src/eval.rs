@@ -238,6 +238,7 @@ mod tests {
             warp: None,
             same_rock: inliers >= 40,
             area_uuid: None,
+            centre: None,
             scale: 1.0,
         };
         let q = |query: &str, source, expect: &[&str], verdict: Verdict, c: Vec<Candidate>| {

@@ -185,6 +185,11 @@ pub struct Candidate {
     /// `OpenBeta` area the reference photo was tagged with, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area_uuid: Option<String>,
+    /// Where the reference photo's centre lands in this photo, as fractions
+    /// (outside 0..1 when off it), when there is a fit. Says which way to turn
+    /// for a "not sure" wall (see [`crate::answer::retake_hint`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub centre: Option<[f64; 2]>,
     /// Size of the reference copy compared, against its working size: 1 for the
     /// photo itself, else one of [`SCALES`] (the photo was taken from farther back).
     #[serde(skip_serializing_if = "is_one")]
@@ -474,6 +479,7 @@ fn identify_inner(
                 warp: g.warp(),
                 same_rock: g.same_rock(p),
                 area_uuid: r.sidecar.photo.area_uuid.clone(),
+                centre: g.centre().map(|c| c.map(|v| (v * 1000.0).round() / 1000.0)),
                 scale,
             },
             g,
@@ -729,6 +735,7 @@ mod tests {
             warp: Some(warp),
             same_rock: inliers >= Params::default().min_global,
             area_uuid: area.map(str::to_string),
+            centre: None,
             scale: 1.0,
         }
     }

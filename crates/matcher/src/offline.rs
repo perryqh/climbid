@@ -15,7 +15,9 @@
 //! `feature_bytes` says and followed by its shrunk copies' features (see
 //! [`crate::identify::SCALES`]), each as long as `scaled_feature_bytes` says.
 
-use crate::answer::{ClimbOut, ImageSize, Shaped, SuggestionOut, retake_hint, shape};
+use crate::answer::{
+    ClimbOut, ImageSize, Miss, PhotoStats, Shaped, SuggestionOut, retake_hint, shape,
+};
 use crate::identify::{Crop, Identification, Index, Reference, identify, identify_crops};
 use crate::matcher::Extracted;
 use crate::transfer::Params;
@@ -330,7 +332,7 @@ impl Offline {
             width: query.width,
             height: query.height,
         };
-        self.answer(&id, image, query.len(), gps, accuracy_m)
+        self.answer(&id, image, PhotoStats::of(query), gps, accuracy_m)
     }
 
     /// Looks closer, as the server's crops request does ([`identify_crops`]).
@@ -356,27 +358,28 @@ impl Offline {
                 }
             },
         );
-        let features = crops.iter().map(|c| c.features.len()).max().unwrap_or(0);
-        self.answer(&id, image, features, gps, accuracy_m)
+        let photo = PhotoStats::of_crops(crops.iter().map(|c| &c.features));
+        self.answer(&id, image, photo, gps, accuracy_m)
     }
 
     fn answer(
         &self,
         id: &Identification,
         image: ImageSize,
-        features: usize,
+        photo: PhotoStats,
         gps: Option<[f64; 2]>,
         accuracy_m: Option<f64>,
     ) -> Answer {
         let (radius_m, p) = (self.radius_m(), self.params());
+        let shaped = shape(id, radius_m, &p);
+        let retake = retake_hint(&Miss::of(id, &shaped, photo, gps, accuracy_m));
         let Shaped {
             status,
             new_view,
             area_uuid,
             mut climbs,
             mut suggestions,
-        } = shape(id, radius_m, &p);
-        let retake = retake_hint(status, !suggestions.is_empty(), features, gps, accuracy_m);
+        } = shaped;
         let area_name = |uuid: &str| self.headers.iter().find_map(|h| h.areas.get(uuid).cloned());
         for c in &mut climbs {
             let facts = self

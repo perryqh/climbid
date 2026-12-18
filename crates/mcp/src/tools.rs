@@ -28,7 +28,7 @@ use climbid_engine_matcher::transfer::Projected;
 use climbid_engine_server::coverage::{self, CoverageOut, Totals, Viewer};
 use climbid_engine_server::operator_http::Caller;
 use climbid_engine_server::serve::{
-    IdentifyResponse, ImageSize, Server, Shaped, enrich, retake_hint, shape,
+    IdentifyResponse, ImageSize, Miss, PhotoStats, Server, Shaped, enrich, retake_hint, shape,
 };
 use climbid_engine_store::accounts::{Crags, Role, Who};
 use climbid_engine_store::metrics::DAY;
@@ -688,20 +688,21 @@ impl Operator {
             .with_opened("identify_photo", &ctx, Need::Identify, move |o, _| {
                 let (id, query, facts, gps) = run_identify(&o, photo, i.lat, i.lng)?;
                 let st = &o.server;
+                let shaped = shape(&id, st.radius_m, &st.params);
+                let retake = retake_hint(&Miss::of(
+                    &id,
+                    &shaped,
+                    PhotoStats::of(&query),
+                    gps,
+                    i.accuracy_m,
+                ));
                 let Shaped {
                     status,
                     new_view,
                     area_uuid,
                     climbs,
                     suggestions,
-                } = shape(&id, st.radius_m, &st.params);
-                let retake = retake_hint(
-                    status,
-                    !suggestions.is_empty(),
-                    query.len(),
-                    gps,
-                    i.accuracy_m,
-                );
+                } = shaped;
                 let mut resp = IdentifyResponse {
                     request_id: "local".into(),
                     status,

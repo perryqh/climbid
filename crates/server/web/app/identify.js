@@ -137,10 +137,18 @@ async function brightness(blob) {
   }
 }
 
-// What the server's `retake` codes mean for the next photo.
+// What the server's `retake` codes mean for the next photo (contract 2.6.0).
+// The framing codes (step_*, turn_*, aim_*) come with a "not sure" answer,
+// so they start "Nearly recognised"; aim_lower can also mean sky at the top.
 const RETAKE = {
   more_rock: "There isn't much rock in that photo. Fill the frame with the wall, with as little sky and trees as you can.",
+  blurry: "The photo looks blurry, so the rock's detail is faint. Hold still, tap the wall to focus, and try again.",
   step_back: "Nearly recognised. Step back to get more of the wall in, and shoot it straight on.",
+  step_closer: "Nearly recognised, but the wall looks small in the photo. Walk closer, or zoom in, so it fills more of the frame.",
+  turn_left: "Nearly recognised. The wall carries on to the left of your photo: turn a little left and try again.",
+  turn_right: "Nearly recognised. The wall carries on to the right of your photo: turn a little right and try again.",
+  aim_higher: "Nearly recognised. The wall carries on above your photo: aim a little higher and try again.",
+  aim_lower: "Aim a little lower and try again: the top of your photo has little or no rock in it, so more of the wall fits in the frame.",
   no_location: "The photo had no location. Allow location for ClimbID and take the photo here, or pick a photo that has its location.",
   poor_location: "Your location is rough, and there are no reference photos near it. Wait a few seconds for a better fix, then try again.",
   different_angle: "Try again from another spot, with something distinctive in frame: a roof, a big crack, a corner or the top of the wall.",

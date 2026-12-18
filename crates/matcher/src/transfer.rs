@@ -98,6 +98,14 @@ impl PairGeometry {
         self.global.as_ref().map(|g| g.h.warp(self.a_size))
     }
 
+    /// Where the reference photo's centre lands in the query, as fractions of the
+    /// query (outside 0..1 when it's off the photo); None without a fit.
+    pub fn centre(&self) -> Option<[f64; 2]> {
+        let g = self.global.as_ref()?;
+        let [x, y] = g.h.apply([self.a_size.0 / 2.0, self.a_size.1 / 2.0])?;
+        Some([x / self.b_size.0, y / self.b_size.1]).filter(|c| c.iter().all(|v| v.is_finite()))
+    }
+
     /// Share of inliers among the tentative matches.
     pub fn inlier_ratio(&self) -> f64 {
         if self.pairs.is_empty() {

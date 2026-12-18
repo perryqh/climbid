@@ -253,6 +253,11 @@ impl Extracted {
         [f64::from(x), f64::from(y)]
     }
 
+    /// Detection score of feature `i`: higher is a sharper, stronger corner.
+    pub fn score(&self, i: usize) -> f32 {
+        self.scores[i]
+    }
+
     pub fn descriptors(&self) -> &Descriptors {
         &self.descriptors
     }
