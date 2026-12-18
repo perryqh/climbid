@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Identify API
-  version: 2.5.0
+  version: 2.6.0
   description: |
     Authentication: a static API key, sent as `Authorization: Bearer <key>`.
     The API serves scripts and the accuracy eval; climbers identify through the
@@ -32,6 +32,11 @@ info:
     roughly where the problem goes, its start not yet confirmed. On a match
     with a boulder, `also_on_boulder` lists its problems that `climbs` doesn't
     mark. Older clients that ignore `shape` should skip lines with one point.
+
+    Since 2.6.0 `retake` has more codes, read from the photo's own features and
+    from how a nearly-matched wall sits in it: `blurry`, `step_closer`,
+    `turn_left`, `turn_right`, `aim_higher` and `aim_lower`. Clients that don't
+    know a code should say "try again", as before.
 
     Coordinates: every point is `[x, y]` as fractions (0 to 1) of the photo as
     shown upright, that is after its EXIF orientation is applied, origin top left.
@@ -335,12 +340,16 @@ components:
           items: { $ref: "#/components/schemas/Suggestion" }
         retake:
           type: string
-          enum: [more_rock, step_back, no_location, poor_location, different_angle]
+          enum: [more_rock, blurry, step_back, step_closer, turn_left, turn_right, aim_higher, aim_lower, no_location, poor_location, different_angle]
           description: |
             Added in 1.2.0; absent from older servers and for `match`. What to change
             in the next photo when nothing matched. Unknown values mean "try again".
-            - `more_rock`: little rock in the photo (sky, trees, blur). Fill the frame with the wall.
-            - `step_back`: close to a match ("not sure"). Step back for more of the wall, straight on.
+            Codes marked 2.6.0 are absent from older servers.
+            - `more_rock`: little rock in the photo (few features, or features in under 20 cells of an 8 x 8 grid). Fill the frame with the wall.
+            - `blurry` (2.6.0): `no_match` and the photo's detail is faint (median feature score under 0.1). Hold still, let it focus.
+            - `step_back`: close to a match ("not sure"), and the wall looks bigger than in its reference photo, or nothing says which way it lies. Step back for more of the wall, straight on.
+            - `step_closer` (2.6.0): close to a match, and the wall looks under 0.6 times its size in its reference photo. Walk closer or zoom in.
+            - `turn_left`, `turn_right`, `aim_higher`, `aim_lower` (2.6.0): close to a match, and the wall lies off that side of the photo. Turn towards it. `aim_lower` also: `no_match` with no rock in the top quarter of the photo (sky).
             - `no_location`: neither the request nor the photo had a location. Turn on location.
             - `poor_location`: no reference photos near a poor fix. Wait for a better fix and retry.
             - `different_angle`: try from another spot, with distinctive features (roofs, cracks, corners) in frame.

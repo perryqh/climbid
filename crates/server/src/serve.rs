@@ -715,7 +715,8 @@ pub(crate) async fn security_headers(mut r: Response) -> Response {
 // Shaping an identification into an answer lives in the matcher, so the phone
 // shapes its offline answers with the same code (issue 167).
 pub use climbid_engine_matcher::answer::{
-    ClimbOut, ImageSize, LineOut, Shaped, SuggestionOut, retake_hint, shape,
+    ClimbOut, ImageSize, LineOut, Miss, PhotoStats, RETAKE_CODES, Shaped, SuggestionOut,
+    retake_hint, shape,
 };
 
 #[cfg(test)]

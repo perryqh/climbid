@@ -232,9 +232,11 @@ async fn other_rock_is_no_match_with_the_reasons_and_no_image_when_not_asked() {
     assert_eq!(v["answer"]["status"], "no_match");
     assert_eq!(v["answer"]["climbs"], json!([]));
     assert_eq!(v["trace"]["had_location"], false);
+    // The made-up texture's detail is faint (median feature score under 0.1),
+    // and the photo's own problems come before its missing location.
     assert_eq!(
-        v["answer"]["retake"], "no_location",
-        "no location, no match: say so"
+        v["answer"]["retake"], "blurry",
+        "a soft photo, no match: say so before the location"
     );
     assert!(
         r.content
