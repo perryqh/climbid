@@ -34,6 +34,10 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         mail_from,
         digest_hour,
         no_digest,
+        coach_api_key_file,
+        coach_model,
+        coach_per_day,
+        coach_monthly_usd,
         staging,
         offline_identify,
         session_max_idle_days,
@@ -223,6 +227,27 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
                             pack_id,
                         )?,
                     )?
+                }
+                None => server,
+            };
+            let server = match &coach_api_key_file {
+                Some(f) => {
+                    let limits = climbid_engine_server::coach::Limits {
+                        per_day: coach_per_day,
+                        monthly_usd: coach_monthly_usd,
+                    };
+                    println!(
+                        "photo coaching on with {coach_model}: {coach_per_day} a day each, \
+                         ${coach_monthly_usd:.2} a month in all"
+                    );
+                    server.with_coach(climbid_engine_server::coach::Coach::new(
+                        std::sync::Arc::new(climbid_engine_server::coach::Claude::from_key_file(
+                            f,
+                            &coach_model,
+                        )?),
+                        climbid_engine_store::coaching::Ledger::open(&db)?,
+                        limits,
+                    )?)?
                 }
                 None => server,
             };

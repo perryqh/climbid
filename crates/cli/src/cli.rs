@@ -267,6 +267,22 @@ pub struct ServeArgs {
     /// Send no daily digest emails.
     #[arg(long)]
     pub no_digest: bool,
+    /// File holding an Anthropic API key (<https://console.anthropic.com>).
+    /// Turns on "Ask what went wrong" after Identify finds no wall: the photo
+    /// goes to a Claude model once for advice, and isn't kept. Needs the web app.
+    #[arg(long)]
+    pub coach_api_key_file: Option<PathBuf>,
+    /// The Claude model that coaches. Its price must be known to the server, for
+    /// the spend cap.
+    #[arg(long, default_value = climbid_engine_server::coach::DEFAULT_MODEL)]
+    pub coach_model: String,
+    /// Coaching answers each account may get in any 24 hours.
+    #[arg(long, default_value_t = 5)]
+    pub coach_per_day: u32,
+    /// Dollars all coaching together may cost in a calendar month (UTC). Once
+    /// the next answer could pass it, coaching rests until the 1st.
+    #[arg(long, default_value_t = 2.0)]
+    pub coach_monthly_usd: f64,
     /// This is a staging copy, not the real thing: the web app shows a Staging
     /// badge, and Field Mode may use a pretend location, which the real
     /// server refuses so test photos can't join the real reference set.

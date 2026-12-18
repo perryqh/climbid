@@ -268,6 +268,9 @@ function show(item, resp, secs, dark) {
   // No wall found: offer to keep the photo, so an admin can add the wall.
   const keep = keepOffer(entry);
   if (keep) slot.prepend(keep);
+  // No wall found: offer a closer look at the photo by a vision model, first.
+  const coach = coachOffer(entry);
+  if (coach) slot.prepend(coach);
   bringAnswerIntoView();
 }
 
@@ -343,6 +346,73 @@ function keepOffer(entry) {
     send.remove();
     what.remove();
     status.textContent = `Thanks. Your photo is kept for ${r.keep_days} days to help add this wall.`;
+  });
+  return box;
+}
+
+/**
+ * When Identify found no wall and the server coaches photos (`coach_left`),
+ * "Ask what went wrong" sends the same photo once to a vision model, which
+ * says what to change. Nothing goes up until the climber taps it; the server
+ * doesn't keep the photo or the advice. Null when there's no offer: a match,
+ * an answer made on the phone, or coaching off.
+ */
+function coachOffer(entry) {
+  const resp = entry.resp;
+  const left = resp.coach_left;
+  if (left == null || resp.status === "match" || !entry.blob) return null;
+  const box = document.createElement("div");
+  box.className = "field offer coach-offer";
+  const what = document.createElement("p");
+  what.className = "muted";
+  const send = document.createElement("button");
+  send.type = "button";
+  send.className = "button coach-send";
+  send.textContent = "Ask what went wrong";
+  const status = document.createElement("p");
+  status.className = "coach-status";
+  status.setAttribute("role", "status");
+  if (left <= 0) {
+    what.textContent = "Photo coaching is used up for now. Try again tomorrow.";
+    box.append(what);
+    return box;
+  }
+  what.textContent = `Sends this photo to Anthropic's Claude to look at, for advice on your next one. ClimbID doesn't keep it. ${left} left today.`;
+  box.append(send, what, status);
+  send.addEventListener("click", async () => {
+    send.disabled = true;
+    status.textContent = "Looking at your photo…";
+    const form = new FormData();
+    form.append("request_id", resp.request_id);
+    form.append("photo", entry.blob, "photo.jpg");
+    let r;
+    try {
+      r = await climbid.call("/web/identify/coach", { method: "POST", body: form });
+    } catch (e) {
+      if (e.status === 410) {
+        send.remove();
+        what.remove();
+        status.textContent = "Too late to ask about this one. Identify the photo again, then ask.";
+        return;
+      }
+      if (e.status === 429 || (e.status === 503 && e.code === "resting")) {
+        send.remove();
+        what.remove();
+        status.textContent = e.status === 429
+          ? "You've used today's photo coaching. Try again tomorrow."
+          : "Photo coaching is resting until next month.";
+        return;
+      }
+      send.disabled = false;
+      status.textContent = e.status
+        ? `Couldn't ask: ${e.message}`
+        : "No signal. Try again when you have a bar.";
+      return;
+    }
+    send.remove();
+    what.textContent = `${r.left_today} left today.`;
+    status.textContent = r.advice;
+    status.classList.add("coach-advice");
   });
   return box;
 }

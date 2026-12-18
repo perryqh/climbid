@@ -719,6 +719,7 @@ impl Operator {
                     new_view,
                     photo_kept: false,
                     keep_later_days: None,
+                    coach_left: None,
                 };
                 if let Some(pack) = o.pack() {
                     enrich(&mut resp, &pack);

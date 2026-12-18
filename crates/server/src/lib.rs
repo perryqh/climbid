@@ -24,6 +24,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod coach;
 pub mod coverage;
 pub mod desk;
 pub mod digest;

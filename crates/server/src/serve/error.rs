@@ -183,6 +183,26 @@ impl ApiError {
             retry_after: Some(wait_s),
         }
     }
+    /// The caller used up an allowance of its own (photo coaching's daily
+    /// answers): 429 `limit`, with the wait until one frees up.
+    pub(crate) fn limit(m: impl Into<String>, wait_s: u32) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "limit",
+            message: m.into(),
+            retry_after: Some(wait_s),
+        }
+    }
+    /// A paid service has spent its budget (photo coaching's monthly cap): 503
+    /// `resting`, with the wait until the budget renews.
+    pub(crate) fn resting(m: impl Into<String>, wait_s: u32) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "resting",
+            message: m.into(),
+            retry_after: Some(wait_s),
+        }
+    }
     /// Too many writes from one address that isn't signed in: 503 `busy`.
     pub(super) fn anon_limited(wait_s: u32) -> Self {
         Self {

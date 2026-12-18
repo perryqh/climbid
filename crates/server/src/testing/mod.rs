@@ -2,6 +2,7 @@
 //! `tests/`. Built only for tests (`cfg(test)` or the `testing` feature).
 
 pub mod assets;
+pub mod coach;
 pub mod db;
 pub mod health;
 pub mod http;

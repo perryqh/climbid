@@ -165,6 +165,9 @@ textarea { width: 100%; font: inherit; padding: 10px; border-radius: 8px; border
 .offer-consent { display: grid; gap: 8px; }
 .offer-consent .button.primary:disabled { opacity: .6; cursor: not-allowed; }
 .keep-offer .button { justify-self: start; }
+.coach-offer .button { justify-self: start; }
+.coach-offer .button:disabled { opacity: .6; cursor: not-allowed; }
+.coach-advice { font-weight: 600; }
 .keep-offer .button:disabled { opacity: .6; cursor: not-allowed; }
 .history { list-style: none; padding: 0; margin: 8px 0; }
 .history li { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
