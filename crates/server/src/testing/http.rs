@@ -30,6 +30,8 @@ pub struct Opts {
     pub storage: Option<climbid_engine_store::storage::Storage>,
     /// The extraction module served: [`TEST_MODULE`] unless set.
     pub extract: Option<crate::extract_module::ExtractModule>,
+    /// Photo coaching after a miss (see `testing::coach`); needs `web`.
+    pub coach: Option<crate::coach::Coach>,
 }
 
 /// A stand-in extraction module: empty JS glue and the smallest valid wasm,
@@ -50,6 +52,7 @@ impl Default for Opts {
             references: false,
             storage: None,
             extract: Some(TEST_MODULE),
+            coach: None,
         }
     }
 }
@@ -91,6 +94,10 @@ pub fn build(o: Opts) -> Router {
             .unwrap()
     } else {
         s
+    };
+    let s = match o.coach {
+        Some(c) => s.with_coach(c).unwrap(),
+        None => s,
     };
     crate::serve::app(Arc::new(s))
 }

@@ -5,6 +5,7 @@
 //!
 //! Run one area with `cargo test -p climbid-engine-server --test integration desk::`.
 
+mod coach;
 mod coverage;
 mod desk;
 mod email_link;

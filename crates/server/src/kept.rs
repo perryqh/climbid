@@ -45,6 +45,7 @@ const KEPT_JS: &str = include_str!("../web/app/kept.js");
 pub fn routes() -> Router<Arc<Server>> {
     Router::new()
         .route("/web/identify/keep", post(keep_after))
+        .route("/web/identify/coach", post(crate::coach::coach_after))
         .route("/kept", get(|s| page(s, KEPT_HTML)))
         .route(
             "/web/kept.js",
@@ -64,6 +65,8 @@ pub struct Miss {
     status: &'static str,
     /// Walls the answer said it might be (area uuids).
     suggestions: Vec<String>,
+    /// The answer's retake hint, for a coach to build on.
+    retake: Option<&'static str>,
 }
 
 impl Miss {
@@ -77,7 +80,16 @@ impl Miss {
                 .iter()
                 .map(|s| s.area_uuid.clone())
                 .collect(),
+            retake: resp.retake,
         }
+    }
+
+    pub(crate) fn retake(&self) -> Option<&'static str> {
+        self.retake
+    }
+
+    pub(crate) fn suggestions(&self) -> &[String] {
+        &self.suggestions
     }
 }
 
@@ -85,6 +97,8 @@ struct Noted {
     owner: [u8; 32],
     miss: Miss,
     at: Instant,
+    /// A coach answered about this photo already (`coach.rs`): once each.
+    coached: bool,
 }
 
 /// Why a photo can't be kept.
@@ -127,6 +141,7 @@ impl Misses {
                 owner,
                 miss,
                 at: now,
+                coached: false,
             },
         );
     }
@@ -172,6 +187,35 @@ impl Misses {
             return Err(Refused::OtherPhoto);
         }
         Ok(noted.remove(request_id).expect("just found").miss)
+    }
+
+    /// Like [`Misses::take`], for coaching: the answer stays (the photo may
+    /// still be kept), but a coach answers about it once. `mark` notes that
+    /// one has. Refused as [`Refused::Gone`] once coached.
+    pub(crate) fn coach(
+        &self,
+        request_id: &str,
+        owner: [u8; 32],
+        photo: &[u8],
+        now: Instant,
+        mark: bool,
+    ) -> Result<Miss, Refused> {
+        let mut noted = self
+            .noted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(n) = noted.get_mut(request_id) else {
+            return Err(Refused::Gone);
+        };
+        if n.owner != owner || n.coached || now.saturating_duration_since(n.at) >= WINDOW {
+            return Err(Refused::Gone);
+        }
+        let sha: [u8; 32] = Sha256::digest(photo).into();
+        if sha != n.miss.photo_sha {
+            return Err(Refused::OtherPhoto);
+        }
+        n.coached |= mark;
+        Ok(n.miss.clone())
     }
 
     #[cfg(test)]
@@ -278,7 +322,7 @@ async fn keep_after(
 }
 
 /// Request ids are 16 hex digits; nothing else names a file here.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 16
         && id
             .bytes()
@@ -393,6 +437,7 @@ mod tests {
             photo_sha: Sha256::digest([seed]).into(),
             status: "no_match",
             suggestions: vec![],
+            retake: Some("different_angle"),
         }
     }
 
@@ -411,6 +456,35 @@ mod tests {
         // The right one: kept, and only once.
         assert_eq!(m.take("a", me, &[7], t).unwrap().status, "no_match");
         assert_eq!(m.take("a", me, &[7], t).unwrap_err(), Refused::Gone);
+    }
+
+    #[test]
+    fn a_coach_answers_once_and_the_photo_can_still_be_kept() {
+        let m = Misses::default();
+        let t = Instant::now();
+        let (me, them) = ([1; 32], [2; 32]);
+        m.note("a", me, miss(7), t);
+        assert_eq!(
+            m.coach("a", them, &[7], t, true).unwrap_err(),
+            Refused::Gone
+        );
+        assert_eq!(
+            m.coach("a", me, &[8], t, true).unwrap_err(),
+            Refused::OtherPhoto
+        );
+        // Looking without marking leaves it free; marking uses it up.
+        let found = m.coach("a", me, &[7], t, false).unwrap();
+        assert_eq!(found.retake(), Some("different_angle"));
+        assert!(m.coach("a", me, &[7], t, true).is_ok());
+        assert_eq!(m.coach("a", me, &[7], t, false).unwrap_err(), Refused::Gone);
+        // Coaching didn't take it: the photo can still be kept.
+        assert!(m.take("a", me, &[7], t).is_ok());
+        // Past the window, gone.
+        m.note("b", me, miss(7), t);
+        assert_eq!(
+            m.coach("b", me, &[7], t + WINDOW, false).unwrap_err(),
+            Refused::Gone
+        );
     }
 
     #[test]

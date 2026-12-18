@@ -104,6 +104,8 @@ pub struct Server {
     pub(crate) suggestions: Option<Arc<climbid_engine_store::suggestions::Suggestions>>,
     /// Sends "Email me a sign-in link" emails, when configured: needs the web pages.
     pub(crate) mailer: Option<Arc<dyn crate::email_link::Mailer>>,
+    /// "Ask what went wrong" after a miss, when configured: needs the web pages.
+    pub(crate) coach: Option<Arc<crate::coach::Coach>>,
     /// The hour (UTC) crag admins get their daily digest; None: no digest.
     pub(crate) digest_hour: Option<u32>,
     /// One permit per photo upload being read or held in memory, on every route
@@ -249,6 +251,7 @@ impl Server {
             suggestions: None,
             cache: None,
             mailer: None,
+            coach: None,
             digest_hour: None,
             uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
             anon_write_limit: Limiter::new(ANON_WRITES_PER_HOUR, ANON_WRITE_BURST),
@@ -405,6 +408,13 @@ impl Server {
     pub fn with_mailer(mut self, mailer: Arc<dyn crate::email_link::Mailer>) -> Result<Self> {
         anyhow::ensure!(self.web.is_some(), "email sign-in needs the web pages");
         self.mailer = Some(mailer);
+        Ok(self)
+    }
+
+    /// Turns on photo coaching after a miss (`POST /web/identify/coach`).
+    pub fn with_coach(mut self, coach: crate::coach::Coach) -> Result<Self> {
+        anyhow::ensure!(self.web.is_some(), "photo coaching needs the web pages");
+        self.coach = Some(Arc::new(coach));
         Ok(self)
     }
 

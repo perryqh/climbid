@@ -54,6 +54,12 @@ pub struct IdentifyResponse {
     /// yes (`POST /web/identify/keep`). Left out when there's no offer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_later_days: Option<u64>,
+    /// Web page only, never the API: no wall was found and this server coaches
+    /// photos, so the page may offer "Ask what went wrong"
+    /// (`POST /web/identify/coach`, `coach.rs`). How many answers this account
+    /// may still get today; 0 when a cap is reached. Left out without coaching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coach_left: Option<u32>,
 }
 
 /// A boulder problem the answer names but doesn't mark (contract 2.5).
@@ -197,7 +203,12 @@ async fn identify_timed(
     let took = started.elapsed();
     if let Some(miss) = miss {
         st.misses.note(&out.request_id, key, miss, Instant::now());
-        out.keep_later_days = Some(st.retention.keep_days);
+        if st.keep_dir.is_some() {
+            out.keep_later_days = Some(st.retention.keep_days);
+        }
+        if let Some(coach) = &st.coach {
+            out.coach_left = Some(coach.left(&key));
+        }
     }
     eprintln!(
         "identify {rid}: {} from={sent} climbs={} kept={} {} ms",
@@ -284,6 +295,7 @@ pub(super) fn run(
         new_view,
         photo_kept: false,
         keep_later_days: None,
+        coach_left: None,
     };
     if let Some(pack) = st.desk.as_ref().and_then(|d| d.pack()) {
         enrich(&mut resp, &pack);
@@ -299,7 +311,9 @@ pub(super) fn run(
             Err(e) => eprintln!("identify {}: could not keep photo: {e:#}", resp.request_id),
         }
     }
-    let miss = (offer_keep && st.keep_dir.is_some() && !resp.photo_kept && resp.status != "match")
+    // Remembered for a "keep this photo" or an "ask what went wrong" that follows.
+    let follow_up = st.keep_dir.is_some() || st.coach.is_some();
+    let miss = (offer_keep && follow_up && !resp.photo_kept && resp.status != "match")
         .then_some(fingerprint)
         .flatten()
         .map(|sha| crate::kept::Miss::of(sha, &resp));
@@ -519,6 +533,7 @@ mod tests {
             new_view: false,
             photo_kept: false,
             keep_later_days: None,
+            coach_left: None,
         })
         .unwrap();
         assert_fits("IdentifyResponse", &v);
@@ -585,6 +600,7 @@ mod tests {
                 new_view: s.new_view,
                 photo_kept: false,
                 keep_later_days: None,
+                coach_left: None,
             })
             .unwrap()
         };
@@ -633,6 +649,7 @@ mod tests {
             new_view: false,
             photo_kept: false,
             keep_later_days: None,
+            coach_left: None,
         };
         enrich(&mut resp, &pack);
         let v = serde_json::to_value(&resp).unwrap();
@@ -705,6 +722,7 @@ mod tests {
             new_view: false,
             photo_kept: false,
             keep_later_days: None,
+            coach_left: None,
         };
         enrich(&mut resp, &pack);
         let v = serde_json::to_value(&resp).unwrap();
