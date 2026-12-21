@@ -26,7 +26,7 @@ testing = ["dep:tempfile"]
 [dev-dependencies]
 climbid-engine-topo = { path = "../topo", features = ["testing"] }
 tempfile.workspace = true
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 
 [lints]
 workspace = true
