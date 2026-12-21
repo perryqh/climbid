@@ -28,7 +28,7 @@ image.workspace = true
 tempfile = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
-jsonschema = { version = "0.65.0", default-features = false, optional = true }
+jsonschema = { version = "0.66.1", default-features = false, optional = true }
 serde_norway = { version = "0.9.42", optional = true }
 
 [features]
@@ -53,7 +53,7 @@ tokio = { workspace = true, features = ["test-util"] }
 climbid-engine-topo = { path = "../topo", features = ["testing"] }
 climbid-engine-matcher = { path = "../matcher", features = ["testing"] }
 climbid-engine-store = { path = "../store", features = ["testing"] }
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 serde_norway = "0.9.42"
 http-body-util.workspace = true
 image.workspace = true
