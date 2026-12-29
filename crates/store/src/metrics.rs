@@ -305,7 +305,7 @@ impl Window {
     pub fn of(c: &Counts) -> Self {
         let answered = c.answered();
         let requests = answered + c.busy + c.limited + c.refused + c.failed;
-        let rate = |n: u64, of: u64| (of > 0).then(|| n as f64 / of as f64);
+        let rate = |n: u64, of: u64| (of > 0).then_some(n as f64 / of as f64);
         Self {
             requests,
             answered,
