@@ -19,7 +19,9 @@ env:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Usually well under this. After a toolchain update nothing is cached, and a
+    # cold run takes 25 to 35 minutes; cancelled on main, it stops the deploy.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # rustup on the runner reads rust-toolchain.toml and installs the
